@@ -2,6 +2,7 @@ package matrix
 
 import (
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -333,9 +334,10 @@ func TestAddTestCase_PhaseFiltering(t *testing.T) {
 
 	kg.AddTestCase(tc2)
 
-	// Verify no additional DB log was created in exploitation phase (manual log_vulnerability required)
-	if count := countVulns(); count != 1 {
-		t.Errorf("Expected vulnerability count to remain 1 during exploit phase, got %d", count)
+	// Exploitation-phase tool runs now persist as candidates too: their
+	// RecordFullPoC evidence is the proof layer for confirmed findings.
+	if count := countVulns(); count != 2 {
+		t.Errorf("Expected exploitation-phase test case to persist, count %d", count)
 	}
 
 	// 3. Target is in PhasePostExploitation (Post-exploit phase)
@@ -346,13 +348,60 @@ func TestAddTestCase_PhaseFiltering(t *testing.T) {
 		Target:      targetVal,
 		Payload:     `{"cmd": "whoami"}`,
 		Description: "Post-Exploit Finding",
+		PoCs: []ProofOfConcept{{
+			Description: "credential reuse evidence",
+			Request:     "curl -X POST http://test-target.com/login -d 'user=admin'",
+			Response:    "HTTP/1.1 302 Found",
+			StatusCode:  http.StatusOK,
+		}},
 	}
 
 	kg.AddTestCase(tc3)
 
-	// Verify no additional DB log was created in post-exploitation phase
-	if count := countVulns(); count != 1 {
-		t.Errorf("Expected vulnerability count to remain 1 during post-exploit phase, got %d", count)
+	// Post-exploitation tool runs persist with their stored response evidence.
+	if count := countVulns(); count != 3 {
+		t.Errorf("Expected post-exploitation test case to persist, count %d", count)
+	}
+	vulns, err = GetVulnerabilities()
+	if err != nil {
+		t.Fatalf("GetVulnerabilities failed: %v", err)
+	}
+	var postExpRow *VulnInfo
+	for i := range vulns {
+		if vulns[i].Finding == "Post-Exploit Finding" {
+			postExpRow = &vulns[i]
+		}
+	}
+	if postExpRow == nil {
+		t.Fatalf("post-exploitation row missing from vuln table: %#v", vulns)
+	}
+	if postExpRow.PoCResponse != "HTTP/1.1 302 Found" || postExpRow.PoCStatus != http.StatusOK {
+		t.Errorf("Expected PoC evidence to persist in post-exploitation, got response %q status %d", postExpRow.PoCResponse, postExpRow.PoCStatus)
+	}
+}
+
+func TestGetCredentialsDeterministicAcrossTargets(t *testing.T) {
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+
+	kg.AddCredential("zeta.example.com", "admin", "zeta-pass")
+	kg.AddCredential("alpha.example.com", "root", "alpha-pass")
+	kg.AddCredential("alpha.example.com", "svc", "svc-pass")
+
+	first := kg.GetCredentials()
+	for i := range 50 {
+		again := kg.GetCredentials()
+		if len(again) != len(first) {
+			t.Fatalf("credential count changed across calls: %d vs %d", len(first), len(again))
+		}
+		for j := range first {
+			if first[j] != again[j] {
+				t.Fatalf("GetCredentials order not deterministic: run 0 = %v, run %d = %v", first, i, again)
+			}
+		}
+	}
+	if len(first) != 3 || first[0].Username != "root" || first[1].Username != "svc" || first[2].Username != "admin" {
+		t.Fatalf("expected alpha.example.com credentials before zeta.example.com in stable order, got %v", first)
 	}
 }
 

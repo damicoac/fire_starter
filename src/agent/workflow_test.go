@@ -70,13 +70,13 @@ func TestCollectHelperVulnQueueOnlyReturnsCandidates(t *testing.T) {
 	kg.AddVulnerability("app.example.com", "Informational finding")
 	kg.AddVulnerability("app.example.com", "Disproven finding")
 
-	if err := matrix.LogVulnerabilityWithStatus(matrix.GenerateVulnID("app.example.com", "Confirmed finding"), "app.example.com", "Confirmed finding", "poc", "yes", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityHigh); err != nil {
+	if err := matrix.LogVulnerabilityWithStatus(matrix.GenerateVulnID("app.example.com", "Confirmed finding"), "app.example.com", "Confirmed finding", "poc", "yes", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityHigh, matrix.VulnEvidence{}); err != nil {
 		t.Fatalf("failed to log confirmed finding: %v", err)
 	}
-	if err := matrix.LogVulnerabilityWithStatus(matrix.GenerateVulnID("app.example.com", "Informational finding"), "app.example.com", "Informational finding", "poc", "no", matrix.VulnerabilityStatusInformational, matrix.VulnerabilitySeverityInformational); err != nil {
+	if err := matrix.LogVulnerabilityWithStatus(matrix.GenerateVulnID("app.example.com", "Informational finding"), "app.example.com", "Informational finding", "poc", "no", matrix.VulnerabilityStatusInformational, matrix.VulnerabilitySeverityInformational, matrix.VulnEvidence{}); err != nil {
 		t.Fatalf("failed to log informational finding: %v", err)
 	}
-	if err := matrix.LogVulnerabilityWithStatus(matrix.GenerateVulnID("app.example.com", "Disproven finding"), "app.example.com", "Disproven finding", "poc", "no", matrix.VulnerabilityStatusDisproven, matrix.VulnerabilitySeverityUnknown); err != nil {
+	if err := matrix.LogVulnerabilityWithStatus(matrix.GenerateVulnID("app.example.com", "Disproven finding"), "app.example.com", "Disproven finding", "poc", "no", matrix.VulnerabilityStatusDisproven, matrix.VulnerabilitySeverityUnknown, matrix.VulnEvidence{}); err != nil {
 		t.Fatalf("failed to log disproven finding: %v", err)
 	}
 

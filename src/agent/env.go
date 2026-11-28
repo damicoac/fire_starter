@@ -137,10 +137,24 @@ func dispatchLogVulnerability(env *agentEnv, call fantasy.ToolCallContent, origV
 	if err := json.Unmarshal([]byte(call.Input), &args); err != nil {
 		return "TOOL_ERROR: Invalid JSON input."
 	}
+	wireProvenanceResolver(env.kg)
 	if helperMode {
 		return logHelperVulnerability(env, origVulnID, args)
 	}
 	return logTargetLoopVulnerability(args)
+}
+
+// wireProvenanceResolver points the matrix tool-provenance hook at this
+// session's knowledge graph so logged findings carry the ATT&CK technique of
+// the tool that produced them. Reassigned on every dispatch (cheap) so tests
+// with multiple knowledge graphs always use the live one.
+func wireProvenanceResolver(kg *matrix.KnowledgeGraph) {
+	if kg == nil {
+		return
+	}
+	matrix.SetProvenanceResolver(func(vulnID, targetDomain, finding string) string {
+		return matrix.ResolveAttackTechnique(kg, vulnID, targetDomain, finding)
+	})
 }
 
 // logHelperVulnerability updates the original vulnerability record, keeping
@@ -157,6 +171,11 @@ func logHelperVulnerability(env *agentEnv, origVulnID string, args map[string]an
 		return "TOOL_ERROR: Invalid parameter types provided. All parameters must be strings."
 	}
 
+	// cvss_vector is optional: when the helper supplies a CVSS 3.1 vector the
+	// deterministic base score replaces the free-text severity at persistence
+	// time (matrix.LogVulnerabilityWithStatus).
+	cvssVector, _ := args["cvss_vector"].(string)
+
 	// Update the existing vulnerability record keeping the ID the same
 	if validationErr := validateVulnerabilityLogInput(origVulnID, targetStr, fnd, testCode, exploitable, status, severity); validationErr != nil {
 		return fmt.Sprintf("TOOL_ERROR: %v", validationErr)
@@ -168,7 +187,7 @@ func logHelperVulnerability(env *agentEnv, origVulnID string, args map[string]an
 		return "TOOL_ERROR: cannot mark confirmed without at least one successful verification tool run this session; re-verify or use status informational/disprove."
 	}
 	normalizedTgt := normalizeTarget(targetStr)
-	if err := matrix.LogVulnerabilityWithStatus(origVulnID, normalizedTgt, fnd, testCode, exploitable, status, severity); err != nil {
+	if err := matrix.LogVulnerabilityWithStatus(origVulnID, normalizedTgt, fnd, testCode, exploitable, status, severity, matrix.VulnEvidence{CVSSVector: cvssVector}); err != nil {
 		return fmt.Sprintf("TOOL_ERROR: failed to log vulnerability: %v", err)
 	}
 
@@ -191,7 +210,7 @@ func logTargetLoopVulnerability(args map[string]any) string {
 	if validationErr := validateVulnerabilityLogInput(vulnID, targetStr, finding, testCode, exploitable, status, severity); validationErr != nil {
 		return fmt.Sprintf("TOOL_ERROR: %v", validationErr)
 	}
-	if err := matrix.LogVulnerabilityWithStatus(vulnID, normalizeTarget(targetStr), finding, testCode, exploitable, status, severity); err != nil {
+	if err := matrix.LogVulnerabilityWithStatus(vulnID, normalizeTarget(targetStr), finding, testCode, exploitable, status, severity, matrix.VulnEvidence{}); err != nil {
 		return fmt.Sprintf("TOOL_ERROR: failed to log vulnerability: %v", err)
 	}
 	return "Finding logged with resolved status."

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,7 +21,7 @@ var (
 )
 
 // currentSchemaVersion is the highest schema version produced by dbMigrations.
-const currentSchemaVersion = 5
+const currentSchemaVersion = 6
 
 // schemaQuerier is satisfied by both *sql.DB and *sql.Tx, letting schema
 // helpers run either directly or inside a migration transaction.
@@ -38,6 +39,7 @@ var dbMigrations = map[int]func(tx *sql.Tx) error{
 	3: migrateV3VulnerabilityStatuses,
 	4: migrateV4DropLegacyProcessedColumn,
 	5: migrateV5CreateIndexes,
+	6: migrateV6VulnEvidence,
 }
 
 // InitDB initializes the SQLite database connection and applies pending schema
@@ -238,6 +240,28 @@ func migrateV5CreateIndexes(tx *sql.Tx) error {
 	return nil
 }
 
+// migrateV6VulnEvidence adds the defensible-evidence columns: the stored PoC
+// response with its HTTP status code, the CVSS 3.1 vector and computed base
+// score, and the MITRE ATT&CK technique for the finding.
+func migrateV6VulnEvidence(tx *sql.Tx) error {
+	columns := []struct {
+		name string
+		def  string
+	}{
+		{"poc_response", "TEXT NOT NULL DEFAULT ''"},
+		{"poc_status", "INTEGER NOT NULL DEFAULT 0"},
+		{"cvss_vector", "TEXT NOT NULL DEFAULT ''"},
+		{"cvss_score", "REAL NOT NULL DEFAULT 0"},
+		{"attack_technique", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, col := range columns {
+		if err := ensureVulnColumn(tx, col.name, col.def); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // CloseDB closes the SQLite database connection if one is open.
 func CloseDB() error {
 	dbMu.Lock()
@@ -342,15 +366,31 @@ func LogExecution(targetDomain string, jsonOutput string) error {
 
 // VulnInfo holds vulnerability details retrieved from the database
 type VulnInfo struct {
-	ID           int
-	VulnID       string
-	DateTime     time.Time
-	TargetDomain string
-	Finding      string
-	TestCode     string
-	Exploitable  string
-	Status       string
-	Severity     string
+	ID              int
+	VulnID          string
+	DateTime        time.Time
+	TargetDomain    string
+	Finding         string
+	TestCode        string
+	Exploitable     string
+	Status          string
+	Severity        string
+	PoCResponse     string
+	PoCStatus       int
+	CVSSVector      string
+	CVSSScore       float64
+	AttackTechnique string
+}
+
+// VulnEvidence carries the schema-v6 defensible-evidence columns: the stored
+// PoC response with its HTTP status code, the CVSS 3.1 vector with its
+// computed base score, and the MITRE ATT&CK technique for the finding.
+type VulnEvidence struct {
+	PoCResponse     string
+	PoCStatus       int
+	CVSSVector      string
+	CVSSScore       float64
+	AttackTechnique string
 }
 
 const (
@@ -406,10 +446,10 @@ func LogVulnerability(vulnID string, targetDomain string, finding string, testCo
 	if exploitable == "yes" {
 		status = VulnerabilityStatusConfirmed
 	}
-	return LogVulnerabilityWithStatus(vulnID, targetDomain, finding, testCode, exploitable, status, severity)
+	return LogVulnerabilityWithStatus(vulnID, targetDomain, finding, testCode, exploitable, status, severity, VulnEvidence{})
 }
 
-func LogVulnerabilityWithStatus(vulnID string, targetDomain string, finding string, testCode string, exploitable string, status string, severity string) error {
+func LogVulnerabilityWithStatus(vulnID string, targetDomain string, finding string, testCode string, exploitable string, status string, severity string, evidence VulnEvidence) error {
 	db, err := getDB()
 	if err != nil {
 		return err
@@ -421,20 +461,89 @@ func LogVulnerabilityWithStatus(vulnID string, targetDomain string, finding stri
 		return fmt.Errorf("invalid vulnerability severity: %s", severity)
 	}
 
+	// A supplied CVSS 3.1 vector is authoritative: parse it, compute the base
+	// score, and override the free-text severity with the deterministic one.
+	// Parse failures never block persistence — the supplied severity stands.
+	cvssVector := evidence.CVSSVector
+	cvssScore := evidence.CVSSScore
+	if cvssVector != "" {
+		metrics, parseErr := ParseCVSSVector(cvssVector)
+		if parseErr != nil {
+			log.Warnf("CVSS vector %q failed to parse; keeping supplied severity %q: %v", cvssVector, severity, parseErr)
+		} else {
+			cvssScore = BaseScore(metrics)
+			severity = SeverityFromScore(cvssScore)
+		}
+	}
+
+	// Attack-technique provenance: empty evidence IDs are resolved from the
+	// most recent tool run recorded for this finding, when a resolver is wired.
+	attackTechnique := evidence.AttackTechnique
+	if attackTechnique == "" && provenanceResolver != nil {
+		attackTechnique = provenanceResolver(vulnID, targetDomain, finding)
+	}
+
 	_, err = db.Exec(
-		`INSERT INTO vuln (vuln_id, date_time, target_domain, finding, test_code, exploitable, status, severity) 
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(vuln_id) DO UPDATE SET 
+		`INSERT INTO vuln (vuln_id, date_time, target_domain, finding, test_code, exploitable, status, severity, poc_response, poc_status, cvss_vector, cvss_score, attack_technique)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(vuln_id) DO UPDATE SET
 			date_time = excluded.date_time,
 			target_domain = excluded.target_domain,
 			finding = excluded.finding,
 			test_code = excluded.test_code,
 			exploitable = excluded.exploitable,
 			status = excluded.status,
-			severity = excluded.severity`,
+			severity = excluded.severity,
+			poc_response = CASE WHEN excluded.poc_response != '' THEN excluded.poc_response ELSE vuln.poc_response END,
+			poc_status = CASE WHEN excluded.poc_status != 0 THEN excluded.poc_status ELSE vuln.poc_status END,
+			cvss_vector = CASE WHEN excluded.cvss_vector != '' THEN excluded.cvss_vector ELSE vuln.cvss_vector END,
+			cvss_score = CASE WHEN excluded.cvss_vector != '' THEN excluded.cvss_score ELSE vuln.cvss_score END,
+			attack_technique = CASE WHEN excluded.attack_technique != '' THEN excluded.attack_technique ELSE vuln.attack_technique END`,
 		vulnID, time.Now().UTC(), targetDomain, finding, testCode, exploitable, status, severity,
+		evidence.PoCResponse, evidence.PoCStatus, cvssVector, cvssScore, attackTechnique,
 	)
 	return err
+}
+
+// provenanceResolver, when installed, returns the MITRE ATT&CK technique for a
+// finding by resolving the most recent tool run recorded for it.
+var provenanceResolver func(vulnID, targetDomain, finding string) string
+
+// SetProvenanceResolver installs the tool-provenance hook consulted by
+// LogVulnerabilityWithStatus when a finding carries no explicit
+// AttackTechnique. The agent layer wires this to the live knowledge graph;
+// findings logged without a resolver keep an empty attack_technique.
+func SetProvenanceResolver(fn func(vulnID, targetDomain, finding string) string) {
+	provenanceResolver = fn
+}
+
+// ResolveAttackTechnique maps a finding to its ATT&CK technique by locating
+// the most recent TestCase in kg that matches it (vuln_id first, then finding
+// text against the test-case description) and looking up the tool's decision
+// entry. Returns an empty string when the finding or tool is unresolvable.
+func ResolveAttackTechnique(kg *KnowledgeGraph, vulnID string, targetDomain string, finding string) string {
+	if kg == nil || vulnID == "" {
+		return ""
+	}
+	targets := kg.GetTargetsSnapshot()
+	for _, t := range targets {
+		target := NormalizeURL(t.Value)
+		if target != NormalizeURL(targetDomain) && !strings.EqualFold(t.Value, targetDomain) {
+			continue
+		}
+		// Test cases are appended in execution order, so a reverse scan finds
+		// the most recent run for the finding first.
+		for i := len(t.TestCases) - 1; i >= 0; i-- {
+			tc := t.TestCases[i]
+			if tc.VulnID != vulnID && !strings.EqualFold(strings.TrimSpace(tc.Description), strings.TrimSpace(finding)) {
+				continue
+			}
+			if id := AttackIDForTool(tc.ToolName); id != "" {
+				return id
+			}
+		}
+	}
+	return ""
 }
 
 // FilterResolvedVulnerabilities keeps only findings with a terminal resolved
@@ -466,9 +575,11 @@ func scanVulnRows(rows *sql.Rows) ([]VulnInfo, error) {
 		var v VulnInfo
 		var dtStr string
 		var vulnID sql.NullString
-		if err := rows.Scan(&v.ID, &vulnID, &dtStr, &v.TargetDomain, &v.Finding, &v.TestCode, &v.Exploitable, &v.Status, &v.Severity); err != nil {
+		var pocStatus int
+		if err := rows.Scan(&v.ID, &vulnID, &dtStr, &v.TargetDomain, &v.Finding, &v.TestCode, &v.Exploitable, &v.Status, &v.Severity, &v.PoCResponse, &pocStatus, &v.CVSSVector, &v.CVSSScore, &v.AttackTechnique); err != nil {
 			return nil, err
 		}
+		v.PoCStatus = pocStatus
 		v.Status = NormalizeVulnerabilityStatus(v.Status)
 		v.Severity = NormalizeVulnerabilitySeverity(v.Severity)
 		if vulnID.Valid {
@@ -501,7 +612,7 @@ func GetVulnerabilities() ([]VulnInfo, error) {
 		return nil, err
 	}
 
-	rows, err := db.Query("SELECT id, vuln_id, date_time, target_domain, finding, test_code, exploitable, status, severity FROM vuln")
+	rows, err := db.Query("SELECT id, vuln_id, date_time, target_domain, finding, test_code, exploitable, status, severity, poc_response, poc_status, cvss_vector, cvss_score, attack_technique FROM vuln")
 	if err != nil {
 		return nil, err
 	}
@@ -518,7 +629,7 @@ func GetVulnerabilitiesByTarget(targetDomain string) ([]VulnInfo, error) {
 	}
 	normalized := NormalizeURL(targetDomain)
 	rows, err := db.Query(
-		"SELECT id, vuln_id, date_time, target_domain, finding, test_code, exploitable, status, severity FROM vuln WHERE target_domain = ? OR target_domain = ?",
+		"SELECT id, vuln_id, date_time, target_domain, finding, test_code, exploitable, status, severity, poc_response, poc_status, cvss_vector, cvss_score, attack_technique FROM vuln WHERE target_domain = ? OR target_domain = ?",
 		normalized, targetDomain,
 	)
 	if err != nil {

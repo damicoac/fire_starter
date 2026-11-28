@@ -233,7 +233,7 @@ func (m *XMLExternalEntityInjectionXxe) testPayload(ctx context.Context, payload
 	if oobID != "" && m.OOB != nil {
 		if hits := m.pollOOBHits(ctx, oobID); len(hits) > 0 {
 			for _, h := range hits {
-				m.RecordPoC(req, nil, oobHitDescription(oobID, h))
+				m.RecordFullPoC(oobHitDescription(oobID, h), GenerateCurlCommand(req, nil), bodyStr, resp.StatusCode)
 			}
 			// A callback is the confirming true condition against the
 			// no-callback control: confirmed only when the interaction fired.
@@ -241,7 +241,7 @@ func (m *XMLExternalEntityInjectionXxe) testPayload(ctx context.Context, payload
 				m.Mu.Lock()
 				summary := fmt.Sprintf("OOB interaction observed for XXE parameter entity (id: %s).", oobID)
 				detail := formatEvidenceDetail(EvidenceConfirmed, summary)
-				m.RecordPoC(req, nil, detail)
+				m.RecordFullPoC(detail, GenerateCurlCommand(req, nil), bodyStr, resp.StatusCode)
 				m.results = append(m.results, XMLExternalEntityInjectionXxeResult{
 					Target: m.Target,
 					Status: statusFromEvidence(EvidenceConfirmed, false),
@@ -259,7 +259,7 @@ func (m *XMLExternalEntityInjectionXxe) testPayload(ctx context.Context, payload
 		m.Mu.Lock()
 		summary := "XXE vulnerability detected. Sensitive data retrieved."
 		detail := formatEvidenceDetail(EvidenceConfirmed, summary)
-		m.RecordPoC(req, nil, detail)
+		m.RecordFullPoC(detail, GenerateCurlCommand(req, nil), bodyStr, resp.StatusCode)
 		m.results = append(m.results, XMLExternalEntityInjectionXxeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceConfirmed, false),

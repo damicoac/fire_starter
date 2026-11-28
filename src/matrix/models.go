@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sync"
 )
 
 // Phase represents a professional red team engagement phase
@@ -40,6 +41,7 @@ type Decision struct {
 	Identifier           string         `json:"identifier"`
 	Payload              map[string]any `json:"payload,omitempty"`
 	Phase                string         `json:"phase,omitempty"`
+	AttackID             string         `json:"attack_id,omitempty"`
 }
 
 type DecisionData struct {
@@ -97,6 +99,32 @@ func LoadDecisions(path ...string) ([]Decision, error) {
 		return nil, err
 	}
 	return data.Decisions, nil
+}
+
+// attackIDByTool maps decision technique names to their MITRE ATT&CK IDs,
+// built once from the embedded catalog on first use.
+var (
+	attackIDOnce   sync.Once
+	attackIDByTool map[string]string
+)
+
+// AttackIDForTool resolves the MITRE ATT&CK technique ID recorded for a
+// decision tool name (e.g. "sql_injection_testing" -> "T1190"). Returns an
+// empty string for unknown tools; the empty ID is always acceptable.
+func AttackIDForTool(toolName string) string {
+	attackIDOnce.Do(func() {
+		attackIDByTool = make(map[string]string)
+		decisions, err := LoadDecisions()
+		if err != nil {
+			return
+		}
+		for _, d := range decisions {
+			if d.AttackID != "" && d.Technique != "" {
+				attackIDByTool[d.Technique] = d.AttackID
+			}
+		}
+	})
+	return attackIDByTool[toolName]
 }
 
 func NextPhase(current Phase) Phase {

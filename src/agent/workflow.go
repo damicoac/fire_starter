@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -359,8 +360,25 @@ func deriveDefaultTargetDomains(target string) []string {
 	return []string{host, "*." + host}
 }
 
+// orderTargetsByScore orders pending targets by their knowledge-graph score,
+// highest first, so high-value hosts get the iteration budget before weakly
+// scoring ones. The sort is stable, so equal scores keep the deterministic
+// alphabetical order GetPendingTargets returns.
+func orderTargetsByScore(kg *matrix.KnowledgeGraph, pending []string) []string {
+	scores := make(map[string]int, len(pending))
+	for _, tVal := range pending {
+		if t, ok := kg.GetTarget(tVal); ok && t != nil {
+			scores[tVal] = t.Score
+		}
+	}
+	sorted := append([]string(nil), pending...)
+	sort.SliceStable(sorted, func(i, j int) bool { return scores[sorted[i]] > scores[sorted[j]] })
+	return sorted
+}
+
 // runOrchestrationLoop schedules the target agent loop over every pending
-// target the knowledge graph discovers, until the iteration budget is spent.
+// target the knowledge graph discovers, ordered by target score descending,
+// until the iteration budget is spent.
 func runOrchestrationLoop(ctx context.Context, env *agentEnv) {
 	processedTargets := make(map[string]bool)
 
@@ -370,7 +388,7 @@ func runOrchestrationLoop(ctx context.Context, env *agentEnv) {
 			break
 		}
 
-		pendingTargets := env.kg.GetPendingTargets(processedTargets)
+		pendingTargets := orderTargetsByScore(env.kg, env.kg.GetPendingTargets(processedTargets))
 
 		if len(pendingTargets) == 0 {
 			break

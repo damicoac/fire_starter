@@ -288,7 +288,7 @@ func (m *ServerSideTemplateInjectionSsti) testVector(ctx context.Context, u *url
 	if payload.Type == SSTIOOB && m.OOB != nil && payload.OOBID != "" {
 		oobHits = m.pollOOBHits(ctx, payload.OOBID)
 		for _, h := range oobHits {
-			m.RecordPoC(req, nil, oobHitDescription(payload.OOBID, h))
+			m.RecordFullPoC(oobHitDescription(payload.OOBID, h), GenerateCurlCommand(req, nil), bodyStr, resp.StatusCode)
 		}
 	}
 
@@ -308,7 +308,7 @@ func (m *ServerSideTemplateInjectionSsti) testVector(ctx context.Context, u *url
 			summary += " (Result: " + payload.Expected + ")"
 		}
 		detail := formatEvidenceDetail(EvidenceConfirmed, summary)
-		m.RecordPoC(req, nil, detail)
+		m.RecordFullPoC(detail, GenerateCurlCommand(req, nil), bodyStr, resp.StatusCode)
 		m.results = append(m.results, ServerSideTemplateInjectionSstiResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceConfirmed, false),

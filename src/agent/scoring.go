@@ -171,6 +171,23 @@ func hasPort(ports []int, target int) bool {
 	return false
 }
 
+// discoveredServiceFamilies maps the services the port scanner identified on
+// open ports onto the tool families they unlock (ssh, db, ftp).
+func discoveredServiceFamilies(target *matrix.Target) map[string]bool {
+	families := make(map[string]bool)
+	for _, service := range target.PortServices {
+		switch strings.ToUpper(service) {
+		case "SSH":
+			families["ssh"] = true
+		case "MYSQL", "POSTGRESQL", "MONGODB":
+			families["db"] = true
+		case "FTP":
+			families["ftp"] = true
+		}
+	}
+	return families
+}
+
 func scoreTool(def matrix.ToolDefinition, target *matrix.Target, snapshot matrix.KnowledgeSnapshot, httpRequestState *httpRequestGateState) scoredTool {
 	stage := matrix.Phase(def.Phase)
 	score := 0
@@ -216,18 +233,31 @@ func scoreTool(def matrix.ToolDefinition, target *matrix.Target, snapshot matrix
 	}
 
 	name := strings.ToLower(def.Name)
+	serviceFamilies := discoveredServiceFamilies(target)
 	if strings.Contains(name, "ssh") && hasPort(target.OpenPorts, 22) {
 		score += 3
 		reasons = append(reasons, "ssh port 22 is open")
+	}
+	if strings.Contains(name, "ssh") && serviceFamilies["ssh"] {
+		score += 3
+		reasons = append(reasons, "ssh service discovered on an open port")
 	}
 	hasWebPort := hasPort(target.OpenPorts, 80) || hasPort(target.OpenPorts, 443) || hasPort(target.OpenPorts, 8080) || hasPort(target.OpenPorts, 8443) || strings.HasPrefix(target.Value, "http://") || strings.HasPrefix(target.Value, "https://")
 	if (strings.Contains(name, "sql") || strings.Contains(name, "database") || strings.Contains(name, "db")) && (hasWebPort || hasPort(target.OpenPorts, 3306) || hasPort(target.OpenPorts, 5432)) {
 		score += 3
 		reasons = append(reasons, "database or web interface is available")
 	}
+	if (strings.Contains(name, "sql") || strings.Contains(name, "database") || strings.Contains(name, "db")) && serviceFamilies["db"] {
+		score += 3
+		reasons = append(reasons, "database service discovered on an open port")
+	}
 	if strings.Contains(name, "ftp") && hasPort(target.OpenPorts, 21) {
 		score += 3
 		reasons = append(reasons, "ftp port 21 is open")
+	}
+	if strings.Contains(name, "ftp") && serviceFamilies["ftp"] {
+		score += 3
+		reasons = append(reasons, "ftp service discovered on an open port")
 	}
 
 	if len(reasons) == 0 {

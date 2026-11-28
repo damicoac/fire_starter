@@ -5,10 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/charmbracelet/log"
 )
 
 // PortScanner performs TCP port scanning on a target host
@@ -22,9 +27,10 @@ type PortScanner struct {
 }
 
 type portResult struct {
-	Port   int    `json:"port"`
-	State  string `json:"state"`
-	Banner string `json:"banner,omitempty"`
+	Port    int    `json:"port"`
+	State   string `json:"state"`
+	Banner  string `json:"banner,omitempty"`
+	Service string `json:"service,omitempty"`
 }
 
 // NewPortScanner creates a new port scanner instance
@@ -121,11 +127,12 @@ func (ps *PortScanner) scanPort(ctx context.Context, port int) portResult {
 
 	if n > 0 {
 		banner := string(buffer[:n])
+		service := classifyService(banner)
 		// Clean up banner for display
 		if len(banner) > 200 {
 			banner = banner[:200]
 		}
-		return portResult{Port: port, State: "open", Banner: banner}
+		return portResult{Port: port, State: "open", Banner: banner, Service: service}
 	}
 
 	return portResult{Port: port, State: "open"}
@@ -157,9 +164,117 @@ func (ps *PortScanner) getPartialResults() []portResult {
 
 // ScanCommonPorts scans a minimal set of highly common web and remote administration ports
 func (ps *PortScanner) ScanCommonPorts(ctx context.Context) ([]portResult, error) {
-	commonPorts := []int{
-		21, 22, 80, 443, 3306, 5432, 8080, 8443,
-	}
-	ps.Ports = commonPorts
+	ps.Ports = append([]int(nil), commonScanPorts...)
 	return ps.Scan(ctx)
+}
+
+// commonScanPorts is the default minimal set of highly common web and
+// remote administration ports, preserved from the original hardcoded scan.
+var commonScanPorts = []int{
+	21, 22, 80, 443, 3306, 5432, 8080, 8443,
+}
+
+// top100ScanPorts is the canonical nmap top-100 TCP port list, copied from
+// the public nmap-services frequency order (https://svn.nmap.org/nmap/nmap-services),
+// used by scan_mode "top100".
+var top100ScanPorts = []int{
+	80, 23, 443, 21, 22, 25, 3389, 110, 445, 139, 143, 53, 135, 3306, 8080,
+	1723, 111, 995, 993, 5900, 1025, 587, 8888, 199, 1720, 465, 548, 113, 81,
+	6001, 10000, 514, 5060, 179, 1026, 2000, 8443, 8000, 32768, 554, 26, 1433,
+	49152, 2001, 515, 8008, 49154, 1027, 5666, 646, 5000, 5631, 631, 49153,
+	8081, 2049, 88, 79, 5800, 106, 2121, 1110, 49155, 6000, 513, 990, 5357,
+	427, 49156, 543, 544, 5101, 144, 7, 389, 8009, 3128, 444, 9999, 5009,
+	7070, 5190, 3000, 5432, 1900, 3986, 13, 1029, 9, 5051, 6646, 49157, 1028,
+	873, 1755, 2717, 4899, 9100, 119, 37,
+}
+
+// fullPortDialTimeout is the per-socket connect deadline for scan_mode
+// "full": a 1-65535 sweep only completes under the configured threads when
+// unreachable ports do not each wait out the scanner's full dial timeout.
+const fullPortDialTimeout = 500 * time.Millisecond
+
+// ParsePortList parses a comma-separated list of TCP port numbers. Any
+// malformed or out-of-range entry invalidates the whole list, which is
+// reported as an empty slice so callers fall back to the common ports.
+func ParsePortList(spec string) []int {
+	ports := make([]int, 0, 8)
+	for _, field := range strings.Split(spec, ",") {
+		field = strings.TrimSpace(field)
+		port, err := strconv.Atoi(field)
+		if err != nil || port < 1 || port > 65535 {
+			return nil
+		}
+		ports = append(ports, port)
+	}
+	return ports
+}
+
+// FullPortList returns every TCP port from 1 to 65535 in ascending order,
+// for scan_mode "full".
+func FullPortList() []int {
+	ports := make([]int, 0, 65535)
+	for port := 1; port <= 65535; port++ {
+		ports = append(ports, port)
+	}
+	return ports
+}
+
+// ResolveScanPorts resolves a scan_mode payload key with its "ports"
+// companion into the port list to scan plus the per-socket dial deadline
+// (0 keeps the scanner's default). An absent mode, an unrecognized mode, or
+// a custom list that fails to parse falls back to the common ports with a
+// logged warning.
+func ResolveScanPorts(scanMode string, portsSpec string) ([]int, time.Duration) {
+	switch scanMode {
+	case "", "common":
+		return append([]int(nil), commonScanPorts...), 0
+	case "top100":
+		return append([]int(nil), top100ScanPorts...), 0
+	case "full":
+		return FullPortList(), fullPortDialTimeout
+	case "custom":
+		ports := ParsePortList(portsSpec)
+		if len(ports) == 0 {
+			log.Warnf("scan_mode \"custom\": malformed ports %q; falling back to common ports", portsSpec)
+			return append([]int(nil), commonScanPorts...), 0
+		}
+		return ports, 0
+	default:
+		log.Warnf("scan_mode %q not recognized; falling back to common ports", scanMode)
+		return append([]int(nil), commonScanPorts...), 0
+	}
+}
+
+// serviceSignatures identifies well-known application protocols from
+// connection banners read during the scan.
+var (
+	// Banners such as "220 ProFTPD Server ready" or "220 Welcome to FTP".
+	ftpBannerPattern = regexp.MustCompile(`^220[ -][^\r\n]*FTP`)
+	// Redis error replies like "-ERR unknown command 'GET'...Redis".
+	redisErrorPattern = regexp.MustCompile(`^-ERR[^\r\n]*Redis`)
+)
+
+// classifyService maps a connection banner to a well-known service name;
+// an empty string means no signature matched.
+func classifyService(banner string) string {
+	lower := strings.ToLower(banner)
+	switch {
+	case strings.Contains(banner, "SSH-"):
+		return "SSH"
+	case strings.Contains(banner, "HTTP/1"):
+		return "HTTP"
+	case strings.Contains(banner, "MySQL"), strings.Contains(banner, "MariaDB"):
+		return "MySQL"
+	case strings.Contains(banner, "PostgreSQL"):
+		return "PostgreSQL"
+	case ftpBannerPattern.MatchString(banner):
+		return "FTP"
+	case strings.Contains(lower, "smtp"):
+		return "SMTP"
+	case redisErrorPattern.MatchString(banner), strings.Contains(banner, "+PONG"):
+		return "Redis"
+	case strings.Contains(banner, "MongoDB"), strings.Contains(banner, "mongod"):
+		return "MongoDB"
+	}
+	return ""
 }

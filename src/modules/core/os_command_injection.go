@@ -411,7 +411,7 @@ func (m *OSCommandInjection) testVector(ctx context.Context, u *url.URL, vector 
 	}
 
 	detail := fmt.Sprintf("OS injection successful in %s '%s' using %s %s payload: %s", vector.Type, vector.Key, payload.OS, payload.Type, payload.Value)
-	m.RecordPoC(resp.Request, nil, detail)
+	m.RecordFullPoC(detail, GenerateCurlCommand(resp.Request, nil), body, resp.StatusCode)
 
 	m.Mu.Lock()
 	m.results = append(m.results, OSCommandInjectionResult{

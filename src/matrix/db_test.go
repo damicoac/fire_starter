@@ -92,7 +92,7 @@ func TestLogVulnerabilityWithStatusRejectsInvalidStatus(t *testing.T) {
 		t.Fatalf("InitDB failed: %v", err)
 	}
 
-	err = LogVulnerabilityWithStatus("vid-invalid", "target.com", "Invalid status finding", "poc", "no", "unknown", VulnerabilitySeverityUnknown)
+	err = LogVulnerabilityWithStatus("vid-invalid", "target.com", "Invalid status finding", "poc", "no", "unknown", VulnerabilitySeverityUnknown, VulnEvidence{})
 	if err == nil {
 		t.Fatalf("expected invalid status to be rejected")
 	}
@@ -116,7 +116,7 @@ func TestLogVulnerabilityWithStatusRejectsInvalidSeverity(t *testing.T) {
 		t.Fatalf("InitDB failed: %v", err)
 	}
 
-	err = LogVulnerabilityWithStatus("vid-invalid", "target.com", "Invalid severity finding", "poc", "no", VulnerabilityStatusCandidate, "urgent")
+	err = LogVulnerabilityWithStatus("vid-invalid", "target.com", "Invalid severity finding", "poc", "no", VulnerabilityStatusCandidate, "urgent", VulnEvidence{})
 	if err == nil {
 		t.Fatalf("expected invalid severity to be rejected")
 	}
@@ -214,6 +214,140 @@ func TestInitDBMigratesLegacyVulnerabilityStatuses(t *testing.T) {
 	// Re-running InitDB on the now-current DB must be a clean no-op.
 	if _, err := InitDB(dbPath); err != nil {
 		t.Fatalf("re-InitDB after legacy migration failed: %v", err)
+	}
+}
+
+func TestInitDBMigratesV5AddsEvidenceColumns(t *testing.T) {
+	tempDir := t.TempDir()
+	dbPath := filepath.Join(tempDir, "v5_fire_starter.db")
+
+	v5DB, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatalf("failed to open v5 DB: %v", err)
+	}
+	_, err = v5DB.Exec(`
+		CREATE TABLE schema_version (version INTEGER NOT NULL);
+		INSERT INTO schema_version (version) VALUES (5);
+		CREATE TABLE vuln (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			vuln_id TEXT UNIQUE,
+			date_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+			target_domain TEXT NOT NULL,
+			finding TEXT NOT NULL,
+			test_code TEXT NOT NULL,
+			exploitable TEXT NOT NULL DEFAULT 'no',
+			status TEXT NOT NULL DEFAULT 'candidate',
+			severity TEXT NOT NULL DEFAULT 'unknown'
+		);
+		INSERT INTO vuln (vuln_id, target_domain, finding, test_code, exploitable, status, severity)
+		VALUES ('v5-id', 'target1.com', 'V5 finding', 'poc', 'no', 'confirmed', 'high');
+	`)
+	if err != nil {
+		t.Fatalf("failed to create v5 schema: %v", err)
+	}
+	if err := v5DB.Close(); err != nil {
+		t.Fatalf("failed to close v5 DB: %v", err)
+	}
+
+	ResetDBForTest()
+	if _, err := InitDB(dbPath); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	vulns, err := GetVulnerabilities()
+	if err != nil {
+		t.Fatalf("GetVulnerabilities failed: %v", err)
+	}
+	if len(vulns) != 1 || vulns[0].VulnID != "v5-id" {
+		t.Fatalf("expected migrated v5 row to be readable, got %#v", vulns)
+	}
+	v := vulns[0]
+	if v.PoCResponse != "" || v.PoCStatus != 0 || v.CVSSVector != "" || v.CVSSScore != 0 || v.AttackTechnique != "" {
+		t.Fatalf("expected v5 row to gain empty evidence defaults, got %#v", v)
+	}
+
+	if err := LogVulnerabilityWithStatus("v5-id", "target1.com", "V5 finding", "poc", "no",
+		VulnerabilityStatusConfirmed, VulnerabilitySeverityHigh,
+		VulnEvidence{
+			PoCResponse:     "HTTP/1.1 200 OK\n\nroot:x:0:0:root:/root:/bin/bash",
+			PoCStatus:       200,
+			CVSSVector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+			CVSSScore:       9.8,
+			AttackTechnique: "T1190",
+		}); err != nil {
+		t.Fatalf("LogVulnerabilityWithStatus with evidence failed: %v", err)
+	}
+
+	vulns, err = GetVulnerabilities()
+	if err != nil {
+		t.Fatalf("GetVulnerabilities after evidence write failed: %v", err)
+	}
+	if len(vulns) != 1 {
+		t.Fatalf("expected one row, got %d", len(vulns))
+	}
+	v = vulns[0]
+	if v.PoCResponse == "" || v.PoCStatus != 200 || v.CVSSVector == "" || v.CVSSScore != 9.8 || v.AttackTechnique != "T1190" {
+		t.Fatalf("expected evidence columns to round-trip, got %#v", v)
+	}
+}
+
+func TestLogVulnerabilityEvidencePreservedOnConfirmUpdate(t *testing.T) {
+	tempDir := t.TempDir()
+	dbPath := filepath.Join(tempDir, "evidence_update.db")
+
+	ResetDBForTest()
+	if _, err := InitDB(dbPath); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	err := LogVulnerabilityWithStatus("vid-ev", "target1.com", "SQL Injection", "PoC\ncurl -X GET 'http://target1.com/x?id=1'", "no",
+		VulnerabilityStatusCandidate, VulnerabilitySeverityUnknown,
+		VulnEvidence{
+			PoCResponse:     "HTTP/1.1 200 OK\n\nadmin:root",
+			PoCStatus:       200,
+			CVSSVector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+			CVSSScore:       9.8,
+			AttackTechnique: "T1190",
+		})
+	if err != nil {
+		t.Fatalf("initial evidence write failed: %v", err)
+	}
+
+	// A confirmation upsert from a helper or the target loop carries no new
+	// evidence: the stored PoC/CVSS/ATT&CK proof must survive it.
+	err = LogVulnerabilityWithStatus("vid-ev", "target1.com", "SQL Injection", "verified manually", "yes",
+		VulnerabilityStatusConfirmed, VulnerabilitySeverityCritical, VulnEvidence{})
+	if err != nil {
+		t.Fatalf("confirmation update failed: %v", err)
+	}
+
+	vulns, err := GetVulnerabilities()
+	if err != nil {
+		t.Fatalf("GetVulnerabilities failed: %v", err)
+	}
+	if len(vulns) != 1 {
+		t.Fatalf("expected one row, got %d", len(vulns))
+	}
+	v := vulns[0]
+	if v.Status != VulnerabilityStatusConfirmed {
+		t.Fatalf("expected status updated to confirmed, got %q", v.Status)
+	}
+	if v.PoCResponse != "HTTP/1.1 200 OK\n\nadmin:root" || v.PoCStatus != 200 || v.CVSSVector == "" || v.CVSSScore != 9.8 || v.AttackTechnique != "T1190" {
+		t.Fatalf("expected evidence to survive the confirmation upsert, got %#v", v)
+	}
+
+	// Fresh evidence on a later update replaces the stored values.
+	err = LogVulnerabilityWithStatus("vid-ev", "target1.com", "SQL Injection", "verified manually", "yes",
+		VulnerabilityStatusConfirmed, VulnerabilitySeverityCritical, VulnEvidence{AttackTechnique: "T1110"})
+	if err != nil {
+		t.Fatalf("evidence replacement update failed: %v", err)
+	}
+	vulns, err = GetVulnerabilities()
+	if err != nil {
+		t.Fatalf("GetVulnerabilities after replacement failed: %v", err)
+	}
+	if vulns[0].AttackTechnique != "T1110" || vulns[0].PoCResponse == "" {
+		t.Fatalf("expected attack technique replaced and PoC preserved, got %#v", vulns[0])
 	}
 }
 

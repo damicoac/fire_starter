@@ -131,6 +131,8 @@ type CredentialInfo struct {
 type ProofOfConcept struct {
 	Description string `json:"description"`
 	Request     string `json:"request"`
+	Response    string `json:"response"`
+	StatusCode  int    `json:"status_code"`
 }
 
 type TestCase struct {
@@ -145,12 +147,16 @@ type TestCase struct {
 }
 
 type Target struct {
-	Value           string           `json:"value"`
-	Type            string           `json:"type"` // "ip" or "url"
-	Score           int              `json:"score"`
-	CurrentPhase    Phase            `json:"current_phase"`
-	ExecutedTools   []string         `json:"executed_tools"`
-	OpenPorts       []int            `json:"open_ports,omitempty"`
+	Value         string   `json:"value"`
+	Type          string   `json:"type"` // "ip" or "url"
+	Score         int      `json:"score"`
+	CurrentPhase  Phase    `json:"current_phase"`
+	ExecutedTools []string `json:"executed_tools"`
+	OpenPorts     []int    `json:"open_ports,omitempty"`
+	// PortServices maps open ports to the application service identified
+	// from their connection banner by the port scanner (contingency storage
+	// per plan: Target.OpenPorts stays []int for target_state compat).
+	PortServices    map[int]string   `json:"port_services,omitempty"`
 	Tokens          []string         `json:"tokens,omitempty"`
 	Vulnerabilities []string         `json:"vulnerabilities,omitempty"`
 	Credentials     []CredentialInfo `json:"credentials,omitempty"`
@@ -332,6 +338,12 @@ func (t *Target) Clone() *Target {
 	tCopy := *t
 	tCopy.ExecutedTools = append([]string(nil), t.ExecutedTools...)
 	tCopy.OpenPorts = append([]int(nil), t.OpenPorts...)
+	for port, service := range t.PortServices {
+		if tCopy.PortServices == nil {
+			tCopy.PortServices = make(map[int]string, len(t.PortServices))
+		}
+		tCopy.PortServices[port] = service
+	}
 	tCopy.Tokens = append([]string(nil), t.Tokens...)
 	tCopy.Vulnerabilities = append([]string(nil), t.Vulnerabilities...)
 	tCopy.Credentials = append([]CredentialInfo(nil), t.Credentials...)
@@ -477,8 +489,9 @@ type ExtractedIntelligence struct {
 	DiscoveredIPs  []string `json:"discovered_ips"`
 	DiscoveredURLs []string `json:"discovered_urls"`
 	OpenPorts      []struct {
-		IP   string `json:"ip"`
-		Port int    `json:"port"`
+		IP      string `json:"ip"`
+		Port    int    `json:"port"`
+		Service string `json:"service,omitempty"`
 	} `json:"open_ports"`
 	HarvestedTokens []ExtractedToken `json:"harvested_tokens"`
 	Vulnerabilities []string         `json:"vulnerabilities"`
@@ -505,7 +518,7 @@ Respond STRICTLY in the following JSON format:
 {
   "discovered_ips": ["list of IPs"],
   "discovered_urls": ["list of URLs"],
-  "open_ports": [{"ip": "1.2.3.4", "port": 80}],
+  "open_ports": [{"ip": "1.2.3.4", "port": 80, "service": "HTTP"}],
   "harvested_tokens": [{"session_id": "name_of_role_or_user", "token": "the_cookie_or_token"}],
   "vulnerabilities": ["list of vulnerabilities (Provide descriptions only. DO NOT include reproduction steps or curl commands here. They are automatically extracted.)"],
   "credentials": [{"username": "user", "password": "pw"}],
@@ -564,6 +577,7 @@ Output:
 	}
 	for _, p := range extracted.OpenPorts {
 		kg.AddPort(p.IP, p.Port)
+		kg.AddPortService(p.IP, p.Port, p.Service)
 	}
 	for _, t := range extracted.HarvestedTokens {
 		kg.AddToken(target, t.SessionID, t.Token)
@@ -1196,6 +1210,32 @@ func (kg *KnowledgeGraph) AddPort(targetValue string, port int) {
 	log.Infof("KNOWLEDGE_GRAPH_UPDATE field=open_ports target=%s port=%d", targetValue, port)
 }
 
+// AddPortService records the application service identified on an open port
+// by the port scanner. Empty service names are ignored so banners matching
+// no signature never create entries.
+func (kg *KnowledgeGraph) AddPortService(targetValue string, port int, service string) {
+	if service == "" {
+		return
+	}
+	defer kg.triggerUpdate()
+	kg.mu.Lock()
+	defer kg.mu.Unlock()
+
+	t := kg.getOrCreateTarget(targetValue, "ip") // ports imply an IP mostly, or URL
+	if t == nil {
+		return
+	}
+
+	if t.PortServices[port] == service {
+		return
+	}
+	if t.PortServices == nil {
+		t.PortServices = make(map[int]string)
+	}
+	t.PortServices[port] = service
+	log.Infof("KNOWLEDGE_GRAPH_UPDATE field=port_services target=%s port=%d service=%s", targetValue, port, service)
+}
+
 func isStaticAssetPath(path string) bool {
 	path = strings.ToLower(strings.TrimSpace(path))
 	if path == "" {
@@ -1393,17 +1433,26 @@ func (kg *KnowledgeGraph) AddTestCase(tc TestCase) {
 		testCode = tc.Payload
 	}
 
-	shouldPersist := t.CurrentPhase == PhaseReconnaissance || t.CurrentPhase == PhaseScanning || t.CurrentPhase == PhaseVulnerabilityAnalysis
+	// Persist the first PoC's response evidence so the finding row carries
+	// defensible, replayable proof alongside its request.
+	evidence := VulnEvidence{AttackTechnique: AttackIDForTool(tc.ToolName)}
+	if len(tc.PoCs) > 0 {
+		evidence.PoCResponse = tc.PoCs[0].Response
+		evidence.PoCStatus = tc.PoCs[0].StatusCode
+	}
+
+	shouldPersist := t.CurrentPhase == PhaseReconnaissance || t.CurrentPhase == PhaseScanning || t.CurrentPhase == PhaseVulnerabilityAnalysis || t.CurrentPhase == PhaseExploitation || t.CurrentPhase == PhasePostExploitation
 	kg.mu.Unlock()
 
 	// Persist outside kg.mu so the SQLite write cannot stall concurrent readers.
 	if shouldPersist {
-		var persistErr error
+		status := VulnerabilityStatusCandidate
+		severity := VulnerabilitySeverityUnknown
 		if tc.Status == VulnerabilityStatusInformational {
-			persistErr = LogVulnerabilityWithStatus(tc.VulnID, NormalizeURL(tc.Target), tc.Description, testCode, "no", VulnerabilityStatusInformational, VulnerabilitySeverityInformational)
-		} else {
-			persistErr = LogVulnerability(tc.VulnID, NormalizeURL(tc.Target), tc.Description, testCode, "no")
+			status = VulnerabilityStatusInformational
+			severity = VulnerabilitySeverityInformational
 		}
+		persistErr := LogVulnerabilityWithStatus(tc.VulnID, NormalizeURL(tc.Target), tc.Description, testCode, "no", status, severity, evidence)
 		if persistErr != nil {
 			log.Warnf("Failed to log vulnerability to database: %v", persistErr)
 		}
@@ -1542,9 +1591,17 @@ func (kg *KnowledgeGraph) GetCredentials(targetValue ...string) []CredentialInfo
 		return nil
 	}
 
+	// Iterate targets in sorted key order so the aggregated credential list is
+	// deterministic: map range order is randomized, and cred:<i> session
+	// variants index into this slice from two separate call sites.
+	keys := make([]string, 0, len(kg.targets))
+	for key := range kg.targets {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
 	var credentials []CredentialInfo
-	for _, t := range kg.targets {
-		credentials = append(credentials, t.Credentials...)
+	for _, key := range keys {
+		credentials = append(credentials, kg.targets[key].Credentials...)
 	}
 	return credentials
 }

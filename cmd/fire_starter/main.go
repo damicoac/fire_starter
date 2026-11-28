@@ -29,8 +29,46 @@ func main() {
 	mcpMode := flag.Bool("mcp", false, "Run in Model Context Protocol (MCP) server mode via STDIO")
 	insecureTLS := flag.Bool("insecure-tls", false, "Skip TLS certificate verification (for self-signed lab endpoints only)")
 	oobHost := flag.String("oob-host", "", "Public host[:port] of this scanner reachable by targets for out-of-band (OOB) callbacks; required for remote blind OOB testing")
+	replayPath := flag.String("replay", "", "Path to a findings SQLite DB; re-issue stored PoC requests and report which findings still reproduce (no LLM required)")
 
 	flag.Parse()
+
+	if *replayPath != "" {
+		if *target != "" {
+			fmt.Fprintln(os.Stderr, "Error: -replay and -target are mutually exclusive.")
+			os.Exit(2)
+		}
+
+		defer matrix.CloseDB()
+
+		// -insecure-tls applies in replay mode exactly as in run mode: the
+		// config file's tls_skip_verify is the default and an explicitly
+		// passed flag overrides it.
+		replayInsecure := cfg.TLSSkipVerify
+		if *configPath != "" {
+			replayCfg, err := agent.LoadConfig(*configPath)
+			if err != nil {
+				log.Fatalf("Failed loading config: %v", err)
+			}
+			replayInsecure = replayCfg.TLSSkipVerify
+		}
+		insecureSet := false
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name == "insecure-tls" {
+				insecureSet = true
+			}
+		})
+		if insecureSet {
+			replayInsecure = *insecureTLS
+		}
+
+		report, err := agent.RunReplay(*replayPath, replayInsecure)
+		if err != nil {
+			log.Fatalf("Replay failed: %v", err)
+		}
+		fmt.Print(report)
+		return
+	}
 
 	if *mcpMode {
 		kg := matrix.NewKnowledgeGraph()

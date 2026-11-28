@@ -50,9 +50,16 @@ type ReflectionContext struct {
 type ProofOfConcept struct {
 	Description string `json:"description"`
 	Request     string `json:"request"`
+	Response    string `json:"response"`
+	StatusCode  int    `json:"status_code"`
 }
 
 const MaxResponseBodyBytes = 2 * 1024 * 1024 // 2 MB maximum bound to prevent memory exhaustion
+
+// MaxPoCResponseBytes caps the response body stored in a PoC record so
+// evidence stays complete enough to defend a finding without letting a huge
+// response balloon the knowledge graph or the SQLite row.
+const MaxPoCResponseBytes = 8 * 1024
 
 // ReadBoundedBody reads up to maxBytes from r to prevent OOM memory exhaustion on unbounded streams or huge payloads.
 func ReadBoundedBody(r io.Reader, maxBytes int64) ([]byte, error) {
@@ -902,5 +909,22 @@ func (b *BaseModule) RecordPoC(req *http.Request, bodyBytes []byte, description 
 	b.PoCs = append(b.PoCs, ProofOfConcept{
 		Description: description,
 		Request:     curlCmd,
+	})
+}
+
+// RecordFullPoC records a proof of concept together with the raw response
+// evidence: the full request (typically GenerateCurlCommand output), the
+// response body capped at MaxPoCResponseBytes, and its HTTP status code.
+func (b *BaseModule) RecordFullPoC(description, request, response string, statusCode int) {
+	if len(response) > MaxPoCResponseBytes {
+		response = response[:MaxPoCResponseBytes]
+	}
+	b.PocMu.Lock()
+	defer b.PocMu.Unlock()
+	b.PoCs = append(b.PoCs, ProofOfConcept{
+		Description: description,
+		Request:     request,
+		Response:    response,
+		StatusCode:  statusCode,
 	})
 }

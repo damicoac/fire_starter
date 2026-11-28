@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -156,5 +157,232 @@ func generateFinalReport(ctx context.Context, env *agentEnv) string {
 		finalReport = fmt.Sprintf("Report successfully saved to: %s", reportPath)
 	}
 
+	writeMachineReadableExports(vulns)
+
 	return finalReport
+}
+
+// exportFinding is the machine-readable record shape of one resolved finding
+// in fire_starter_findings.json. Like the markdown report, it carries
+// unredacted evidence by design and is written owner-only.
+type exportFinding struct {
+	VulnID          string    `json:"vuln_id"`
+	TargetDomain    string    `json:"target_domain"`
+	Finding         string    `json:"finding"`
+	Status          string    `json:"status"`
+	Severity        string    `json:"severity"`
+	CVSSVector      string    `json:"cvss_vector"`
+	CVSSScore       float64   `json:"cvss_score"`
+	AttackTechnique string    `json:"attack_technique"`
+	Exploitable     string    `json:"exploitable"`
+	DateTime        string    `json:"date_time"`
+	PoC             exportPoC `json:"poc"`
+}
+
+// exportPoC mirrors core.ProofOfConcept for the stored evidence: the PoC
+// description and request are recovered from test_code, the response and HTTP
+// status come from the schema-v6 evidence columns.
+type exportPoC struct {
+	Description string `json:"description"`
+	Request     string `json:"request"`
+	Response    string `json:"response"`
+	StatusCode  int    `json:"status_code"`
+}
+
+// splitPoCTestCode splits the stored test_code into the PoC description and
+// request, matching the format AddTestCase writes: "Description\nRequest"
+// blocks joined by blank lines. Unparseable test codes degrade to the whole
+// string as the description with no request.
+func splitPoCTestCode(testCode string) (description, request string) {
+	trimmed := strings.TrimSpace(testCode)
+	if trimmed == "" {
+		return "", ""
+	}
+	firstBlock := trimmed
+	if idx := strings.Index(trimmed, "\n\n"); idx >= 0 {
+		firstBlock = trimmed[:idx]
+	}
+	if nl := strings.Index(firstBlock, "\n"); nl >= 0 {
+		return strings.TrimSpace(firstBlock[:nl]), strings.TrimSpace(firstBlock[nl+1:])
+	}
+	return firstBlock, ""
+}
+
+// buildExportFinding maps one stored finding onto the export record.
+func buildExportFinding(v matrix.VulnInfo) exportFinding {
+	description, request := splitPoCTestCode(v.TestCode)
+	return exportFinding{
+		VulnID:          v.VulnID,
+		TargetDomain:    v.TargetDomain,
+		Finding:         v.Finding,
+		Status:          v.Status,
+		Severity:        v.Severity,
+		CVSSVector:      v.CVSSVector,
+		CVSSScore:       v.CVSSScore,
+		AttackTechnique: v.AttackTechnique,
+		Exploitable:     v.Exploitable,
+		DateTime:        v.DateTime.Format(time.RFC3339),
+		PoC: exportPoC{
+			Description: description,
+			Request:     request,
+			Response:    v.PoCResponse,
+			StatusCode:  v.PoCStatus,
+		},
+	}
+}
+
+// exportFindingsJSON renders the resolved findings as the
+// fire_starter_findings.json payload.
+func exportFindingsJSON(resolved []matrix.VulnInfo) ([]byte, error) {
+	findings := make([]exportFinding, 0, len(resolved))
+	for _, v := range resolved {
+		findings = append(findings, buildExportFinding(v))
+	}
+	data, err := json.MarshalIndent(findings, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+// SARIF 2.1.0 container types covering only the fields fire_starter emits.
+type sarifReport struct {
+	Schema  string     `json:"$schema"`
+	Version string     `json:"version"`
+	Runs    []sarifRun `json:"runs"`
+}
+
+type sarifRun struct {
+	Tool    sarifTool     `json:"tool"`
+	Results []sarifResult `json:"results"`
+}
+
+type sarifTool struct {
+	Driver sarifDriver `json:"driver"`
+}
+
+type sarifDriver struct {
+	Name           string `json:"name"`
+	InformationURI string `json:"informationUri"`
+}
+
+type sarifResult struct {
+	RuleID       string                 `json:"ruleId"`
+	Level        string                 `json:"level"`
+	Message      sarifMessage           `json:"message"`
+	Locations    []sarifLocation        `json:"locations"`
+	Properties   sarifResultProperties  `json:"properties"`
+	Fingerprints sarifResultFingerprint `json:"fingerprints"`
+}
+
+type sarifMessage struct {
+	Text string `json:"text"`
+}
+
+type sarifLocation struct {
+	LogicalLocations []sarifLogicalLocation `json:"logicalLocations"`
+}
+
+type sarifLogicalLocation struct {
+	Name string `json:"name"`
+}
+
+type sarifResultProperties struct {
+	Severity   string  `json:"severity"`
+	Status     string  `json:"status"`
+	CVSSVector string  `json:"cvss_vector"`
+	CVSSScore  float64 `json:"cvss_score"`
+}
+
+type sarifResultFingerprint struct {
+	VulnID string `json:"vuln_id"`
+}
+
+// sarifLevel maps a finding severity onto a SARIF result level: critical and
+// high findings are errors, medium and low are warnings, everything else is a
+// note.
+func sarifLevel(severity string) string {
+	switch strings.ToLower(strings.TrimSpace(severity)) {
+	case matrix.VulnerabilitySeverityCritical, matrix.VulnerabilitySeverityHigh:
+		return "error"
+	case matrix.VulnerabilitySeverityMedium, matrix.VulnerabilitySeverityLow:
+		return "warning"
+	default:
+		return "note"
+	}
+}
+
+// exportFindingsSARIF renders the resolved findings as a SARIF 2.1.0
+// document.
+func exportFindingsSARIF(resolved []matrix.VulnInfo) ([]byte, error) {
+	results := make([]sarifResult, 0, len(resolved))
+	for _, v := range resolved {
+		ruleID := v.AttackTechnique
+		if ruleID == "" {
+			ruleID = v.VulnID
+		}
+		results = append(results, sarifResult{
+			RuleID:  ruleID,
+			Level:   sarifLevel(v.Severity),
+			Message: sarifMessage{Text: v.Finding},
+			Locations: []sarifLocation{
+				{LogicalLocations: []sarifLogicalLocation{{Name: v.TargetDomain}}},
+			},
+			Properties: sarifResultProperties{
+				Severity:   v.Severity,
+				Status:     v.Status,
+				CVSSVector: v.CVSSVector,
+				CVSSScore:  v.CVSSScore,
+			},
+			Fingerprints: sarifResultFingerprint{VulnID: v.VulnID},
+		})
+	}
+	report := sarifReport{
+		Schema:  "https://json.schemastore.org/sarif-2.1.0.json",
+		Version: "2.1.0",
+		Runs: []sarifRun{
+			{
+				Tool: sarifTool{
+					Driver: sarifDriver{
+						Name:           "fire_starter",
+						InformationURI: "https://github.com/damicoac/fire_starter",
+					},
+				},
+				Results: results,
+			},
+		},
+	}
+	data, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+// writeMachineReadableExports writes the machine-readable companions of the
+// final markdown report: fire_starter_findings.json (full finding records,
+// including unredacted PoC evidence) and fire_starter_findings.sarif (SARIF
+// 2.1.0). Both are written owner-only next to the markdown report and only
+// when at least one resolved finding exists.
+func writeMachineReadableExports(vulns []matrix.VulnInfo) {
+	resolved := matrix.FilterResolvedVulnerabilities(vulns)
+	if len(resolved) == 0 {
+		return
+	}
+
+	if data, err := exportFindingsJSON(resolved); err != nil {
+		log.Errorf("Failed to build fire_starter_findings.json: %v", err)
+	} else if err := os.WriteFile("fire_starter_findings.json", data, 0600); err != nil {
+		log.Errorf("Failed to save fire_starter_findings.json: %v", err)
+	} else {
+		log.Infof("Saved findings export to: fire_starter_findings.json")
+	}
+
+	if data, err := exportFindingsSARIF(resolved); err != nil {
+		log.Errorf("Failed to build fire_starter_findings.sarif: %v", err)
+	} else if err := os.WriteFile("fire_starter_findings.sarif", data, 0600); err != nil {
+		log.Errorf("Failed to save fire_starter_findings.sarif: %v", err)
+	} else {
+		log.Infof("Saved SARIF export to: fire_starter_findings.sarif")
+	}
 }

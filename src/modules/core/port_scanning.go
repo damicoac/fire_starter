@@ -21,6 +21,11 @@ type PortScanning struct {
 	BaseModule
 	Target  string
 	results []PortScanningResult
+	// scanPorts is the resolved port list from the scan_mode payload key
+	// (empty = default common ports), and scanDialTimeout its optional
+	// per-socket dial deadline override.
+	scanPorts       []int
+	scanDialTimeout time.Duration
 	// scan is an optional test hook replacing the default PortScanner run.
 	scan func(ctx context.Context) ([]portResult, error)
 }
@@ -53,10 +58,17 @@ func (m *PortScanning) Execute(ctx context.Context) ([]PortScanningResult, error
 	if m.scan != nil {
 		portResults, err = m.scan(ctx)
 	} else {
-		// Use the existing PortScanner component and scan top common ports.
-		scanner := NewPortScanner(targetHost, []int{})
+		scanner := NewPortScanner(targetHost, m.scanPorts)
 		scanner.SetThreads(m.MaxThreads)
-		portResults, err = scanner.ScanCommonPorts(ctx)
+		if m.scanDialTimeout > 0 {
+			scanner.Timeout = m.scanDialTimeout
+		}
+		if len(m.scanPorts) > 0 {
+			portResults, err = scanner.Scan(ctx)
+		} else {
+			// Use the existing PortScanner component and scan top common ports.
+			portResults, err = scanner.ScanCommonPorts(ctx)
+		}
 	}
 	if err != nil && ctx.Err() == nil {
 		return m.results, err
@@ -67,10 +79,14 @@ func (m *PortScanning) Execute(ctx context.Context) ([]PortScanningResult, error
 		switch pr.State {
 		case "open":
 			openCount++
+			detail := fmt.Sprintf("Port %d is open. Banner: %s", pr.Port, pr.Banner)
+			if pr.Service != "" {
+				detail = fmt.Sprintf("Port %d is open. Service: %s. Banner: %s", pr.Port, pr.Service, pr.Banner)
+			}
 			m.results = append(m.results, PortScanningResult{
 				Target: m.Target,
 				Status: statusFromEvidence(EvidenceWeak, false),
-				Detail: fmt.Sprintf("Port %d is open. Banner: %s", pr.Port, pr.Banner),
+				Detail: detail,
 			})
 		case "closed":
 			closedCount++
@@ -125,6 +141,13 @@ func init() {
 		onLog(fmt.Sprintf("Starting PortScanning on: %s", target))
 
 		tester := NewPortScanning(target)
+
+		// scan_mode selects the port list ("common" by default, "top100",
+		// "full", or "custom" driven by the ports payload key); absent or
+		// invalid values fall back to "common" inside ResolveScanPorts.
+		scanPorts, scanDialTimeout := ResolveScanPorts(PayloadString(payload, "scan_mode", "common"), PayloadString(payload, "ports", ""))
+		tester.scanPorts = scanPorts
+		tester.scanDialTimeout = scanDialTimeout
 
 		return ModuleWrapper{
 			Module: tester,

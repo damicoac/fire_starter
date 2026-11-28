@@ -135,9 +135,11 @@ Do not make assumptions. Turn theories into testable hypotheses, then validate t
 
 When you have exhausted all applicable tools for your target's current phase, you MUST call the 'advance_target_phase' tool for your target to unlock the next set of tools. If you find vulnerabilities, you MUST continue your investigation to probe deeper and attempt lateral movement. You may only call the 'target_completed' tool if you have exhausted all actionable tools for your assigned target, OR if you have found no vulnerabilities and your target has completed its reconnaissance phase.
 
-When a vulnerability is confirmed, you MUST call 'log_vulnerability' with vuln_id, target, finding, test_code, exploitable, status, and severity. Make sure the 'finding' parameter contains a detailed description of how the vulnerability works and step-by-step instructions to recreate it. Use 'query_knowledge_graph' with query_type='vulnerabilities' to inspect the database-backed status list and get the vuln_id. If a vuln_id is missing, generate an md5 hash of (target + finding) to use as the vuln_id. For credential leaks (for example exposed .env), exploitable='yes' is only valid after you attempt credential-based authentication and verify it succeeds.
+When a vulnerability is confirmed, you MUST call 'log_vulnerability' with vuln_id, target, finding, test_code, exploitable, status, and severity. When the finding class admits a CVSS 3.1 base score you must also supply cvss_vector (e.g. "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"); the framework computes the score from it and that computed severity overrides the severity parameter. Make sure the 'finding' parameter contains a detailed description of how the vulnerability works and step-by-step instructions to recreate it. Use 'query_knowledge_graph' with query_type='vulnerabilities' to inspect the database-backed status list and get the vuln_id. If a vuln_id is missing, generate an md5 hash of (target + finding) to use as the vuln_id. For credential leaks (for example exposed .env), exploitable='yes' is only valid after you attempt credential-based authentication and verify it succeeds.
 
 In vulnerability-analysis and exploitation phases, create and run one helper sub-agent per vulnerability per target to iterate and refine proof-of-concept testing against that target before deciding exploitability.
+
+Post-exploitation exists to validate the impact of confirmed findings: enumerate the authenticated attack surface, hunt for exposed secrets in what tools already collected, and test harvested credentials against other in-scope targets.
 
 CRITICAL: Do not execute the same tool against the same target more than once. The framework will block duplicate payloads.
 CRITICAL: Security testing is oriented around lateral movement within the network. Continue probing deeply.
@@ -318,6 +320,10 @@ func logVulnerabilityTool() fantasy.FunctionTool {
 				"exploitable": map[string]any{"type": "string", "enum": []string{"yes", "no"}},
 				"status":      map[string]any{"type": "string", "enum": []string{"confirmed", "informational"}},
 				"severity":    map[string]any{"type": "string", "enum": []string{"critical", "high", "medium", "low", "informational", "unknown"}},
+				"cvss_vector": map[string]any{
+					"type":        "string",
+					"description": "Optional CVSS 3.1 base vector (e.g. CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H). When supplied, the framework computes the score and its derived severity overrides the severity parameter.",
+				},
 			},
 			"required": []string{"vuln_id", "target", "finding", "test_code", "exploitable", "status", "severity"},
 		},
@@ -366,6 +372,9 @@ func buildIntelligenceSummary(env *agentEnv, currentTarget string) string {
 			summaryBuilder.WriteString(fmt.Sprintf("- Target: %s (Phase: %s) [CURRENT TARGET]\n", t.Value, t.CurrentPhase))
 			if len(t.OpenPorts) > 0 {
 				summaryBuilder.WriteString(fmt.Sprintf("  - Open Ports: %v\n", t.OpenPorts))
+				if len(t.PortServices) > 0 {
+					summaryBuilder.WriteString(fmt.Sprintf("  - Port Services: %s\n", formatPortServices(t.PortServices)))
+				}
 			}
 			if len(t.Vulnerabilities) > 0 {
 				summaryBuilder.WriteString("  - Vulnerabilities:\n")
@@ -386,6 +395,9 @@ func buildIntelligenceSummary(env *agentEnv, currentTarget string) string {
 			summaryBuilder.WriteString(fmt.Sprintf("- Target: %s (Phase: %s)\n", t.Value, t.CurrentPhase))
 			if len(t.OpenPorts) > 0 {
 				summaryBuilder.WriteString(fmt.Sprintf("  - Open Ports: %v\n", t.OpenPorts))
+				if len(t.PortServices) > 0 {
+					summaryBuilder.WriteString(fmt.Sprintf("  - Port Services: %s\n", formatPortServices(t.PortServices)))
+				}
 			}
 			if len(t.Vulnerabilities) > 0 {
 				summaryBuilder.WriteString(fmt.Sprintf("  - Vulns: %d found\n", len(t.Vulnerabilities)))
@@ -402,6 +414,21 @@ func buildIntelligenceSummary(env *agentEnv, currentTarget string) string {
 		}
 	}
 	return summaryBuilder.String()
+}
+
+// formatPortServices renders a deterministic "port: service" list ordered by
+// port number for the intelligence summary.
+func formatPortServices(services map[int]string) string {
+	ports := make([]int, 0, len(services))
+	for port := range services {
+		ports = append(ports, port)
+	}
+	sort.Ints(ports)
+	parts := make([]string, 0, len(ports))
+	for _, port := range ports {
+		parts = append(parts, fmt.Sprintf("%d: %s", port, services[port]))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // appendIntelligenceSummary drops previous intelligence-summary system

@@ -437,7 +437,7 @@ func (m *SQLInjectionTesting) testVector(ctx context.Context, u *url.URL, vector
 		tier := EvaluateDifferentialEvidence(body, bodyVerify, baseBody, baseBody != "")
 		if tier == EvidenceConfirmed {
 			detail := fmt.Sprintf("Differential analysis confirmed boolean-blind injection. DB: %s", payload.DB)
-			m.RecordPoC(req, nil, detail)
+			m.RecordFullPoC(detail, GenerateCurlCommand(req, nil), body, resp.StatusCode)
 			m.addResult(vector, payload, "vulnerable", detail)
 		} else if tier == EvidenceStrong {
 			detail := fmt.Sprintf("Boolean-blind injection suspected but baseline confirmation missing. DB: %s", payload.DB)
@@ -466,11 +466,11 @@ func (m *SQLInjectionTesting) testVector(ctx context.Context, u *url.URL, vector
 			return
 		}
 		detail := fmt.Sprintf("SQL injection detected (delay reproduced by confirming request). Type: %s. DB: %s", payload.Type, payload.DB)
-		m.RecordPoC(req, nil, detail)
+		m.RecordFullPoC(detail, GenerateCurlCommand(req, nil), body, resp.StatusCode)
 		m.addResult(vector, payload, "vulnerable", detail)
 	default:
 		detail := fmt.Sprintf("SQL injection detected. Type: %s. DB: %s", payload.Type, payload.DB)
-		m.RecordPoC(req, nil, detail)
+		m.RecordFullPoC(detail, GenerateCurlCommand(req, nil), body, resp.StatusCode)
 		m.addResult(vector, payload, "vulnerable", detail)
 	}
 }
