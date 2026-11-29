@@ -255,7 +255,12 @@ func dispatchQueryKnowledgeGraph(env *agentEnv, call fantasy.ToolCallContent, cu
 	case "ports":
 		resBytes, err = json.Marshal(env.kg.GetTargetPorts())
 	case "credentials":
-		resBytes, err = json.Marshal(env.kg.GetCredentials())
+		// Scoped like the per-target dump rule (D1): only the current
+		// target's secrets are ever LLM-visible.
+		if currentTarget == "" {
+			return "TOOL_ERROR: no active target; credential queries are scoped to the current target."
+		}
+		resBytes, err = json.Marshal(env.kg.GetCredentials(currentTarget))
 	case "vulnerabilities":
 		vulns, verr := matrix.GetVulnerabilities()
 		if verr != nil {
@@ -264,14 +269,20 @@ func dispatchQueryKnowledgeGraph(env *agentEnv, call fantasy.ToolCallContent, cu
 			resBytes, err = json.Marshal(vulns)
 		}
 	case "tokens":
-		target, _ := qArgs["target"].(string)
-		var tokens []string
-		if target != "" {
-			tokens = env.kg.GetTokensForTarget(target)
-		} else {
-			tokens = env.kg.GetTokens()
+		// Scoped like the per-target dump rule (D1): token queries are
+		// limited to the current target's host; a path on the current
+		// host is fine, other hosts are not.
+		if currentTarget == "" {
+			return "TOOL_ERROR: no active target; token queries are scoped to the current target."
 		}
-		resBytes, err = json.Marshal(tokens)
+		queryTarget := currentTarget
+		if target, _ := qArgs["target"].(string); target != "" {
+			if !isVerificationTarget(target, currentTarget) {
+				return fmt.Sprintf("TOOL_ERROR: token queries are limited to the current target %s.", matrix.HostScopeTarget(currentTarget))
+			}
+			queryTarget = target
+		}
+		resBytes, err = json.Marshal(env.kg.GetTokensForTarget(queryTarget))
 	default:
 		resBytes, err = env.kg.ToJSONWithoutTestCases(currentTarget)
 	}

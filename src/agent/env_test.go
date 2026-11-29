@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/fantasy"
 	"fire_starter/src/matrix"
 )
 
@@ -158,5 +159,67 @@ func TestLogTargetLoopVulnerabilityPrunesKGString(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].Status != matrix.VulnerabilityStatusInformational {
 		t.Fatalf("persisted rows = %#v, want one informational row host-scoped to app.example.com", rows)
+	}
+}
+
+func queryCall(t *testing.T, input string) fantasy.ToolCallContent {
+	t.Helper()
+	return fantasy.ToolCallContent{ToolName: "query_knowledge_graph", Input: input}
+}
+
+func TestQueryKnowledgeGraphCredentialsScopedToCurrentTarget(t *testing.T) {
+	kg := matrix.NewKnowledgeGraph()
+	defer kg.Close()
+	kg.AddCredential("a.example.com", "alice", "pw-a")
+	kg.AddCredential("b.example.com", "bob", "pw-b")
+
+	env := &agentEnv{kg: kg, currentTarget: "a.example.com"}
+	res := dispatchQueryKnowledgeGraph(env, queryCall(t, `{"query_type":"credentials"}`), "a.example.com")
+	if strings.Contains(res, "bob") || strings.Contains(res, "pw-b") {
+		t.Fatalf("credentials query leaked other target's credentials: %s", res)
+	}
+	if !strings.Contains(res, "alice") {
+		t.Fatalf("credentials query missing current target's credentials: %s", res)
+	}
+
+	empty := dispatchQueryKnowledgeGraph(&agentEnv{kg: kg}, queryCall(t, `{"query_type":"credentials"}`), "")
+	if !strings.Contains(empty, "TOOL_ERROR") {
+		t.Fatalf("credentials query without active target = %q, want TOOL_ERROR", empty)
+	}
+}
+
+func TestQueryKnowledgeGraphTokensScopedToCurrentTarget(t *testing.T) {
+	kg := matrix.NewKnowledgeGraph()
+	defer kg.Close()
+	kg.AddToken("a.example.com", "default", "session=cookie-a")
+	kg.AddToken("b.example.com", "default", "session=cookie-b")
+
+	env := &agentEnv{kg: kg, currentTarget: "a.example.com"}
+
+	noArg := dispatchQueryKnowledgeGraph(env, queryCall(t, `{"query_type":"tokens"}`), "a.example.com")
+	if strings.Contains(noArg, "cookie-b") || !strings.Contains(noArg, "cookie-a") {
+		t.Fatalf("tokens query without target = %q, want current host only", noArg)
+	}
+
+	path := dispatchQueryKnowledgeGraph(env, queryCall(t, `{"query_type":"tokens","target":"https://a.example.com/login"}`), "a.example.com")
+	if strings.Contains(path, "TOOL_ERROR") || !strings.Contains(path, "cookie-a") {
+		t.Fatalf("tokens query for path on current host = %q, want allowed", path)
+	}
+
+	other := dispatchQueryKnowledgeGraph(env, queryCall(t, `{"query_type":"tokens","target":"b.example.com"}`), "a.example.com")
+	if !strings.Contains(other, "TOOL_ERROR") || strings.Contains(other, "cookie-b") {
+		t.Fatalf("tokens query for other host = %q, want TOOL_ERROR without values", other)
+	}
+}
+
+func TestQueryKnowledgeGraphTopologyStillCrossTarget(t *testing.T) {
+	kg := matrix.NewKnowledgeGraph()
+	defer kg.Close()
+	kg.AddIP("10.1.1.1")
+
+	env := &agentEnv{kg: kg, currentTarget: "a.example.com"}
+	res := dispatchQueryKnowledgeGraph(env, queryCall(t, `{"query_type":"ips"}`), "a.example.com")
+	if strings.Contains(res, "TOOL_ERROR") || !strings.Contains(res, "10.1.1.1") {
+		t.Fatalf("ips query = %q, want cross-target topology answer", res)
 	}
 }
