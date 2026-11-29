@@ -1084,3 +1084,140 @@ func TestAddTestCaseInformationalDoesNotClobberResolvedRow(t *testing.T) {
 		t.Fatalf("expected informational row persisted alongside confirmed: %#v err: %v", after, err)
 	}
 }
+
+// TestScopedDumpOmitsCrossTargetSecrets pins D1: per-target dumps omit other
+// targets' tokens and credentials (both target-attributed secrets) and omit
+// session cookies entirely — SessionCookies is keyed by sessionID, so
+// per-target scoping is impossible and omission is the only sound option.
+// Whole-graph dumps (report/TUI surface) keep everything.
+func TestScopedDumpOmitsCrossTargetSecrets(t *testing.T) {
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+
+	kg.AddToken("a.example.com", "sess", "Cookie: sessionid=aaaa-cookie-secret")
+	kg.AddCredential("a.example.com", "admin", "aaaa-password")
+	kg.AddToken("b.example.com", "sess", "Cookie: sessionid=bbbb-cookie-secret")
+	kg.AddCredential("b.example.com", "root", "bbbb-password")
+
+	scoped, err := kg.ToJSONWithoutTestCases("a.example.com")
+	if err != nil {
+		t.Fatalf("ToJSONWithoutTestCases(a) failed: %v", err)
+	}
+	scopedStr := string(scoped)
+	if !strings.Contains(scopedStr, "aaaa-cookie-secret") || !strings.Contains(scopedStr, "aaaa-password") {
+		t.Errorf("scoped dump lost target a's own secrets:\n%s", scopedStr)
+	}
+	if strings.Contains(scopedStr, "bbbb-cookie-secret") || strings.Contains(scopedStr, "bbbb-password") {
+		t.Errorf("scoped dump leaked target b's secrets:\n%s", scopedStr)
+	}
+	if !strings.Contains(scopedStr, `"session_cookies":null`) {
+		t.Errorf("scoped dump must omit session cookies entirely:\n%s", scopedStr)
+	}
+
+	whole, err := kg.ToJSONWithoutTestCases("")
+	if err != nil {
+		t.Fatalf("whole-graph dump failed: %v", err)
+	}
+	wholeStr := string(whole)
+	for _, want := range []string{"aaaa-cookie-secret", "aaaa-password", "bbbb-cookie-secret", "bbbb-password"} {
+		if !strings.Contains(wholeStr, want) {
+			t.Errorf("whole-graph dump lost secret %q", want)
+		}
+	}
+	if strings.Contains(wholeStr, `"session_cookies":null`) {
+		t.Errorf("whole-graph dump must keep session cookies:\n%s", wholeStr)
+	}
+}
+
+// TestAddCredentialAndPortServicePersistWithoutPhaseChange pins D2's
+// write-time upserts: rare mutations persist immediately, the stub INSERT
+// never touches phase/score/ports/tokens on an existing row, and the dedup
+// early-return saves nothing new.
+func TestAddCredentialAndPortServicePersistWithoutPhaseChange(t *testing.T) {
+	setupTestDB(t)
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+
+	kg.AddPortService("svc.example.com", 8443, "https")
+	kg.AddCredential("svc.example.com", "admin", "hunter2")
+	kg.AddCredential("svc.example.com", "admin", "hunter2") // dedup → no save
+
+	states, err := LoadTargetStates()
+	if err != nil {
+		t.Fatalf("LoadTargetStates failed: %v", err)
+	}
+	var st *StoredTargetState
+	for i := range states {
+		if states[i].TargetDomain == "svc.example.com" {
+			st = &states[i]
+		}
+	}
+	if st == nil {
+		t.Fatalf("svc.example.com row missing after write-time persists")
+	}
+	if st.CurrentPhase != string(PhaseReconnaissance) {
+		t.Errorf("phase = %q, want stub %q (no phase transition involved)", st.CurrentPhase, PhaseReconnaissance)
+	}
+	if st.Score != 0 {
+		t.Errorf("Score = %d, want stub 0", st.Score)
+	}
+	if len(st.PortServices) != 1 || st.PortServices[8443] != "https" {
+		t.Errorf("PortServices = %#v, want {8443:https}", st.PortServices)
+	}
+	if len(st.Credentials) != 1 || st.Credentials[0].Username != "admin" || st.Credentials[0].Password != "hunter2" {
+		t.Errorf("Credentials = %#v, want one admin/hunter2", st.Credentials)
+	}
+}
+
+// TestAddTestCasePersistsDuringReportingPhase pins D3: findings extracted
+// during a completed target's loop tail persist — the old phase gate dropped
+// them, losing them on restart.
+func TestAddTestCasePersistsDuringReportingPhase(t *testing.T) {
+	setupTestDB(t)
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+
+	if !kg.EnsureTarget("done.example.com", "url") {
+		t.Fatalf("EnsureTarget failed")
+	}
+	if ok := kg.MutateTarget("done.example.com", func(t *Target) { t.CurrentPhase = PhaseReporting }); !ok {
+		t.Fatalf("failed to set reporting phase")
+	}
+
+	kg.AddTestCase(TestCase{
+		ToolName:    "late_tool",
+		Target:      "done.example.com",
+		Payload:     `{"q": "late"}`,
+		Description: "Late-tail finding",
+	})
+
+	vulns, err := GetVulnerabilitiesByTarget("done.example.com")
+	if err != nil {
+		t.Fatalf("GetVulnerabilitiesByTarget failed: %v", err)
+	}
+	if len(vulns) != 1 {
+		t.Fatalf("reporting-phase test case not persisted, rows = %d", len(vulns))
+	}
+	if vulns[0].Status != VulnerabilityStatusCandidate {
+		t.Errorf("status = %q, want %q", vulns[0].Status, VulnerabilityStatusCandidate)
+	}
+}
+
+// TestAddPortTypesByValue pins D4: value-shaped typing — hostnames first
+// touched via ports become "url" targets, bare IPs become "ip" targets.
+func TestAddPortTypesByValue(t *testing.T) {
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+
+	kg.AddPort("cdn.example.com", 8080)
+	kg.AddPortService("cdn.example.com", 8080, "http-proxy")
+	if tHost, ok := kg.GetTarget("cdn.example.com"); !ok || tHost.Type != "url" {
+		t.Errorf("hostname target type = %q (ok=%v), want url", tHost.Type, ok)
+	}
+
+	kg.AddPort("198.51.100.7", 22)
+	kg.AddPortService("198.51.100.7", 22, "ssh")
+	if tIP, ok := kg.GetTarget("198.51.100.7"); !ok || tIP.Type != "ip" {
+		t.Errorf("IP target type = %q (ok=%v), want ip", tIP.Type, ok)
+	}
+}

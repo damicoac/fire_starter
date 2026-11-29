@@ -21,7 +21,7 @@ var (
 )
 
 // currentSchemaVersion is the highest schema version produced by dbMigrations.
-const currentSchemaVersion = 7
+const currentSchemaVersion = 8
 
 // schemaQuerier is satisfied by both *sql.DB and *sql.Tx, letting schema
 // helpers run either directly or inside a migration transaction.
@@ -41,6 +41,7 @@ var dbMigrations = map[int]func(tx *sql.Tx) error{
 	5: migrateV5CreateIndexes,
 	6: migrateV6VulnEvidence,
 	7: migrateV7TargetExecutedTools,
+	8: migrateV8TargetRichState,
 }
 
 // InitDB initializes the SQLite database connection and applies pending schema
@@ -268,6 +269,26 @@ func migrateV6VulnEvidence(tx *sql.Tx) error {
 func migrateV7TargetExecutedTools(tx *sql.Tx) error {
 	if _, err := tx.Exec("ALTER TABLE target_state ADD COLUMN executed_tools TEXT NOT NULL DEFAULT '[]'"); err != nil {
 		return fmt.Errorf("failed to add executed_tools column to target_state: %w", err)
+	}
+	return nil
+}
+
+// migrateV8TargetRichState persists each target's credentials, port-service
+// banners, and site map so mid-engagement restarts can resume credential
+// chains, banner identification, and attack-surface context.
+func migrateV8TargetRichState(tx *sql.Tx) error {
+	columns := []struct {
+		name string
+		def  string
+	}{
+		{"credentials", "TEXT NOT NULL DEFAULT '[]'"},
+		{"port_services", "TEXT NOT NULL DEFAULT '{}'"},
+		{"site_map", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, col := range columns {
+		if _, err := tx.Exec("ALTER TABLE target_state ADD COLUMN " + col.name + " " + col.def); err != nil {
+			return fmt.Errorf("failed to add %s column to target_state: %w", col.name, err)
+		}
 	}
 	return nil
 }
@@ -711,21 +732,26 @@ type StoredTargetState struct {
 	OpenPorts     []int
 	Tokens        []string
 	ExecutedTools []string
+	Credentials   []CredentialInfo
+	PortServices  map[int]string
+	SiteMapJSON   string
 }
 
-// SaveTargetState persists target metadata, lifecycle phase, and executed-tool
-// history to SQLite
-func SaveTargetState(targetDomain, targetType, currentPhase string, score int, openPorts []int, tokens []string, executedTools []string) error {
+// SaveTargetState persists target metadata, lifecycle phase, executed-tool
+// history, credentials, port-service banners, and the site map to SQLite.
+func SaveTargetState(st StoredTargetState) error {
 	db, err := getDB()
 	if err != nil {
 		return err
 	}
-	portsBytes, _ := json.Marshal(openPorts)
-	tokensBytes, _ := json.Marshal(tokens)
-	toolsBytes, _ := json.Marshal(executedTools)
+	portsBytes, _ := json.Marshal(st.OpenPorts)
+	tokensBytes, _ := json.Marshal(st.Tokens)
+	toolsBytes, _ := json.Marshal(st.ExecutedTools)
+	credsBytes, _ := json.Marshal(st.Credentials)
+	servicesBytes, _ := json.Marshal(st.PortServices)
 	_, err = db.Exec(
-		`INSERT INTO target_state (target_domain, type, current_phase, score, open_ports, tokens, executed_tools, last_updated)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO target_state (target_domain, type, current_phase, score, open_ports, tokens, executed_tools, credentials, port_services, site_map, last_updated)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(target_domain) DO UPDATE SET
 			type = excluded.type,
 			current_phase = excluded.current_phase,
@@ -733,8 +759,11 @@ func SaveTargetState(targetDomain, targetType, currentPhase string, score int, o
 			open_ports = excluded.open_ports,
 			tokens = excluded.tokens,
 			executed_tools = excluded.executed_tools,
+			credentials = excluded.credentials,
+			port_services = excluded.port_services,
+			site_map = excluded.site_map,
 			last_updated = excluded.last_updated`,
-		targetDomain, targetType, currentPhase, score, string(portsBytes), string(tokensBytes), string(toolsBytes), time.Now().UTC(),
+		st.TargetDomain, st.Type, st.CurrentPhase, st.Score, string(portsBytes), string(tokensBytes), string(toolsBytes), string(credsBytes), string(servicesBytes), st.SiteMapJSON, time.Now().UTC(),
 	)
 	return err
 }
@@ -764,13 +793,63 @@ func SaveTargetExecutedTools(targetDomain string, executedTools []string) error 
 	return err
 }
 
+// SaveTargetCredentials persists only a target's credential list, without
+// touching its phase, score, ports, tokens, or executed tools. The INSERT
+// uses neutral stub values so a row exists for targets that have no phase
+// row yet; a later full SaveTargetState overwrites it wholesale.
+//
+// Last-writer-wins over credentials is safe: the agent orchestration loop is
+// single-goroutine (verified in the 2026-11-29 review), so AddCredential —
+// the only caller — serializes its saves.
+func SaveTargetCredentials(targetDomain string, creds []CredentialInfo) error {
+	db, err := getDB()
+	if err != nil {
+		return err
+	}
+	credsBytes, _ := json.Marshal(creds)
+	_, err = db.Exec(
+		`INSERT INTO target_state (target_domain, type, current_phase, score, open_ports, tokens, credentials, last_updated)
+		 VALUES (?, 'url', 'reconnaissance', 0, '[]', '[]', ?, ?)
+		 ON CONFLICT(target_domain) DO UPDATE SET
+			credentials = excluded.credentials,
+			last_updated = excluded.last_updated`,
+		targetDomain, string(credsBytes), time.Now().UTC(),
+	)
+	return err
+}
+
+// SaveTargetPortServices persists only a target's port-service map, without
+// touching its phase, score, ports, tokens, credentials, or executed tools.
+// The INSERT uses neutral stub values so a row exists for targets that have
+// no phase row yet; a later full SaveTargetState overwrites it wholesale.
+//
+// Last-writer-wins over port_services is safe: the agent orchestration loop
+// is single-goroutine (verified in the 2026-11-29 review), so AddPortService
+// — the only caller — serializes its saves.
+func SaveTargetPortServices(targetDomain string, services map[int]string) error {
+	db, err := getDB()
+	if err != nil {
+		return err
+	}
+	servicesBytes, _ := json.Marshal(services)
+	_, err = db.Exec(
+		`INSERT INTO target_state (target_domain, type, current_phase, score, open_ports, tokens, port_services, last_updated)
+		 VALUES (?, 'url', 'reconnaissance', 0, '[]', '[]', ?, ?)
+		 ON CONFLICT(target_domain) DO UPDATE SET
+			port_services = excluded.port_services,
+			last_updated = excluded.last_updated`,
+		targetDomain, string(servicesBytes), time.Now().UTC(),
+	)
+	return err
+}
+
 // LoadTargetStates loads all persisted target states from SQLite
 func LoadTargetStates() ([]StoredTargetState, error) {
 	db, err := getDB()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Query("SELECT target_domain, type, current_phase, score, open_ports, tokens, executed_tools FROM target_state")
+	rows, err := db.Query("SELECT target_domain, type, current_phase, score, open_ports, tokens, executed_tools, credentials, port_services, site_map FROM target_state")
 	if err != nil {
 		return nil, err
 	}
@@ -779,8 +858,8 @@ func LoadTargetStates() ([]StoredTargetState, error) {
 	var states []StoredTargetState
 	for rows.Next() {
 		var s StoredTargetState
-		var portsStr, tokensStr, toolsStr string
-		if err := rows.Scan(&s.TargetDomain, &s.Type, &s.CurrentPhase, &s.Score, &portsStr, &tokensStr, &toolsStr); err != nil {
+		var portsStr, tokensStr, toolsStr, credsStr, servicesStr, siteMapStr string
+		if err := rows.Scan(&s.TargetDomain, &s.Type, &s.CurrentPhase, &s.Score, &portsStr, &tokensStr, &toolsStr, &credsStr, &servicesStr, &siteMapStr); err != nil {
 			return nil, err
 		}
 		if portsStr != "" {
@@ -791,6 +870,15 @@ func LoadTargetStates() ([]StoredTargetState, error) {
 		}
 		if toolsStr != "" {
 			_ = json.Unmarshal([]byte(toolsStr), &s.ExecutedTools)
+		}
+		if credsStr != "" {
+			_ = json.Unmarshal([]byte(credsStr), &s.Credentials)
+		}
+		if servicesStr != "" {
+			_ = json.Unmarshal([]byte(servicesStr), &s.PortServices)
+		}
+		if siteMapStr != "" {
+			s.SiteMapJSON = siteMapStr
 		}
 		states = append(states, s)
 	}

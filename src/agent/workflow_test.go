@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -607,7 +608,13 @@ func TestRestorePersistedTargetsReplaysExecutedTools(t *testing.T) {
 	defer seedEnv.kg.Close()
 	restorePersistedTargets(seedEnv)
 
-	if err := matrix.SaveTargetState("app.example.com", "url", "scanning-enumeration", 5, nil, nil, []string{"decision_nmap"}); err != nil {
+	if err := matrix.SaveTargetState(matrix.StoredTargetState{
+		TargetDomain:  "app.example.com",
+		Type:          "url",
+		CurrentPhase:  "scanning-enumeration",
+		Score:         5,
+		ExecutedTools: []string{"decision_nmap"},
+	}); err != nil {
 		t.Fatalf("SaveTargetState: %v", err)
 	}
 
@@ -950,7 +957,13 @@ func TestRestorePersistedTargetsAppliesPersistedScore(t *testing.T) {
 	if _, err := matrix.InitDB(dbPath); err != nil {
 		t.Fatalf("InitDB: %v", err)
 	}
-	if err := matrix.SaveTargetState("scored.example.com", "url", "exploitation", 42, []int{8042}, nil, nil); err != nil {
+	if err := matrix.SaveTargetState(matrix.StoredTargetState{
+		TargetDomain: "scored.example.com",
+		Type:         "url",
+		CurrentPhase: "exploitation",
+		Score:        42,
+		OpenPorts:    []int{8042},
+	}); err != nil {
 		t.Fatalf("SaveTargetState: %v", err)
 	}
 	matrix.CloseDB()
@@ -968,5 +981,114 @@ func TestRestorePersistedTargetsAppliesPersistedScore(t *testing.T) {
 	}
 	if len(target.OpenPorts) != 1 || target.OpenPorts[0] != 8042 {
 		t.Fatalf("restored OpenPorts = %#v, want [8042]", target.OpenPorts)
+	}
+}
+
+// TestRestorePersistedTargetsRestoresRichState pins the D2 restore replay:
+// credentials, port-service banners, and the site map round-trip through
+// target_state back into the in-memory KG via restorePersistedTargets.
+func TestRestorePersistedTargetsRestoresRichState(t *testing.T) {
+	t.Cleanup(matrix.ResetDBForTest)
+	matrix.ResetDBForTest()
+	dbPath := filepath.Join(t.TempDir(), "restore_rich.db")
+	if _, err := matrix.InitDB(dbPath); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+
+	sm := matrix.NewSiteMap("rich.example.com")
+	if err := sm.AddURL("http://rich.example.com/login", "GET", 200, "text/html", nil); err != nil {
+		t.Fatalf("SiteMap AddURL: %v", err)
+	}
+	smJSON, err := json.Marshal(sm)
+	if err != nil {
+		t.Fatalf("marshal site map: %v", err)
+	}
+
+	if err := matrix.SaveTargetState(matrix.StoredTargetState{
+		TargetDomain:  "rich.example.com",
+		Type:          "url",
+		CurrentPhase:  "exploitation",
+		Score:         7,
+		OpenPorts:     []int{8080},
+		Tokens:        []string{"session-token"},
+		Credentials:   []matrix.CredentialInfo{{Username: "admin", Password: "s3cret"}},
+		PortServices:  map[int]string{8080: "http-proxy"},
+		ExecutedTools: []string{"decision_nmap"},
+		SiteMapJSON:   string(smJSON),
+	}); err != nil {
+		t.Fatalf("SaveTargetState: %v", err)
+	}
+	matrix.CloseDB()
+
+	env := &agentEnv{cfg: Config{DBPath: dbPath}, kg: matrix.NewKnowledgeGraph()}
+	defer env.kg.Close()
+	restorePersistedTargets(env)
+
+	target, ok := env.kg.GetTarget("rich.example.com")
+	if !ok {
+		t.Fatalf("restored target rich.example.com missing")
+	}
+	if len(target.Credentials) != 1 || target.Credentials[0].Username != "admin" || target.Credentials[0].Password != "s3cret" {
+		t.Fatalf("restored Credentials = %#v, want [{admin s3cret}]", target.Credentials)
+	}
+	if len(target.PortServices) != 1 || target.PortServices[8080] != "http-proxy" {
+		t.Fatalf("restored PortServices = %#v, want map[8080:http-proxy]", target.PortServices)
+	}
+	if target.SiteMap == nil || target.SiteMap.NodeCount() < 2 {
+		t.Fatalf("restored SiteMap = %#v, want non-nil with NodeCount() > 1", target.SiteMap)
+	}
+}
+
+// TestRestorePersistedTargetsFaithfulForStaticAssetRows pins the D4 restore
+// behavior: a static-asset-path row (which AddURL used to skip via
+// isStaticAssetPath) is restored verbatim through EnsureTarget — same stored
+// type, no flip to "ip" via AddPort, ports and executed tools intact.
+func TestRestorePersistedTargetsFaithfulForStaticAssetRows(t *testing.T) {
+	t.Cleanup(matrix.ResetDBForTest)
+	matrix.ResetDBForTest()
+	dbPath := filepath.Join(t.TempDir(), "restore_static.db")
+	if _, err := matrix.InitDB(dbPath); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+
+	if err := matrix.SaveTargetState(matrix.StoredTargetState{
+		TargetDomain:  "cdn.example.com/logo.png",
+		Type:          "url",
+		CurrentPhase:  "reconnaissance",
+		Score:         3,
+		OpenPorts:     []int{443},
+		ExecutedTools: []string{"decision_nmap"},
+	}); err != nil {
+		t.Fatalf("SaveTargetState: %v", err)
+	}
+	matrix.CloseDB()
+
+	env := &agentEnv{cfg: Config{DBPath: dbPath}, kg: matrix.NewKnowledgeGraph()}
+	defer env.kg.Close()
+	restorePersistedTargets(env)
+
+	target, ok := env.kg.GetTarget("cdn.example.com/logo.png")
+	if !ok {
+		t.Fatalf("restored static-asset target cdn.example.com/logo.png missing")
+	}
+	if target.Type != "url" {
+		t.Fatalf("restored Type = %q, want \"url\" (no flip to ip via AddPort)", target.Type)
+	}
+	if len(target.OpenPorts) != 1 || target.OpenPorts[0] != 443 {
+		t.Fatalf("restored OpenPorts = %#v, want [443]", target.OpenPorts)
+	}
+	// MarkToolExecuted keys on HostScopeTarget by design (tool payloads carry
+	// paths; the already-executed penalty must fire for the scheduled host),
+	// so the replayed tool lands on the host target, not the path row.
+	host, ok := env.kg.GetTarget("cdn.example.com")
+	if !ok {
+		t.Fatalf("host target cdn.example.com missing after tool replay")
+	}
+	if len(host.ExecutedTools) != 1 || host.ExecutedTools[0] != "decision_nmap" {
+		t.Fatalf("host ExecutedTools = %#v, want [decision_nmap]", host.ExecutedTools)
+	}
+	scored := scoreTool(matrix.ToolDefinition{Name: "decision_nmap", Phase: "reconnaissance"}, host, matrix.KnowledgeSnapshot{}, nil)
+	if scored.Score != -100 {
+		t.Fatalf("scoreTool for restored tool on host target = %d, want -100", scored.Score)
 	}
 }

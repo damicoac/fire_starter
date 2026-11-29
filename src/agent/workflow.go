@@ -197,24 +197,37 @@ func restorePersistedTargets(env *agentEnv) {
 		return
 	}
 	for _, st := range storedStates {
-		if st.Type == "ip" {
-			env.kg.AddIP(st.TargetDomain)
-		} else {
-			env.kg.AddURL(st.TargetDomain, st.TargetDomain)
+		if !env.kg.EnsureTarget(st.TargetDomain, st.Type) {
+			log.Warnf("Restore: could not ensure target %s (type %s), skipping replay", st.TargetDomain, st.Type)
+			continue
 		}
 		for _, port := range st.OpenPorts {
 			env.kg.AddPort(st.TargetDomain, port)
 		}
+		for port, service := range st.PortServices {
+			env.kg.AddPortService(st.TargetDomain, port, service)
+		}
 		for _, tok := range st.Tokens {
 			env.kg.AddToken(st.TargetDomain, "default", tok)
+		}
+		for _, cred := range st.Credentials {
+			env.kg.AddCredential(st.TargetDomain, cred.Username, cred.Password)
 		}
 		for _, tool := range st.ExecutedTools {
 			env.kg.MarkToolExecuted(st.TargetDomain, tool)
 		}
-		// The persisted score is the accumulated truth; the AddIP/AddURL
-		// replay bumps above are approximations. SetTargetPhase re-saves the
-		// state below, so without this the score would drift monotonically
-		// downward across runs.
+		if st.SiteMapJSON != "" {
+			var sm matrix.SiteMap
+			if err := json.Unmarshal([]byte(st.SiteMapJSON), &sm); err != nil {
+				log.Warnf("Restore: could not parse site map for target %s: %v", st.TargetDomain, err)
+			} else {
+				env.kg.MutateTarget(st.TargetDomain, func(t *matrix.Target) { t.SiteMap = &sm })
+			}
+		}
+		// The persisted score is the accumulated truth; the AddPort replay
+		// bump above is an approximation. SetTargetPhase re-saves the state
+		// below, so without this the score would drift monotonically downward
+		// across runs.
 		if ok := env.kg.MutateTarget(st.TargetDomain, func(t *matrix.Target) { t.Score = st.Score }); !ok {
 			log.Warnf("Restore: could not apply persisted score for target %s", st.TargetDomain)
 		}

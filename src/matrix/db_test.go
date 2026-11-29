@@ -449,7 +449,15 @@ func TestTargetStatePersistence(t *testing.T) {
 		t.Fatalf("InitDB failed: %v", err)
 	}
 
-	err = SaveTargetState("app.example.com", "url", "scanning-enumeration", 30, []int{80, 443}, []string{"token-1", "token-2"}, []string{"decision_nmap", "decision_gobuster"})
+	err = SaveTargetState(StoredTargetState{
+		TargetDomain:  "app.example.com",
+		Type:          "url",
+		CurrentPhase:  "scanning-enumeration",
+		Score:         30,
+		OpenPorts:     []int{80, 443},
+		Tokens:        []string{"token-1", "token-2"},
+		ExecutedTools: []string{"decision_nmap", "decision_gobuster"},
+	})
 	if err != nil {
 		t.Fatalf("SaveTargetState failed: %v", err)
 	}
@@ -476,7 +484,15 @@ func TestTargetStatePersistence(t *testing.T) {
 	}
 
 	// Update existing state
-	err = SaveTargetState("app.example.com", "url", "exploitation", 40, []int{80, 443, 8080}, []string{"token-1"}, []string{"decision_nmap"})
+	err = SaveTargetState(StoredTargetState{
+		TargetDomain:  "app.example.com",
+		Type:          "url",
+		CurrentPhase:  "exploitation",
+		Score:         40,
+		OpenPorts:     []int{80, 443, 8080},
+		Tokens:        []string{"token-1"},
+		ExecutedTools: []string{"decision_nmap"},
+	})
 	if err != nil {
 		t.Fatalf("SaveTargetState update failed: %v", err)
 	}
@@ -536,8 +552,10 @@ func TestMigrateV6ToV7AddsExecutedTools(t *testing.T) {
 	if err := db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_version").Scan(&version); err != nil {
 		t.Fatalf("read schema version: %v", err)
 	}
-	if version != 7 {
-		t.Fatalf("schema version = %d, want 7", version)
+	// The v6 fixture migrates through the full chain to currentSchemaVersion
+	// (≥7 once later waves add migrations); executed_tools must exist either way.
+	if version != currentSchemaVersion {
+		t.Fatalf("schema version = %d, want %d", version, currentSchemaVersion)
 	}
 
 	// A SELECT naming the column fails at prepare time when it is missing;
@@ -545,6 +563,135 @@ func TestMigrateV6ToV7AddsExecutedTools(t *testing.T) {
 	var probe sql.NullString
 	if err := db.QueryRow("SELECT executed_tools FROM target_state LIMIT 1").Scan(&probe); err != nil && err != sql.ErrNoRows {
 		t.Fatalf("executed_tools column missing after migration: %v", err)
+	}
+}
+
+// TestTargetRichStateRoundtrip pins D2: credentials, port services, and the
+// site map survive a SaveTargetState/LoadTargetStates round-trip, and a later
+// save without rich state clears the columns.
+func TestTargetRichStateRoundtrip(t *testing.T) {
+	tempDir := t.TempDir()
+	ResetDBForTest()
+	if _, err := InitDB(filepath.Join(tempDir, "rich_state.db")); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	want := StoredTargetState{
+		TargetDomain:  "rich.example.com",
+		Type:          "url",
+		CurrentPhase:  "exploitation",
+		Score:         12,
+		OpenPorts:     []int{443},
+		Tokens:        []string{"tok-1"},
+		ExecutedTools: []string{"decision_nmap"},
+		Credentials:   []CredentialInfo{{Username: "admin", Password: "hunter2"}},
+		PortServices:  map[int]string{8443: "https"},
+		SiteMapJSON:   `{"root":{"path":"/","discovered":"0001-01-01T00:00:00Z"},"host":"rich.example.com"}`,
+	}
+	if err := SaveTargetState(want); err != nil {
+		t.Fatalf("SaveTargetState failed: %v", err)
+	}
+
+	states, err := LoadTargetStates()
+	if err != nil {
+		t.Fatalf("LoadTargetStates failed: %v", err)
+	}
+	if len(states) != 1 {
+		t.Fatalf("expected 1 target state, got %d", len(states))
+	}
+	got := states[0]
+	if got.TargetDomain != want.TargetDomain || got.CurrentPhase != want.CurrentPhase || got.Score != want.Score ||
+		len(got.OpenPorts) != 1 || got.OpenPorts[0] != 443 ||
+		len(got.ExecutedTools) != 1 || got.ExecutedTools[0] != "decision_nmap" {
+		t.Fatalf("basic fields not round-tripped: %#v", got)
+	}
+	if len(got.Credentials) != 1 || got.Credentials[0].Username != "admin" || got.Credentials[0].Password != "hunter2" {
+		t.Errorf("Credentials not round-tripped: %#v", got.Credentials)
+	}
+	if len(got.PortServices) != 1 || got.PortServices[8443] != "https" {
+		t.Errorf("PortServices not round-tripped: %#v", got.PortServices)
+	}
+	if got.SiteMapJSON != want.SiteMapJSON {
+		t.Errorf("SiteMapJSON not round-tripped: got %q, want %q", got.SiteMapJSON, want.SiteMapJSON)
+	}
+
+	// A save without rich state overwrites the columns wholesale.
+	if err := SaveTargetState(StoredTargetState{
+		TargetDomain: "rich.example.com",
+		Type:         "url",
+		CurrentPhase: "reporting",
+		Score:        13,
+	}); err != nil {
+		t.Fatalf("overwriting SaveTargetState failed: %v", err)
+	}
+	states, err = LoadTargetStates()
+	if err != nil {
+		t.Fatalf("LoadTargetStates after overwrite failed: %v", err)
+	}
+	if len(states) != 1 {
+		t.Fatalf("expected 1 target state after overwrite, got %d", len(states))
+	}
+	cleared := states[0]
+	if len(cleared.Credentials) != 0 || len(cleared.PortServices) != 0 || cleared.SiteMapJSON != "" {
+		t.Errorf("rich state not cleared by struct without it: %#v", cleared)
+	}
+}
+
+// TestMigrateV7ToV8AddsRichStateColumns pins the schema v8 migration: a v7
+// fixture (executed_tools already present) migrates to version 8 and gains
+// the credentials, port_services, and site_map columns.
+func TestMigrateV7ToV8AddsRichStateColumns(t *testing.T) {
+	tempDir := t.TempDir()
+	dbPath := filepath.Join(tempDir, "v7_fixture.db")
+
+	fixture, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatalf("open fixture: %v", err)
+	}
+	if _, err := fixture.Exec(`CREATE TABLE schema_version (version INTEGER NOT NULL);
+		CREATE TABLE target_state (
+			target_domain TEXT PRIMARY KEY,
+			type TEXT NOT NULL,
+			current_phase TEXT NOT NULL,
+			score INTEGER NOT NULL DEFAULT 0,
+			open_ports TEXT NOT NULL DEFAULT '',
+			tokens TEXT NOT NULL DEFAULT '',
+			executed_tools TEXT NOT NULL DEFAULT '[]',
+			last_updated DATETIME DEFAULT CURRENT_TIMESTAMP
+		);`); err != nil {
+		t.Fatalf("create fixture schema: %v", err)
+	}
+	for v := 1; v <= 7; v++ {
+		if _, err := fixture.Exec("INSERT INTO schema_version (version) VALUES (?)", v); err != nil {
+			t.Fatalf("seed schema version %d: %v", v, err)
+		}
+	}
+	if err := fixture.Close(); err != nil {
+		t.Fatalf("close fixture: %v", err)
+	}
+
+	ResetDBForTest()
+	if _, err := InitDB(dbPath); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+	db, err := getDB()
+	if err != nil {
+		t.Fatalf("getDB: %v", err)
+	}
+
+	var version int
+	if err := db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_version").Scan(&version); err != nil {
+		t.Fatalf("read schema version: %v", err)
+	}
+	if version != 8 {
+		t.Fatalf("schema version = %d, want 8", version)
+	}
+
+	for _, col := range []string{"credentials", "port_services", "site_map"} {
+		var probe sql.NullString
+		if err := db.QueryRow("SELECT " + col + " FROM target_state LIMIT 1").Scan(&probe); err != nil && err != sql.ErrNoRows {
+			t.Fatalf("%s column missing after migration: %v", col, err)
+		}
 	}
 }
 

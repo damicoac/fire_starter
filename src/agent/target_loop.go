@@ -555,13 +555,13 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 		targetObj := currentTargetObject(env, currentTarget)
 		techniqueTools := selectTopTools(env, rankTools(env, targetObj, snapshot, env.httpRequestState))
 
-		history = appendIntelligenceSummary(env, history, currentTarget)
-
 		canCompleteNow, submitReason := canCompleteTarget(snapshot, currentTarget, env.cfg.EfficiencyMode)
 		log.Debugf("Phase controls: can_complete=%t reason=%s", canCompleteNow, submitReason)
 		activeTools := appendControlTools(env, techniqueTools, canCompleteNow)
 
 		history = runHelperQueue(ctx, env, history, activeTools)
+
+		history = appendIntelligenceSummary(env, history, currentTarget)
 
 		history = compactHistory(history, 8)
 		resp, err := generateWithRetry(ctx, env.model, fantasy.Call{

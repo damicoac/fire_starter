@@ -1042,7 +1042,13 @@ func (kg *KnowledgeGraph) toJSONInternal(target string, includeTestCases bool, r
 			tCopy.TestCases = nil
 		}
 		if target != "" && NormalizeURL(k) != NormalizeURL(target) {
-			tCopy.Tokens = nil // Omit tokens and cookies for other targets
+			// Omit tokens and credentials for other targets: both are
+			// target-attributed secrets, and shipping them in a scoped dump
+			// leaks every other host's harvest to the LLM-facing surface.
+			// Cookies cannot be scoped this way (see below), so they are
+			// omitted wholesale when a target is requested.
+			tCopy.Tokens = nil
+			tCopy.Credentials = nil
 		}
 		if redactSecrets {
 			for i := range tCopy.Credentials {
@@ -1066,7 +1072,15 @@ func (kg *KnowledgeGraph) toJSONInternal(target string, includeTestCases bool, r
 	}
 
 	sessionCookies := kg.SessionCookies
-	if redactSecrets {
+	if target != "" {
+		// SessionCookies is keyed by sessionID and host-only cookies carry
+		// no Domain, so cookies cannot be attributed to a target — scoping
+		// is impossible and omission is the only sound option. Tool
+		// execution is unaffected: GetCookiesForRequest injects
+		// domain-matching cookies into runs automatically, so the LLM never
+		// needs raw cookie values.
+		sessionCookies = nil
+	} else if redactSecrets {
 		// Raw token strings can surface in cookie Name or Value depending on
 		// how the header parsed, so scrub both against the known secrets.
 		sessionCookies = make(map[string][]*http.Cookie, len(kg.SessionCookies))
@@ -1223,12 +1237,42 @@ func (kg *KnowledgeGraph) AddIP(ip string) {
 	log.Infof("KNOWLEDGE_GRAPH_UPDATE field=discovered_ips value=%s score=%d", ip, t.Score)
 }
 
+// targetTypeForValue classifies a target value by shape: a bare IP (IPv4, or
+// IPv6 with brackets stripped) is "ip"; everything else — hostnames, URLs —
+// is "url". Ports do not imply a type: a hostname first touched via a port
+// must not be typed "ip" and pollute GetIPTargets / ips queries. Existing
+// targets keep their type (getOrCreateTarget never overwrites).
+func targetTypeForValue(value string) string {
+	candidate := value
+	if strings.HasPrefix(candidate, "[") {
+		if end := strings.Index(candidate, "]"); end != -1 {
+			candidate = candidate[1:end]
+		}
+	}
+	if net.ParseIP(candidate) != nil {
+		return "ip"
+	}
+	return "url"
+}
+
+// EnsureTarget creates the target with the given type when it does not exist
+// and reports whether the graph contains it afterwards. Restore-only this
+// wave: it re-creates rows exactly as persisted (including static-asset path
+// targets) without discovery-side score bumps; any future discovery-path
+// caller must pass a sensible type.
+func (kg *KnowledgeGraph) EnsureTarget(value, targetType string) bool {
+	defer kg.triggerUpdate()
+	kg.mu.Lock()
+	defer kg.mu.Unlock()
+	return kg.getOrCreateTarget(value, targetType) != nil
+}
+
 func (kg *KnowledgeGraph) AddPort(targetValue string, port int) {
 	defer kg.triggerUpdate()
 	kg.mu.Lock()
 	defer kg.mu.Unlock()
 
-	t := kg.getOrCreateTarget(targetValue, "ip") // ports imply an IP mostly, or URL
+	t := kg.getOrCreateTarget(targetValue, targetTypeForValue(targetValue))
 	if t == nil {
 		return
 	}
@@ -1252,14 +1296,15 @@ func (kg *KnowledgeGraph) AddPortService(targetValue string, port int, service s
 	}
 	defer kg.triggerUpdate()
 	kg.mu.Lock()
-	defer kg.mu.Unlock()
 
-	t := kg.getOrCreateTarget(targetValue, "ip") // ports imply an IP mostly, or URL
+	t := kg.getOrCreateTarget(targetValue, targetTypeForValue(targetValue))
 	if t == nil {
+		kg.mu.Unlock()
 		return
 	}
 
 	if t.PortServices[port] == service {
+		kg.mu.Unlock()
 		return
 	}
 	if t.PortServices == nil {
@@ -1267,6 +1312,20 @@ func (kg *KnowledgeGraph) AddPortService(targetValue string, port int, service s
 	}
 	t.PortServices[port] = service
 	log.Infof("KNOWLEDGE_GRAPH_UPDATE field=port_services target=%s port=%d service=%s", targetValue, port, service)
+	// Copy the save fields under the lock; persist outside it so the SQLite
+	// write cannot stall concurrent readers (mirrors MarkToolExecuted).
+	// Only save when the map actually changed — the dedup early-return
+	// above skips the save. The orchestration loop is single-goroutine, so
+	// no concurrent AddPortService on the same target can interleave the copy.
+	savedTarget := t.Value
+	savedServices := copyPortServices(t.PortServices)
+	kg.mu.Unlock()
+
+	// Persistence failure never fails the run — the in-memory KG remains
+	// authoritative for this process.
+	if err := SaveTargetPortServices(savedTarget, savedServices); err != nil {
+		log.Warnf("Failed to persist port services for %s: %v", savedTarget, err)
+	}
 }
 
 func isStaticAssetPath(path string) bool {
@@ -1478,11 +1537,14 @@ func (kg *KnowledgeGraph) AddTestCase(tc TestCase) {
 		evidence.PoCStatus = tc.PoCs[0].StatusCode
 	}
 
-	shouldPersist := t.CurrentPhase == PhaseReconnaissance || t.CurrentPhase == PhaseScanning || t.CurrentPhase == PhaseVulnerabilityAnalysis || t.CurrentPhase == PhaseExploitation || t.CurrentPhase == PhasePostExploitation
+	// Persist outside kg.mu so the SQLite write cannot stall concurrent readers.
+	// Always persist — the old reporting-phase gate is dead: A1's upsert guard
+	// protects resolved rows and B7's recency arm validates fresh candidates
+	// exactly once, so immortality no longer justifies dropping findings
+	// extracted during a completed target's loop tail.
 	kg.mu.Unlock()
 
-	// Persist outside kg.mu so the SQLite write cannot stall concurrent readers.
-	if shouldPersist {
+	{
 		status := VulnerabilityStatusCandidate
 		severity := VulnerabilitySeverityUnknown
 		if tc.Status == VulnerabilityStatusInformational {
@@ -1598,22 +1660,37 @@ func (kg *KnowledgeGraph) AddToken(targetValue string, sessionID string, token s
 func (kg *KnowledgeGraph) AddCredential(targetValue string, username string, password string) {
 	defer kg.triggerUpdate()
 	kg.mu.Lock()
-	defer kg.mu.Unlock()
 
 	// Create or get the target for credential storage.
 	// If it's a completely generic credential (e.g. baseline), we could use a dummy target.
 	// But usually they belong to something.
 	t := kg.getOrCreateTarget(targetValue, "url")
 	if t == nil {
+		kg.mu.Unlock()
 		return
 	}
 	for _, existing := range t.Credentials {
 		if existing.Username == username && existing.Password == password {
+			kg.mu.Unlock()
 			return
 		}
 	}
 	t.Credentials = append(t.Credentials, CredentialInfo{Username: username, Password: password})
 	log.Infof("KNOWLEDGE_GRAPH_UPDATE field=known_credentials target=%s username=%s", targetValue, maskUsername(username))
+	// Copy the save fields under the lock; persist outside it so the SQLite
+	// write cannot stall concurrent readers (mirrors MarkToolExecuted).
+	// Only save when the list actually changed — the dedup early-return
+	// above skips the save. The orchestration loop is single-goroutine, so
+	// no concurrent AddCredential on the same target can interleave the copy.
+	savedTarget := t.Value
+	savedCreds := append([]CredentialInfo(nil), t.Credentials...)
+	kg.mu.Unlock()
+
+	// Persistence failure never fails the run — the in-memory KG remains
+	// authoritative for this process.
+	if err := SaveTargetCredentials(savedTarget, savedCreds); err != nil {
+		log.Warnf("Failed to persist credentials for %s: %v", savedTarget, err)
+	}
 }
 
 // maskUsername returns the first rune of the username followed by "***" so
@@ -1678,6 +1755,35 @@ func (kg *KnowledgeGraph) GetTargetPhase(targetValue string) Phase {
 	return t.CurrentPhase
 }
 
+// copyPortServices returns a standalone copy of the map so callers can
+// persist it after releasing kg.mu.
+func copyPortServices(services map[int]string) map[int]string {
+	if services == nil {
+		return nil
+	}
+	out := make(map[int]string, len(services))
+	for port, service := range services {
+		out[port] = service
+	}
+	return out
+}
+
+// siteMapJSON marshals a target's site map for target_state persistence and
+// returns "" for nil maps (the column default). Marshal runs under kg.mu and
+// every SiteMap write happens inside kg.mu-locked KG methods, so no
+// concurrent SiteMap mutation can race it.
+func siteMapJSON(sm *SiteMap) string {
+	if sm == nil {
+		return ""
+	}
+	b, err := json.Marshal(sm)
+	if err != nil {
+		log.Warnf("Failed to marshal site map: %v", err)
+		return ""
+	}
+	return string(b)
+}
+
 func (kg *KnowledgeGraph) AdvanceTargetPhase(targetValue string) Phase {
 	defer kg.triggerUpdate()
 	kg.mu.Lock()
@@ -1692,13 +1798,28 @@ func (kg *KnowledgeGraph) AdvanceTargetPhase(targetValue string) Phase {
 	}
 	previous := t.CurrentPhase
 	t.CurrentPhase = NextPhase(t.CurrentPhase)
-	saveValue, saveType, savePhase := t.Value, t.Type, t.CurrentPhase
-	saveScore, savePorts, saveTokens, saveTools := t.Score, t.OpenPorts, t.Tokens, t.ExecutedTools
+	savePhase := t.CurrentPhase
+	// Copy every persisted field under the lock — including credentials,
+	// port services, and the marshaled site map — so the save outside the
+	// lock cannot race KG mutations. The orchestration loop is
+	// single-goroutine, so no intra-lock writer can interleave the copy.
+	saveState := StoredTargetState{
+		TargetDomain:  t.Value,
+		Type:          t.Type,
+		CurrentPhase:  string(savePhase),
+		Score:         t.Score,
+		OpenPorts:     append([]int(nil), t.OpenPorts...),
+		Tokens:        append([]string(nil), t.Tokens...),
+		ExecutedTools: append([]string(nil), t.ExecutedTools...),
+		Credentials:   append([]CredentialInfo(nil), t.Credentials...),
+		PortServices:  copyPortServices(t.PortServices),
+		SiteMapJSON:   siteMapJSON(t.SiteMap),
+	}
 	kg.mu.Unlock()
 
 	// Persist outside kg.mu so the SQLite write cannot stall concurrent readers.
-	if err := SaveTargetState(saveValue, saveType, string(savePhase), saveScore, savePorts, saveTokens, saveTools); err != nil {
-		log.Warnf("Failed to save target state for %s: %v", saveValue, err)
+	if err := SaveTargetState(saveState); err != nil {
+		log.Warnf("Failed to save target state for %s: %v", saveState.TargetDomain, err)
 	}
 	log.Infof("KNOWLEDGE_GRAPH_UPDATE field=target_phase target=%s from=%s to=%s", targetValue, previous, savePhase)
 	return savePhase
@@ -1718,13 +1839,27 @@ func (kg *KnowledgeGraph) SetTargetPhase(targetValue string, phase Phase) {
 	}
 	previous := t.CurrentPhase
 	t.CurrentPhase = phase
-	saveValue, saveType := t.Value, t.Type
-	saveScore, savePorts, saveTokens, saveTools := t.Score, t.OpenPorts, t.Tokens, t.ExecutedTools
+	// Copy every persisted field under the lock — including credentials,
+	// port services, and the marshaled site map — so the save outside the
+	// lock cannot race KG mutations. The orchestration loop is
+	// single-goroutine, so no intra-lock writer can interleave the copy.
+	saveState := StoredTargetState{
+		TargetDomain:  t.Value,
+		Type:          t.Type,
+		CurrentPhase:  string(phase),
+		Score:         t.Score,
+		OpenPorts:     append([]int(nil), t.OpenPorts...),
+		Tokens:        append([]string(nil), t.Tokens...),
+		ExecutedTools: append([]string(nil), t.ExecutedTools...),
+		Credentials:   append([]CredentialInfo(nil), t.Credentials...),
+		PortServices:  copyPortServices(t.PortServices),
+		SiteMapJSON:   siteMapJSON(t.SiteMap),
+	}
 	kg.mu.Unlock()
 
 	// Persist outside kg.mu so the SQLite write cannot stall concurrent readers.
-	if err := SaveTargetState(saveValue, saveType, string(phase), saveScore, savePorts, saveTokens, saveTools); err != nil {
-		log.Warnf("Failed to save target state for %s: %v", saveValue, err)
+	if err := SaveTargetState(saveState); err != nil {
+		log.Warnf("Failed to save target state for %s: %v", saveState.TargetDomain, err)
 	}
 	log.Infof("KNOWLEDGE_GRAPH_UPDATE field=target_phase target=%s from=%s to=%s", targetValue, previous, phase)
 }
