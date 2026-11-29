@@ -58,6 +58,19 @@ func NormalizeURL(u string) string {
 	return u
 }
 
+// HostScopeTarget reduces a target identifier to its host (scheme, path,
+// query, fragment, and any trailing junk such as shell pipework stripped;
+// host:port preserved; bare IPs unchanged). Findings and vuln ids key on the
+// host so helper resolution matches rows regardless of the URL path a
+// finding was discovered on.
+func HostScopeTarget(value string) string {
+	value = NormalizeURL(value)
+	if idx := strings.IndexAny(value, "/?# \t\r\n|"); idx != -1 {
+		value = value[:idx]
+	}
+	return value
+}
+
 func ResolveAndNormalizeURL(u string, baseCtx string) string {
 	u = strings.TrimSpace(u)
 	baseCtx = strings.TrimSpace(baseCtx)
@@ -404,15 +417,18 @@ func (kg *KnowledgeGraph) GetTargetValues() []string {
 	return keys
 }
 
-// GetPendingTargets returns targets that have not yet been marked as processed.
+// GetPendingTargets returns targets that have not yet been marked as
+// processed and are not finished (reporting-phase targets are complete for
+// this engagement and must not be re-scheduled on subsequent runs).
 func (kg *KnowledgeGraph) GetPendingTargets(processed map[string]bool) []string {
 	kg.mu.RLock()
 	defer kg.mu.RUnlock()
 	var pending []string
-	for k := range kg.targets {
-		if !processed[k] {
-			pending = append(pending, k)
+	for k, t := range kg.targets {
+		if processed[k] || t.CurrentPhase == PhaseReporting {
+			continue
 		}
+		pending = append(pending, k)
 	}
 	sort.Strings(pending)
 	return pending
@@ -1182,7 +1198,14 @@ func (kg *KnowledgeGraph) AddIP(ip string) {
 		}
 	}
 
-	t := kg.getOrCreateTarget(ip, "ip")
+	// Idempotence: an already-tracked IP is not a new discovery. Skip the
+	// score bump and update event so repeated AddIP calls cannot inflate
+	// either (mirrors the early-return guard of AddPort/AddPortService).
+	if kg.targets[NormalizeURL(ip)] != nil {
+		return
+	}
+
+t := kg.getOrCreateTarget(ip, "ip")
 	if t == nil {
 		return
 	}
@@ -1358,7 +1381,7 @@ func (kg *KnowledgeGraph) AddVulnerability(targetValue string, vuln string) {
 	kg.mu.Lock()
 	defer kg.mu.Unlock()
 
-	t := kg.getOrCreateTarget(targetValue, "url") // default to url, though could be IP
+	t := kg.getOrCreateTarget(HostScopeTarget(targetValue), "url") // default to url, though could be IP
 	if t == nil {
 		return
 	}
@@ -1384,7 +1407,8 @@ func (kg *KnowledgeGraph) RemoveVulnerability(targetValue string, vuln string) {
 	kg.mu.Lock()
 	defer kg.mu.Unlock()
 
-	t, ok := kg.targets[NormalizeURL(targetValue)]
+	scoped := HostScopeTarget(targetValue)
+	t, ok := kg.targets[scoped]
 	if !ok {
 		t, ok = kg.targets[targetValue]
 	}
@@ -1402,6 +1426,9 @@ func (kg *KnowledgeGraph) RemoveVulnerability(targetValue string, vuln string) {
 
 func (kg *KnowledgeGraph) AddTestCase(tc TestCase) {
 	defer kg.triggerUpdate()
+	// Findings attach per host: normalize once so the KG target, the vuln_id,
+	// and the persisted target_domain all key identically for helper resolution.
+	tc.Target = HostScopeTarget(tc.Target)
 
 	kg.mu.Lock()
 	t := kg.getOrCreateTarget(tc.Target, "url")
@@ -1643,11 +1670,11 @@ func (kg *KnowledgeGraph) AdvanceTargetPhase(targetValue string) Phase {
 	previous := t.CurrentPhase
 	t.CurrentPhase = NextPhase(t.CurrentPhase)
 	saveValue, saveType, savePhase := t.Value, t.Type, t.CurrentPhase
-	saveScore, savePorts, saveTokens := t.Score, t.OpenPorts, t.Tokens
+	saveScore, savePorts, saveTokens, saveTools := t.Score, t.OpenPorts, t.Tokens, t.ExecutedTools
 	kg.mu.Unlock()
 
 	// Persist outside kg.mu so the SQLite write cannot stall concurrent readers.
-	if err := SaveTargetState(saveValue, saveType, string(savePhase), saveScore, savePorts, saveTokens); err != nil {
+	if err := SaveTargetState(saveValue, saveType, string(savePhase), saveScore, savePorts, saveTokens, saveTools); err != nil {
 		log.Warnf("Failed to save target state for %s: %v", saveValue, err)
 	}
 	log.Infof("KNOWLEDGE_GRAPH_UPDATE field=target_phase target=%s from=%s to=%s", targetValue, previous, savePhase)
@@ -1669,11 +1696,11 @@ func (kg *KnowledgeGraph) SetTargetPhase(targetValue string, phase Phase) {
 	previous := t.CurrentPhase
 	t.CurrentPhase = phase
 	saveValue, saveType := t.Value, t.Type
-	saveScore, savePorts, saveTokens := t.Score, t.OpenPorts, t.Tokens
+	saveScore, savePorts, saveTokens, saveTools := t.Score, t.OpenPorts, t.Tokens, t.ExecutedTools
 	kg.mu.Unlock()
 
 	// Persist outside kg.mu so the SQLite write cannot stall concurrent readers.
-	if err := SaveTargetState(saveValue, saveType, string(phase), saveScore, savePorts, saveTokens); err != nil {
+	if err := SaveTargetState(saveValue, saveType, string(phase), saveScore, savePorts, saveTokens, saveTools); err != nil {
 		log.Warnf("Failed to save target state for %s: %v", saveValue, err)
 	}
 	log.Infof("KNOWLEDGE_GRAPH_UPDATE field=target_phase target=%s from=%s to=%s", targetValue, previous, phase)

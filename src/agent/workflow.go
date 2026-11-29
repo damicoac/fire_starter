@@ -166,6 +166,7 @@ func newAgentEnv(target string, cfg Config, onKGUpdate func(*matrix.KnowledgeGra
 		toolStageByName: make(map[string]matrix.Phase),
 		globalIters:     new(int),
 		payloadHashes:   make(map[string]bool),
+		helperProcessed: make(map[string]bool),
 	}
 	for _, t := range executor.Tools() {
 		env.toolStageByName[t.Name] = matrix.Phase(t.Phase)
@@ -199,6 +200,9 @@ func restorePersistedTargets(env *agentEnv) {
 		}
 		for _, tok := range st.Tokens {
 			env.kg.AddToken(st.TargetDomain, "default", tok)
+		}
+		for _, tool := range st.ExecutedTools {
+			env.kg.MarkToolExecuted(st.TargetDomain, tool)
 		}
 		if st.CurrentPhase != "" {
 			env.kg.SetTargetPhase(st.TargetDomain, matrix.Phase(st.CurrentPhase))
@@ -378,8 +382,9 @@ func orderTargetsByScore(kg *matrix.KnowledgeGraph, pending []string) []string {
 
 // runOrchestrationLoop schedules the target agent loop over every pending
 // target the knowledge graph discovers, ordered by target score descending,
-// until the iteration budget is spent.
-func runOrchestrationLoop(ctx context.Context, env *agentEnv) {
+// until the iteration budget is spent. It returns the set of targets that
+// were scheduled during this run.
+func runOrchestrationLoop(ctx context.Context, env *agentEnv) map[string]bool {
 	processedTargets := make(map[string]bool)
 
 	for {
@@ -406,6 +411,7 @@ func runOrchestrationLoop(ctx context.Context, env *agentEnv) {
 			}
 		}
 	}
+	return processedTargets
 }
 
 // buildGlobalHelperTools assembles the toolset for post-loop helper runs:
@@ -425,9 +431,12 @@ func buildGlobalHelperTools(env *agentEnv) []fantasy.Tool {
 	return activeTools
 }
 
-// runPostLoopHelpers validates any candidate findings that are still
-// unresolved after the orchestration loop, one helper sub-agent per finding.
-func runPostLoopHelpers(ctx context.Context, env *agentEnv) {
+// runPostLoopHelpers validates candidate findings from targets scheduled this
+// run that are still unresolved after the orchestration loop, one helper
+// sub-agent per finding. Candidates on targets never scheduled this run and
+// findings already validated during the target loops are skipped, so
+// historical rows cannot re-enter helper processing.
+func runPostLoopHelpers(ctx context.Context, env *agentEnv, processed map[string]bool) {
 	if reachedIterationLimit(*env.globalIters, env.cfg.MaxIters) {
 		log.Warnf("Skipping post-loop vulnerability helper processing because MaxIters (%d) was reached.", env.cfg.MaxIters)
 		return
@@ -440,10 +449,18 @@ func runPostLoopHelpers(ctx context.Context, env *agentEnv) {
 
 	activeTools := buildGlobalHelperTools(env)
 	for _, v := range preVulns {
-		if v.Status == matrix.VulnerabilityStatusCandidate {
-			log.Infof("Processing remaining candidate finding: target=%s vuln_id=%s finding=%q", v.TargetDomain, v.VulnID, v.Finding)
-			_ = runVulnerabilityHelperSubAgent(ctx, env, v.TargetDomain, v.Finding, v.VulnID, activeTools)
+		if v.Status != matrix.VulnerabilityStatusCandidate {
+			continue
 		}
+		normalized := normalizeTarget(v.TargetDomain)
+		key := fmt.Sprintf("%s|%s", normalized, v.Finding)
+		if !processed[normalized] || env.helperProcessed[key] {
+			log.Infof("Skipping candidate finding outside this run's scope: target=%s vuln_id=%s", v.TargetDomain, v.VulnID)
+			continue
+		}
+		env.helperProcessed[key] = true
+		log.Infof("Processing remaining candidate finding: target=%s vuln_id=%s finding=%q", v.TargetDomain, v.VulnID, v.Finding)
+		_ = runVulnerabilityHelperSubAgent(ctx, env, v.TargetDomain, v.Finding, v.VulnID, activeTools)
 	}
 }
 
@@ -467,8 +484,8 @@ func RunAgent(ctx context.Context, target string, cfg Config, onKGUpdate func(*m
 	defer env.kg.Close()
 	env.model = model
 
-	runOrchestrationLoop(ctx, env)
-	runPostLoopHelpers(ctx, env)
+	processedTargets := runOrchestrationLoop(ctx, env)
+	runPostLoopHelpers(ctx, env, processedTargets)
 
 	return generateFinalReport(ctx, env), nil
 }

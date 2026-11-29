@@ -239,6 +239,15 @@ func TestInitDBMigratesV5AddsEvidenceColumns(t *testing.T) {
 			status TEXT NOT NULL DEFAULT 'candidate',
 			severity TEXT NOT NULL DEFAULT 'unknown'
 		);
+		CREATE TABLE target_state (
+			target_domain TEXT PRIMARY KEY,
+			type TEXT NOT NULL,
+			current_phase TEXT NOT NULL,
+			score INTEGER NOT NULL DEFAULT 0,
+			open_ports TEXT NOT NULL DEFAULT '',
+			tokens TEXT NOT NULL DEFAULT '',
+			last_updated DATETIME DEFAULT CURRENT_TIMESTAMP
+		);
 		INSERT INTO vuln (vuln_id, target_domain, finding, test_code, exploitable, status, severity)
 		VALUES ('v5-id', 'target1.com', 'V5 finding', 'poc', 'no', 'confirmed', 'high');
 	`)
@@ -430,7 +439,7 @@ func TestTargetStatePersistence(t *testing.T) {
 		t.Fatalf("InitDB failed: %v", err)
 	}
 
-	err = SaveTargetState("app.example.com", "url", "scanning-enumeration", 30, []int{80, 443}, []string{"token-1", "token-2"})
+	err = SaveTargetState("app.example.com", "url", "scanning-enumeration", 30, []int{80, 443}, []string{"token-1", "token-2"}, []string{"decision_nmap", "decision_gobuster"})
 	if err != nil {
 		t.Fatalf("SaveTargetState failed: %v", err)
 	}
@@ -452,9 +461,12 @@ func TestTargetStatePersistence(t *testing.T) {
 	if len(s.Tokens) != 2 || s.Tokens[0] != "token-1" {
 		t.Fatalf("Unexpected tokens: %#v", s.Tokens)
 	}
+	if len(s.ExecutedTools) != 2 || s.ExecutedTools[0] != "decision_nmap" {
+		t.Fatalf("Unexpected executed tools: %#v", s.ExecutedTools)
+	}
 
 	// Update existing state
-	err = SaveTargetState("app.example.com", "url", "exploitation", 40, []int{80, 443, 8080}, []string{"token-1"})
+	err = SaveTargetState("app.example.com", "url", "exploitation", 40, []int{80, 443, 8080}, []string{"token-1"}, []string{"decision_nmap"})
 	if err != nil {
 		t.Fatalf("SaveTargetState update failed: %v", err)
 	}
@@ -464,6 +476,65 @@ func TestTargetStatePersistence(t *testing.T) {
 	}
 	if len(states2) != 1 || states2[0].CurrentPhase != "exploitation" || len(states2[0].OpenPorts) != 3 {
 		t.Fatalf("Updated state not reflected: %#v", states2)
+	}
+	if len(states2[0].ExecutedTools) != 1 || states2[0].ExecutedTools[0] != "decision_nmap" {
+		t.Fatalf("Unexpected executed tools after update: %#v", states2[0].ExecutedTools)
+	}
+}
+
+func TestMigrateV6ToV7AddsExecutedTools(t *testing.T) {
+	tempDir := t.TempDir()
+	dbPath := filepath.Join(tempDir, "v6_fixture.db")
+
+	// Build a schema-v6 fixture: version bookkeeping plus a target_state
+	// table that predates the executed_tools column.
+	fixture, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatalf("open fixture: %v", err)
+	}
+	if _, err := fixture.Exec(`CREATE TABLE schema_version (version INTEGER NOT NULL);
+		CREATE TABLE target_state (
+			target_domain TEXT PRIMARY KEY,
+			type TEXT NOT NULL,
+			current_phase TEXT NOT NULL,
+			score INTEGER NOT NULL DEFAULT 0,
+			open_ports TEXT NOT NULL DEFAULT '',
+			tokens TEXT NOT NULL DEFAULT '',
+			last_updated DATETIME DEFAULT CURRENT_TIMESTAMP
+		);`); err != nil {
+		t.Fatalf("create fixture schema: %v", err)
+	}
+	for v := 1; v <= 6; v++ {
+		if _, err := fixture.Exec("INSERT INTO schema_version (version) VALUES (?)", v); err != nil {
+			t.Fatalf("seed schema version %d: %v", v, err)
+		}
+	}
+	if err := fixture.Close(); err != nil {
+		t.Fatalf("close fixture: %v", err)
+	}
+
+	ResetDBForTest()
+	if _, err := InitDB(dbPath); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+	db, err := getDB()
+	if err != nil {
+		t.Fatalf("getDB: %v", err)
+	}
+
+	var version int
+	if err := db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_version").Scan(&version); err != nil {
+		t.Fatalf("read schema version: %v", err)
+	}
+	if version != 7 {
+		t.Fatalf("schema version = %d, want 7", version)
+	}
+
+	// A SELECT naming the column fails at prepare time when it is missing;
+	// an empty table yields sql.ErrNoRows instead.
+	var probe sql.NullString
+	if err := db.QueryRow("SELECT executed_tools FROM target_state LIMIT 1").Scan(&probe); err != nil && err != sql.ErrNoRows {
+		t.Fatalf("executed_tools column missing after migration: %v", err)
 	}
 }
 

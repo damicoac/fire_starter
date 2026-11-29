@@ -458,18 +458,19 @@ func appendIntelligenceSummary(env *agentEnv, history []fantasy.Message, current
 
 // runHelperQueue spawns one helper sub-agent per unresolved candidate finding
 // of the current target while it is in the vulnerability-analysis or
-// exploitation phase, feeding each result back into the transcript.
-func runHelperQueue(ctx context.Context, env *agentEnv, history []fantasy.Message, activeTools []fantasy.Tool, spawnedHelpers map[string]bool) []fantasy.Message {
+// exploitation phase, feeding each result back into the transcript. Findings
+// already validated earlier in the run are skipped via env.helperProcessed.
+func runHelperQueue(ctx context.Context, env *agentEnv, history []fantasy.Message, activeTools []fantasy.Tool) []fantasy.Message {
 	currentPhase := env.kg.GetTargetPhase(env.currentTarget)
 	if currentPhase != matrix.PhaseVulnerabilityAnalysis && currentPhase != matrix.PhaseExploitation {
 		return history
 	}
 	for _, v := range collectHelperVulnQueue(env.currentTarget, env.kg) {
 		key := fmt.Sprintf("%s|%s", normalizeTarget(env.currentTarget), v.Finding)
-		if spawnedHelpers[key] {
+		if env.helperProcessed[key] {
 			continue
 		}
-		spawnedHelpers[key] = true
+		env.helperProcessed[key] = true
 
 		helperOutput := runVulnerabilityHelperSubAgent(ctx, env, env.currentTarget, v.Finding, v.VulnID, activeTools)
 		if strings.TrimSpace(helperOutput) != "" {
@@ -528,7 +529,6 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 	env.payloadHashes = make(map[string]bool)
 
 	history := buildTargetOpeningHistory(env, currentTarget)
-	spawnedHelpers := make(map[string]bool)
 	consecutiveLLMErrors := 0
 
 	for {
@@ -548,7 +548,7 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 		log.Debugf("Phase controls: can_complete=%t reason=%s", canCompleteNow, submitReason)
 		activeTools := appendControlTools(env, techniqueTools, canCompleteNow)
 
-		history = runHelperQueue(ctx, env, history, activeTools, spawnedHelpers)
+		history = runHelperQueue(ctx, env, history, activeTools)
 
 		history = compactHistory(history, 8)
 		resp, err := generateWithRetry(ctx, env.model, fantasy.Call{

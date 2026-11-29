@@ -21,7 +21,7 @@ var (
 )
 
 // currentSchemaVersion is the highest schema version produced by dbMigrations.
-const currentSchemaVersion = 6
+const currentSchemaVersion = 7
 
 // schemaQuerier is satisfied by both *sql.DB and *sql.Tx, letting schema
 // helpers run either directly or inside a migration transaction.
@@ -40,6 +40,7 @@ var dbMigrations = map[int]func(tx *sql.Tx) error{
 	4: migrateV4DropLegacyProcessedColumn,
 	5: migrateV5CreateIndexes,
 	6: migrateV6VulnEvidence,
+	7: migrateV7TargetExecutedTools,
 }
 
 // InitDB initializes the SQLite database connection and applies pending schema
@@ -258,6 +259,15 @@ func migrateV6VulnEvidence(tx *sql.Tx) error {
 		if err := ensureVulnColumn(tx, col.name, col.def); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// migrateV7TargetExecutedTools persists each target's executed-tool history
+// so restored targets keep the scoring's already-executed penalty across runs.
+func migrateV7TargetExecutedTools(tx *sql.Tx) error {
+	if _, err := tx.Exec("ALTER TABLE target_state ADD COLUMN executed_tools TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return fmt.Errorf("failed to add executed_tools column to target_state: %w", err)
 	}
 	return nil
 }
@@ -668,33 +678,37 @@ func RecordPayloadExecuted(payloadHash, toolName, target string) error {
 }
 
 type StoredTargetState struct {
-	TargetDomain string
-	Type         string
-	CurrentPhase string
-	Score        int
-	OpenPorts    []int
-	Tokens       []string
+	TargetDomain  string
+	Type          string
+	CurrentPhase  string
+	Score         int
+	OpenPorts     []int
+	Tokens        []string
+	ExecutedTools []string
 }
 
-// SaveTargetState persists target metadata and lifecycle phase to SQLite
-func SaveTargetState(targetDomain, targetType, currentPhase string, score int, openPorts []int, tokens []string) error {
+// SaveTargetState persists target metadata, lifecycle phase, and executed-tool
+// history to SQLite
+func SaveTargetState(targetDomain, targetType, currentPhase string, score int, openPorts []int, tokens []string, executedTools []string) error {
 	db, err := getDB()
 	if err != nil {
 		return err
 	}
 	portsBytes, _ := json.Marshal(openPorts)
 	tokensBytes, _ := json.Marshal(tokens)
+	toolsBytes, _ := json.Marshal(executedTools)
 	_, err = db.Exec(
-		`INSERT INTO target_state (target_domain, type, current_phase, score, open_ports, tokens, last_updated)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO target_state (target_domain, type, current_phase, score, open_ports, tokens, executed_tools, last_updated)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(target_domain) DO UPDATE SET
 			type = excluded.type,
 			current_phase = excluded.current_phase,
 			score = excluded.score,
 			open_ports = excluded.open_ports,
 			tokens = excluded.tokens,
+			executed_tools = excluded.executed_tools,
 			last_updated = excluded.last_updated`,
-		targetDomain, targetType, currentPhase, score, string(portsBytes), string(tokensBytes), time.Now().UTC(),
+		targetDomain, targetType, currentPhase, score, string(portsBytes), string(tokensBytes), string(toolsBytes), time.Now().UTC(),
 	)
 	return err
 }
@@ -705,7 +719,7 @@ func LoadTargetStates() ([]StoredTargetState, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Query("SELECT target_domain, type, current_phase, score, open_ports, tokens FROM target_state")
+	rows, err := db.Query("SELECT target_domain, type, current_phase, score, open_ports, tokens, executed_tools FROM target_state")
 	if err != nil {
 		return nil, err
 	}
@@ -714,8 +728,8 @@ func LoadTargetStates() ([]StoredTargetState, error) {
 	var states []StoredTargetState
 	for rows.Next() {
 		var s StoredTargetState
-		var portsStr, tokensStr string
-		if err := rows.Scan(&s.TargetDomain, &s.Type, &s.CurrentPhase, &s.Score, &portsStr, &tokensStr); err != nil {
+		var portsStr, tokensStr, toolsStr string
+		if err := rows.Scan(&s.TargetDomain, &s.Type, &s.CurrentPhase, &s.Score, &portsStr, &tokensStr, &toolsStr); err != nil {
 			return nil, err
 		}
 		if portsStr != "" {
@@ -723,6 +737,9 @@ func LoadTargetStates() ([]StoredTargetState, error) {
 		}
 		if tokensStr != "" {
 			_ = json.Unmarshal([]byte(tokensStr), &s.Tokens)
+		}
+		if toolsStr != "" {
+			_ = json.Unmarshal([]byte(toolsStr), &s.ExecutedTools)
 		}
 		states = append(states, s)
 	}

@@ -26,6 +26,8 @@ import (
 // vulnLogged mirrors the helper sub-agent's "finding logged" outcome and is
 // reset by every helper run. httpRequestState holds the per-target
 // decision_http_request gate bookkeeping while a target loop is active.
+// helperProcessed remembers findings already validated by a helper sub-agent
+// during this run so post-loop processing does not repeat them.
 type agentEnv struct {
 	cfg              Config
 	model            fantasy.LanguageModel
@@ -40,6 +42,7 @@ type agentEnv struct {
 	currentTarget    string
 	vulnLogged       bool
 	httpRequestState *httpRequestGateState
+	helperProcessed  map[string]bool
 
 	// evidenceToolRuns counts successful technique-tool executions in the
 	// current helper session; log_vulnerability may not confirm a finding
@@ -205,12 +208,14 @@ func logTargetLoopVulnerability(args map[string]any) string {
 	status, _ := args["status"].(string)
 	severity, _ := args["severity"].(string)
 
-	// Enforce consistent vuln_id naming convention
-	vulnID := matrix.GenerateVulnID(targetStr, finding)
-	if validationErr := validateVulnerabilityLogInput(vulnID, targetStr, finding, testCode, exploitable, status, severity); validationErr != nil {
+	// Enforce consistent vuln_id naming convention; key on the host so these
+	// rows match the helper-queue ids computed from the scheduled target.
+	hostTarget := matrix.HostScopeTarget(targetStr)
+	vulnID := matrix.GenerateVulnID(hostTarget, finding)
+	if validationErr := validateVulnerabilityLogInput(vulnID, hostTarget, finding, testCode, exploitable, status, severity); validationErr != nil {
 		return fmt.Sprintf("TOOL_ERROR: %v", validationErr)
 	}
-	if err := matrix.LogVulnerabilityWithStatus(vulnID, normalizeTarget(targetStr), finding, testCode, exploitable, status, severity, matrix.VulnEvidence{}); err != nil {
+	if err := matrix.LogVulnerabilityWithStatus(vulnID, hostTarget, finding, testCode, exploitable, status, severity, matrix.VulnEvidence{}); err != nil {
 		return fmt.Sprintf("TOOL_ERROR: failed to log vulnerability: %v", err)
 	}
 	return "Finding logged with resolved status."

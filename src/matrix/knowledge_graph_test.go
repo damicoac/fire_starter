@@ -22,15 +22,15 @@ func TestKnowledgeGraph_Scoring(t *testing.T) {
 
 	kg.AddIP("192.168.1.1")
 	target, _ = kg.GetTarget("192.168.1.1")
-	if target == nil || target.Score != 2 {
-		t.Errorf("Expected IP score 2 after second add, got %v", target)
+	if target == nil || target.Score != 1 {
+		t.Errorf("Expected IP score to stay 1 after duplicate add, got %v", target)
 	}
 
 	// Test Port Scoring
 	kg.AddPort("192.168.1.1", 80)
 	target, _ = kg.GetTarget("192.168.1.1")
-	if target == nil || target.Score != 12 { // 2 + 10
-		t.Errorf("Expected IP score 12 after adding port, got %v", target)
+	if target == nil || target.Score != 11 { // 1 + 10
+		t.Errorf("Expected IP score 11 after adding port, got %v", target)
 	}
 
 	// Test URL Scoring
@@ -159,6 +159,111 @@ func TestMatchDomainOrIP(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("MatchDomainOrIP(%q, %q) = %v, want %v", tt.input, tt.pattern, got, tt.want)
 		}
+	}
+}
+
+func TestHostScopeTarget(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"https://moneybird.com/login.php?x=1", "moneybird.com"},
+		{"moneybird.com/ | grep -E 'fb:'", "moneybird.com"},
+		{"1.2.3.4", "1.2.3.4"},
+		{"[2600::1]:8443", "[2600::1]:8443"},
+		{"http://www.example.com:8080/admin", "example.com:8080"},
+	}
+	for _, c := range cases {
+		if got := HostScopeTarget(c.in); got != c.want {
+			t.Errorf("HostScopeTarget(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestAddTestCaseHostScopesTargetAndVulnID(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "host_scope_test.db")
+	ResetDBForTest()
+	if _, err := InitDB(dbPath); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+	kg.AddTestCase(TestCase{
+		ToolName:    "decision_sql_injection",
+		Target:      "moneybird.com/login.php",
+		Description: "SQL injection in login form",
+		Payload:     "user=admin'--",
+	})
+
+	if _, ok := kg.GetTarget("moneybird.com/login.php"); ok {
+		t.Fatalf("expected no per-path KG target for moneybird.com/login.php")
+	}
+	if _, ok := kg.GetTarget("moneybird.com"); !ok {
+		t.Fatalf("expected host KG target moneybird.com")
+	}
+
+	rows, err := GetVulnerabilitiesByTarget("moneybird.com")
+	if err != nil {
+		t.Fatalf("GetVulnerabilitiesByTarget: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("expected exactly 1 persisted row, got %#v", rows)
+	}
+	wantID := GenerateVulnID("moneybird.com", "SQL injection in login form")
+	if rows[0].VulnID != wantID {
+		t.Fatalf("persisted vuln_id = %s, want host-scoped %s", rows[0].VulnID, wantID)
+	}
+	if rows[0].TargetDomain != "moneybird.com" {
+		t.Fatalf("persisted target_domain = %q, want moneybird.com", rows[0].TargetDomain)
+	}
+}
+
+func TestGetPendingTargetsSkipsReportingTargets(t *testing.T) {
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+	kg.AddURL("done.example.com", "")
+	kg.AddURL("active.example.com", "")
+	if ok := kg.MutateTarget("done.example.com", func(t *Target) { t.CurrentPhase = PhaseReporting }); !ok {
+		t.Fatalf("failed to set reporting phase")
+	}
+	if ok := kg.MutateTarget("active.example.com", func(t *Target) { t.CurrentPhase = PhaseExploitation }); !ok {
+		t.Fatalf("failed to set exploitation phase")
+	}
+
+	pending := kg.GetPendingTargets(map[string]bool{})
+	if len(pending) != 1 || pending[0] != "active.example.com" {
+		t.Fatalf("GetPendingTargets = %v, want [active.example.com]", pending)
+	}
+}
+
+func TestAddVulnerabilityAttachesToHostTarget(t *testing.T) {
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+	kg.AddVulnerability("app.example.com/admin.php?x=1", "Reflected XSS")
+
+	if _, ok := kg.GetTarget("app.example.com/admin.php"); ok {
+		t.Fatalf("expected no per-path KG target for app.example.com/admin.php")
+	}
+	host, ok := kg.GetTarget("app.example.com")
+	if !ok {
+		t.Fatalf("expected host KG target app.example.com")
+	}
+	found := false
+	for _, v := range host.Vulnerabilities {
+		if v == "Reflected XSS" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("finding not attached to host target: %#v", host.Vulnerabilities)
+	}
+
+	// Removal stays symmetric: a path-scoped value removes the host-attached finding.
+	kg.RemoveVulnerability("app.example.com/admin.php?x=1", "Reflected XSS")
+	host2, _ := kg.GetTarget("app.example.com")
+	if host2 == nil || len(host2.Vulnerabilities) != 0 {
+		t.Fatalf("expected removal via path-scoped value, got %#v", host2.Vulnerabilities)
 	}
 }
 

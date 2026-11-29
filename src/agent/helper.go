@@ -37,7 +37,7 @@ func collectHelperVulnQueue(currentTarget string, kg *matrix.KnowledgeGraph) []m
 				seen[trimmed] = true
 
 				// Generate a consistent vuln_id hash
-				vid := matrix.GenerateVulnID(normalizedTarget, trimmed)
+				vid := matrix.GenerateVulnID(matrix.HostScopeTarget(currentTarget), trimmed)
 
 				queue = append(queue, matrix.VulnInfo{Finding: trimmed, VulnID: vid, Status: matrix.VulnerabilityStatusCandidate})
 			}

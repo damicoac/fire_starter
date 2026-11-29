@@ -594,3 +594,79 @@ func TestDispatchTechniqueTool_CachedPayloadCountsAsEvidence(t *testing.T) {
 		t.Errorf("evidenceToolRuns = %d, want 1 (cached success counts once)", env.evidenceToolRuns)
 	}
 }
+
+func TestRestorePersistedTargetsReplaysExecutedTools(t *testing.T) {
+	t.Chdir(t.TempDir()) // restorePersistedTargets opens fire_starter.db relative to CWD
+	t.Cleanup(matrix.ResetDBForTest)
+	matrix.ResetDBForTest()
+
+	// First restore initializes fire_starter.db in the temp cwd with no state.
+	seedEnv := &agentEnv{kg: matrix.NewKnowledgeGraph()}
+	defer seedEnv.kg.Close()
+	restorePersistedTargets(seedEnv)
+
+	if err := matrix.SaveTargetState("app.example.com", "url", "scanning-enumeration", 5, nil, nil, []string{"decision_nmap"}); err != nil {
+		t.Fatalf("SaveTargetState: %v", err)
+	}
+
+	env := &agentEnv{kg: matrix.NewKnowledgeGraph()}
+	defer env.kg.Close()
+	restorePersistedTargets(env)
+
+	target, ok := env.kg.GetTarget("app.example.com")
+	if !ok {
+		t.Fatalf("restored target app.example.com missing")
+	}
+	if len(target.ExecutedTools) != 1 || target.ExecutedTools[0] != "decision_nmap" {
+		t.Fatalf("restored ExecutedTools = %#v, want [decision_nmap]", target.ExecutedTools)
+	}
+
+	scored := scoreTool(matrix.ToolDefinition{Name: "decision_nmap", Phase: "reconnaissance"}, target, matrix.KnowledgeSnapshot{}, nil)
+	if scored.Score != -100 {
+		t.Fatalf("scoreTool for restored tool = %d, want -100 (already executed on this target)", scored.Score)
+	}
+}
+
+func TestRunPostLoopHelpersScopedToThisRun(t *testing.T) {
+	t.Cleanup(matrix.ResetDBForTest)
+	matrix.ResetDBForTest()
+	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "helper_scope.db")); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	// Candidate on a target that was never scheduled this run.
+	if err := matrix.LogVulnerabilityWithStatus("stale-vid", "stale.example.com", "Stale finding", "poc", "no", matrix.VulnerabilityStatusCandidate, matrix.VulnerabilitySeverityUnknown, matrix.VulnEvidence{}); err != nil {
+		t.Fatalf("log stale candidate: %v", err)
+	}
+	// Candidate on a scheduled target whose finding was already validated
+	// during the target loops.
+	if err := matrix.LogVulnerabilityWithStatus("done-vid", "app.example.com", "Already validated finding", "poc", "no", matrix.VulnerabilityStatusCandidate, matrix.VulnerabilitySeverityUnknown, matrix.VulnEvidence{}); err != nil {
+		t.Fatalf("log done candidate: %v", err)
+	}
+
+	executor, err := matrix.NewRealExecutor(nil)
+	if err != nil {
+		t.Fatalf("NewRealExecutor: %v", err)
+	}
+	env := &agentEnv{
+		cfg:             Config{MaxIters: 10},
+		model:           &helperScopeFailModel{t: t},
+		kg:              matrix.NewKnowledgeGraph(),
+		executor:        executor,
+		globalIters:     new(int),
+		helperProcessed: map[string]bool{"app.example.com|Already validated finding": true},
+	}
+	defer env.kg.Close()
+
+	runPostLoopHelpers(context.Background(), env, map[string]bool{"app.example.com": true})
+}
+
+type helperScopeFailModel struct {
+	fantasy.LanguageModel
+	t *testing.T
+}
+
+func (m *helperScopeFailModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
+	m.t.Fatalf("helper sub-agent must not be invoked for out-of-scope candidates")
+	return nil, nil
+}
