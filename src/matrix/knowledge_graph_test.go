@@ -906,3 +906,181 @@ func TestKnowledgeGraph_StructuralExtractNonStringDetail(t *testing.T) {
 		t.Errorf("description = %q, want message text (non-string detail skipped)", target.Vulnerabilities[0])
 	}
 }
+
+// TestMarkToolExecutedHostScopesTarget pins M4a: a path-bearing payload
+// target records its tool on the host-scoped target; no per-path target is
+// minted for later duplicate scheduling.
+func TestMarkToolExecutedHostScopesTarget(t *testing.T) {
+	setupTestDB(t)
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+
+	kg.MarkToolExecuted("https://app.example.com/admin", "nmap")
+
+	host, ok := kg.GetTarget("app.example.com")
+	if !ok {
+		t.Fatalf("expected tool recorded on host-scoped target app.example.com")
+	}
+	found := false
+	for _, tool := range host.ExecutedTools {
+		if tool == "nmap" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("ExecutedTools on host = %v, want nmap", host.ExecutedTools)
+	}
+	if _, ok := kg.GetTarget("app.example.com/admin"); ok {
+		t.Errorf("per-path target must not be created")
+	}
+}
+
+// TestAddIPAdoptsMistypedTarget pins M4b: an IP-keyed target first created
+// as "url" (generic payload touch) is re-typed "ip" by the first AddIP, its
+// discovery is scored exactly once, and repeated calls are no-ops.
+func TestAddIPAdoptsMistypedTarget(t *testing.T) {
+	setupTestDB(t)
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+
+	kg.MarkToolExecuted("10.10.10.10", "nmap")
+	first, ok := kg.GetTarget("10.10.10.10")
+	if !ok || first.Type != "url" {
+		t.Fatalf("precondition: url-typed target, got type=%q ok=%v", first.Type, ok)
+	}
+
+	kg.AddIP("10.10.10.10")
+	adopted, ok := kg.GetTarget("10.10.10.10")
+	if !ok || adopted.Type != "ip" {
+		t.Fatalf("expected adopted ip typing, got type=%q ok=%v", adopted.Type, ok)
+	}
+	if adopted.Score != 1 {
+		t.Errorf("score after adoption = %d, want 1", adopted.Score)
+	}
+
+	kg.AddIP("10.10.10.10")
+	again, _ := kg.GetTarget("10.10.10.10")
+	if again.Score != 1 {
+		t.Errorf("repeated AddIP must not re-score; score = %d, want 1", again.Score)
+	}
+
+	ips := kg.GetIPTargets()
+	listed := false
+	for _, ip := range ips {
+		if ip == "10.10.10.10" {
+			listed = true
+		}
+	}
+	if !listed {
+		t.Errorf("GetIPTargets = %v, want 10.10.10.10", ips)
+	}
+}
+
+// TestMarkToolExecutedPersistsWithoutPhaseChange pins M7: executed tools
+// persist at write time with neutral stub values; no phase transition is
+// ever involved.
+func TestMarkToolExecutedPersistsWithoutPhaseChange(t *testing.T) {
+	setupTestDB(t)
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+
+	kg.MarkToolExecuted("example.com", "curl")
+	kg.MarkToolExecuted("example.com", "curl") // unchanged list → no extra save
+
+	states, err := LoadTargetStates()
+	if err != nil {
+		t.Fatalf("LoadTargetStates failed: %v", err)
+	}
+	if len(states) != 1 {
+		t.Fatalf("expected 1 target_state row, got %d", len(states))
+	}
+	st := states[0]
+	if st.TargetDomain != "example.com" {
+		t.Fatalf("unexpected row target %q", st.TargetDomain)
+	}
+	if st.CurrentPhase != string(PhaseReconnaissance) {
+		t.Errorf("phase = %q, want stub %q (no phase transition ever called)", st.CurrentPhase, PhaseReconnaissance)
+	}
+	if len(st.ExecutedTools) != 1 || st.ExecutedTools[0] != "curl" {
+		t.Errorf("ExecutedTools = %v, want [curl]", st.ExecutedTools)
+	}
+}
+
+// TestClonePoCsIndependent pins L2: redaction through a cloned target must
+// not write through shared PoC backing arrays into live state.
+func TestClonePoCsIndependent(t *testing.T) {
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+
+	kg.mu.Lock()
+	tgt := kg.getOrCreateTarget("http://example.com", "url")
+	tgt.TestCases = []TestCase{{
+		VulnID: "v1",
+		PoCs:   []ProofOfConcept{{Request: "GET /login HTTP/1.1"}},
+	}}
+	kg.mu.Unlock()
+
+	clone, ok := kg.GetTarget("example.com")
+	if !ok {
+		t.Fatalf("expected cloned target")
+	}
+	clone.TestCases[0].PoCs[0].Request = "REDACTED"
+
+	orig, _ := kg.GetTarget("example.com")
+	if orig.TestCases[0].PoCs[0].Request != "GET /login HTTP/1.1" {
+		t.Errorf("clone mutation reached live state: %q", orig.TestCases[0].PoCs[0].Request)
+	}
+}
+
+func TestAddTestCaseInformationalDoesNotClobberResolvedRow(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "info_guard.db")
+	ResetDBForTest()
+	if _, err := InitDB(dbPath); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+	kg.AddTestCase(TestCase{
+		ToolName:    "decision_http_request",
+		Target:      "app.example.com",
+		Description: "Outdated component detected",
+		Payload:     "x",
+	})
+	vulnID := GenerateVulnID("app.example.com", "Outdated component detected")
+	if err := LogVulnerabilityWithStatus(vulnID, "app.example.com", "Outdated component detected", "poc", "yes", VulnerabilityStatusConfirmed, VulnerabilitySeverityHigh, VulnEvidence{}); err != nil {
+		t.Fatalf("confirm row: %v", err)
+	}
+
+	// Automatic informational re-extraction of the same finding must not
+	// touch the confirmed row.
+	kg.AddTestCase(TestCase{
+		ToolName:    "decision_http_request",
+		Target:      "app.example.com",
+		Description: "Outdated component detected",
+		Payload:     "x2",
+		Status:      VulnerabilityStatusInformational,
+	})
+
+	rows, err := GetVulnerabilitiesByTarget("app.example.com")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows: %#v err: %v", rows, err)
+	}
+	if rows[0].Status != VulnerabilityStatusConfirmed || rows[0].Severity != VulnerabilitySeverityHigh {
+		t.Fatalf("confirmed row clobbered by informational write: %#v", rows[0])
+	}
+
+	// Informational on a fresh finding still persists.
+	kg.AddTestCase(TestCase{
+		ToolName:    "decision_http_request",
+		Target:      "app.example.com",
+		Description: "Banner discloses server version",
+		Payload:     "x3",
+		Status:      VulnerabilityStatusInformational,
+	})
+	after, err := GetVulnerabilitiesByTarget("app.example.com")
+	if err != nil || len(after) != 2 {
+		t.Fatalf("expected informational row persisted alongside confirmed: %#v err: %v", after, err)
+	}
+}

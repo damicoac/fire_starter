@@ -401,7 +401,7 @@ func TestPayloadIdempotency(t *testing.T) {
 		t.Fatalf("InitDB failed: %v", err)
 	}
 
-	executed, err := IsPayloadExecuted("hash-123")
+	executed, err := IsPayloadExecuted("hash-123", "http://target.com")
 	if err != nil {
 		t.Fatalf("IsPayloadExecuted failed: %v", err)
 	}
@@ -414,12 +414,22 @@ func TestPayloadIdempotency(t *testing.T) {
 		t.Fatalf("RecordPayloadExecuted failed: %v", err)
 	}
 
-	executed, err = IsPayloadExecuted("hash-123")
+	executed, err = IsPayloadExecuted("hash-123", "http://target.com")
 	if err != nil {
 		t.Fatalf("IsPayloadExecuted failed: %v", err)
 	}
 	if !executed {
 		t.Fatalf("Expected payload to be marked as executed")
+	}
+
+	// The same hash against a different target must not match: target-less
+	// payload hashes must not bleed across targets/engagements.
+	otherTarget, err := IsPayloadExecuted("hash-123", "http://other.com")
+	if err != nil {
+		t.Fatalf("IsPayloadExecuted (other target) failed: %v", err)
+	}
+	if otherTarget {
+		t.Fatalf("Expected payload hash to be scoped to its recorded target")
 	}
 
 	// Repeated record should be ignored without error
@@ -582,5 +592,87 @@ func TestInitDBRecordsSchemaVersion(t *testing.T) {
 	}
 	if version != currentSchemaVersion {
 		t.Fatalf("expected schema version %d, got %d", currentSchemaVersion, version)
+	}
+}
+
+// TestLogVulnerabilityUpsertPreservesResolvedStatus pins H2: the upsert's
+// terminal-status guard keeps an automatic candidate re-log from modifying a
+// resolved row, while candidate refreshes and deliberate terminal
+// transitions still take the normal update path.
+func TestLogVulnerabilityUpsertPreservesResolvedStatus(t *testing.T) {
+	tempDir := t.TempDir()
+	ResetDBForTest()
+	if _, err := InitDB(filepath.Join(tempDir, "upsert_guard.db")); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	// The guard's SQL literal must track the exported constant.
+	if VulnerabilityStatusCandidate != "candidate" {
+		t.Fatalf("guard literal 'candidate' diverged from VulnerabilityStatusCandidate %q", VulnerabilityStatusCandidate)
+	}
+
+	findVuln := func(id string) VulnInfo {
+		t.Helper()
+		vulns, err := GetVulnerabilities()
+		if err != nil {
+			t.Fatalf("GetVulnerabilities failed: %v", err)
+		}
+		for _, v := range vulns {
+			if v.VulnID == id {
+				return v
+			}
+		}
+		t.Fatalf("row %s missing", id)
+		return VulnInfo{}
+	}
+
+	// Agent resolves the finding...
+	if err := LogVulnerabilityWithStatus("vid-guard", "resolved.com", "Original finding", "tc-1", "yes",
+		VulnerabilityStatusConfirmed, VulnerabilitySeverityHigh, VulnEvidence{}); err != nil {
+		t.Fatalf("resolved log failed: %v", err)
+	}
+	// ...then the automatic re-extraction re-logs the same id as a candidate.
+	if err := LogVulnerabilityWithStatus("vid-guard", "relogged.com", "Rewritten finding", "tc-2", "no",
+		VulnerabilityStatusCandidate, VulnerabilitySeverityUnknown, VulnEvidence{}); err != nil {
+		t.Fatalf("candidate re-log failed: %v", err)
+	}
+
+	guarded := findVuln("vid-guard")
+	if guarded.Status != VulnerabilityStatusConfirmed ||
+		guarded.Severity != VulnerabilitySeverityHigh ||
+		guarded.Exploitable != "yes" ||
+		guarded.TestCode != "tc-1" ||
+		guarded.Finding != "Original finding" ||
+		guarded.TargetDomain != "resolved.com" {
+		t.Errorf("candidate re-log modified a resolved row: %+v", guarded)
+	}
+
+	// candidate→candidate refresh still updates identity columns.
+	if err := LogVulnerabilityWithStatus("vid-fresh", "fresh.com", "First wording", "tc-a", "no",
+		VulnerabilityStatusCandidate, VulnerabilitySeverityUnknown, VulnEvidence{}); err != nil {
+		t.Fatalf("initial candidate log failed: %v", err)
+	}
+	if err := LogVulnerabilityWithStatus("vid-fresh", "fresh.com", "Refined wording", "tc-b", "no",
+		VulnerabilityStatusCandidate, VulnerabilitySeverityUnknown, VulnEvidence{}); err != nil {
+		t.Fatalf("candidate refresh failed: %v", err)
+	}
+	fresh := findVuln("vid-fresh")
+	if fresh.Status != VulnerabilityStatusCandidate ||
+		fresh.Finding != "Refined wording" || fresh.TestCode != "tc-b" {
+		t.Errorf("candidate refresh did not apply: %+v", fresh)
+	}
+
+	// Deliberate terminal→terminal transition takes the normal update path.
+	if err := LogVulnerabilityWithStatus("vid-move", "move.com", "Suspected", "tc-m", "yes",
+		VulnerabilityStatusConfirmed, VulnerabilitySeverityHigh, VulnEvidence{}); err != nil {
+		t.Fatalf("confirmed log failed: %v", err)
+	}
+	if err := LogVulnerabilityWithStatus("vid-move", "move.com", "Suspected", "tc-m", "no",
+		VulnerabilityStatusInformational, VulnerabilitySeverityInformational, VulnEvidence{}); err != nil {
+		t.Fatalf("informational transition failed: %v", err)
+	}
+	moved := findVuln("vid-move")
+	if moved.Status != VulnerabilityStatusInformational || moved.Severity != VulnerabilitySeverityInformational {
+		t.Errorf("deliberate transition did not apply: status=%q severity=%q", moved.Status, moved.Severity)
 	}
 }

@@ -23,6 +23,9 @@ type Config struct {
 	IPWhitelist       []string     `json:"ip_whitelist"`
 	RulesOfEngagement string       `json:"rules_of_engagement"`
 	Credentials       []Credential `json:"credentials"`
+	// DBPath is the SQLite database file. Defaults to the CWD-relative
+	// "fire_starter.db"; packaged deployments can pin an absolute path.
+	DBPath string `json:"db_path"`
 	// TLSSkipVerify disables TLS certificate verification for scanner
 	// traffic (opt-in for self-signed lab endpoints).
 	TLSSkipVerify bool `json:"tls_skip_verify"`
@@ -39,6 +42,7 @@ func DefaultConfig() Config {
 		Model:          "gpt-4o",
 		MaxIters:       50,
 		EfficiencyMode: true,
+		DBPath:         "fire_starter.db",
 		IPWhitelist:    make([]string, 0),
 		TargetDomains:  make([]string, 0),
 		Credentials:    make([]Credential, 0),
@@ -91,6 +95,9 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if cfg.Model == "" {
 		cfg.Model = "gpt-4o"
+	}
+	if cfg.DBPath == "" {
+		cfg.DBPath = "fire_starter.db"
 	}
 
 	return cfg, nil

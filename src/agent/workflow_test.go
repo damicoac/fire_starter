@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -627,15 +629,29 @@ func TestRestorePersistedTargetsReplaysExecutedTools(t *testing.T) {
 	}
 }
 
+// TestRunPostLoopHelpersScopedToThisRun pins the two-scope rule: a fresh
+// candidate row on a host never scheduled this run is still validated (the
+// helper runs and, via the no-tool-call stub model, marks it disproven); a
+// stale row predating the run start on an unscheduled host is skipped; a
+// finding already validated during the target loops is skipped.
 func TestRunPostLoopHelpersScopedToThisRun(t *testing.T) {
 	t.Cleanup(matrix.ResetDBForTest)
 	matrix.ResetDBForTest()
-	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "helper_scope.db")); err != nil {
+	dbPath := filepath.Join(t.TempDir(), "helper_scope.db")
+	if _, err := matrix.InitDB(dbPath); err != nil {
 		t.Fatalf("InitDB failed: %v", err)
 	}
 
-	// Candidate on a target that was never scheduled this run.
-	if err := matrix.LogVulnerabilityWithStatus("stale-vid", "stale.example.com", "Stale finding", "poc", "no", matrix.VulnerabilityStatusCandidate, matrix.VulnerabilitySeverityUnknown, matrix.VulnEvidence{}); err != nil {
+	runStartedAt := time.Now().UTC()
+
+	// Fresh candidate on a target that was never scheduled this run: the
+	// recency arm keeps it in scope, so the helper must run and resolve it.
+	if err := matrix.LogVulnerabilityWithStatus("fresh-vid", "fresh.example.com", "Fresh finding", "poc", "no", matrix.VulnerabilityStatusCandidate, matrix.VulnerabilitySeverityUnknown, matrix.VulnEvidence{}); err != nil {
+		t.Fatalf("log fresh candidate: %v", err)
+	}
+	// Stale candidate on an unscheduled host predating the run start: out of
+	// scope on both arms, skipped.
+	if err := matrix.LogVulnerabilityWithStatus("old-vid", "stale.example.com", "Stale finding", "poc", "no", matrix.VulnerabilityStatusCandidate, matrix.VulnerabilitySeverityUnknown, matrix.VulnEvidence{}); err != nil {
 		t.Fatalf("log stale candidate: %v", err)
 	}
 	// Candidate on a scheduled target whose finding was already validated
@@ -644,29 +660,313 @@ func TestRunPostLoopHelpersScopedToThisRun(t *testing.T) {
 		t.Fatalf("log done candidate: %v", err)
 	}
 
+	// Backdate the stale row via direct SQL on the temp DB so its date_time
+	// predates runStartedAt.
+	backdated := time.Now().UTC().Add(-2 * time.Hour).Format("2006-01-02 15:04:05.999999999-07:00")
+	rawDB, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatalf("open temp db: %v", err)
+	}
+	if _, err := rawDB.Exec("UPDATE vuln SET date_time = ? WHERE vuln_id = ?", backdated, "old-vid"); err != nil {
+		t.Fatalf("backdate stale row: %v", err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close temp db: %v", err)
+	}
+
 	executor, err := matrix.NewRealExecutor(nil)
 	if err != nil {
 		t.Fatalf("NewRealExecutor: %v", err)
 	}
 	env := &agentEnv{
 		cfg:             Config{MaxIters: 10},
-		model:           &helperScopeFailModel{t: t},
+		model:           &helperNoToolCallModel{},
 		kg:              matrix.NewKnowledgeGraph(),
 		executor:        executor,
 		globalIters:     new(int),
 		helperProcessed: map[string]bool{"app.example.com|Already validated finding": true},
+		runStartedAt:    runStartedAt,
 	}
 	defer env.kg.Close()
 
 	runPostLoopHelpers(context.Background(), env, map[string]bool{"app.example.com": true})
+
+	vulns, err := matrix.GetVulnerabilities()
+	if err != nil {
+		t.Fatalf("GetVulnerabilities: %v", err)
+	}
+	statuses := make(map[string]string)
+	for _, v := range vulns {
+		statuses[v.VulnID] = v.Status
+	}
+	if statuses["fresh-vid"] != matrix.VulnerabilityStatusDisproven {
+		t.Fatalf("fresh unscheduled candidate status = %q, want disproven (helper ran via the recency arm)", statuses["fresh-vid"])
+	}
+	if statuses["old-vid"] != matrix.VulnerabilityStatusCandidate {
+		t.Fatalf("stale candidate status = %q, want still candidate (skipped: unscheduled and predates run)", statuses["old-vid"])
+	}
+	if statuses["done-vid"] != matrix.VulnerabilityStatusCandidate {
+		t.Fatalf("done candidate status = %q, want still candidate (skipped: helperProcessed)", statuses["done-vid"])
+	}
 }
 
-type helperScopeFailModel struct {
+// helperNoToolCallModel answers every turn with text only, so the helper
+// sub-agent exits its loop immediately and marks the finding disproven.
+type helperNoToolCallModel struct {
+	fantasy.LanguageModel
+}
+
+func (m *helperNoToolCallModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
+	return &fantasy.Response{
+		Content: fantasy.ResponseContent{
+			fantasy.TextContent{Text: "insufficient evidence to confirm; marking disproven"},
+		},
+	}, nil
+}
+
+// TestCompactHistoryKeepsToolPairs pins pair-safe compaction: when the
+// sliding window's front lands between an assistant tool-call and its tool
+// result, the orphaned leading tool results are dropped so every kept tool
+// message resolves to an earlier assistant message in the compacted history.
+func TestCompactHistoryKeepsToolPairs(t *testing.T) {
+	history := []fantasy.Message{
+		{Role: "system", Content: []fantasy.MessagePart{fantasy.TextPart{Text: "System prompt"}}},
+		fantasy.NewUserMessage("User assignment"),
+	}
+	for i := 1; i <= 30; i++ {
+		history = append(history, fantasy.Message{
+			Role: "assistant",
+			Content: []fantasy.MessagePart{
+				fantasy.ToolCallPart{
+					ToolCallID: fmt.Sprintf("call-%d", i),
+					ToolName:   "test_tool",
+					Input:      "{}",
+				},
+			},
+		})
+		history = append(history, fantasy.Message{
+			Role: "tool",
+			Content: []fantasy.MessagePart{
+				fantasy.ToolResultPart{
+					ToolCallID: fmt.Sprintf("call-%d", i),
+					Output:     fantasy.ToolResultOutputContentText{Text: strings.Repeat("Extremely verbose tool result data ", 20)},
+				},
+			},
+		})
+	}
+
+	// With maxRecentMessages=5 the 16-message older window starts on the tool
+	// result of pair 19 (an orphan); the drop must remove it.
+	compacted := compactHistory(history, 5)
+	if len(compacted) >= len(history) {
+		t.Fatalf("expected history to shrink: compacted=%d original=%d", len(compacted), len(history))
+	}
+
+	seenCalls := make(map[string]bool)
+	for _, msg := range compacted {
+		switch msg.Role {
+		case "assistant":
+			for _, p := range msg.Content {
+				if cp, ok := p.(fantasy.ToolCallPart); ok {
+					seenCalls[cp.ToolCallID] = true
+				}
+			}
+		case "tool":
+			for _, p := range msg.Content {
+				trp, ok := p.(fantasy.ToolResultPart)
+				if !ok {
+					continue
+				}
+				if !seenCalls[trp.ToolCallID] {
+					t.Fatalf("tool result %q has no earlier assistant tool-call in the compacted history", trp.ToolCallID)
+				}
+			}
+		}
+	}
+
+	condensed := false
+	for _, msg := range compacted {
+		if msg.Role != "tool" {
+			continue
+		}
+		for _, p := range msg.Content {
+			if trp, ok := p.(fantasy.ToolResultPart); ok {
+				if tc, ok := trp.Output.(fantasy.ToolResultOutputContentText); ok && strings.Contains(tc.Text, "[Historical execution condensed]") {
+					condensed = true
+				}
+			}
+		}
+	}
+	if !condensed {
+		t.Fatalf("expected older tool output to remain condensed")
+	}
+}
+
+// TestDispatchTechniqueTool_CachedPathPayloadCountsAsEvidence mirrors
+// TestDispatchTechniqueTool_CachedPayloadCountsAsEvidence with a path-bearing
+// payload: evidence credit is host-scoped, so a cached run against a path on
+// the helper's host still satisfies the confirm gate.
+func TestDispatchTechniqueTool_CachedPathPayloadCountsAsEvidence(t *testing.T) {
+	hash := "decision_test|" + `{"target":"https://app.example.com/login.php"}`
+	env := &agentEnv{
+		initialTarget: "app.example.com",
+		currentTarget: "app.example.com",
+		payloadHashes: map[string]bool{hash: true},
+	}
+	call := fantasy.ToolCallContent{ToolName: "decision_test", Input: `{"target":"https://app.example.com/login.php"}`}
+
+	res := dispatchTechniqueTool(context.Background(), env, call, true)
+	if strings.Contains(res, "TOOL_ERROR") {
+		t.Errorf("cached path payload in helper mode = %q, want cached-evidence summary", res)
+	}
+	if env.evidenceToolRuns != 1 {
+		t.Errorf("evidenceToolRuns = %d, want 1 (host-scoped cached evidence)", env.evidenceToolRuns)
+	}
+}
+
+// TestDispatchTechniqueTool_CachedPathOtherHostNotEvidence pins the other
+// side of host-scoped evidence: a cached payload run against a different host
+// does not count as verification evidence for this helper session.
+func TestDispatchTechniqueTool_CachedPathOtherHostNotEvidence(t *testing.T) {
+	hash := "decision_test|" + `{"target":"https://app.example.com/login.php"}`
+	env := &agentEnv{
+		initialTarget: "app.example.com",
+		currentTarget: "other.example.com",
+		payloadHashes: map[string]bool{hash: true},
+	}
+	call := fantasy.ToolCallContent{ToolName: "decision_test", Input: `{"target":"https://app.example.com/login.php"}`}
+
+	res := dispatchTechniqueTool(context.Background(), env, call, true)
+	if strings.Contains(res, "TOOL_ERROR") {
+		t.Errorf("cached payload in helper mode = %q, want cached-evidence summary", res)
+	}
+	if env.evidenceToolRuns != 0 {
+		t.Errorf("evidenceToolRuns = %d, want 0 (payload ran against a different host)", env.evidenceToolRuns)
+	}
+}
+
+// TestRunTargetAgentExhaustionKeepsPhase pins the budget-exhaustion rule:
+// running out of iterations is not completion, so the target keeps its true
+// phase and GetPendingTargets still returns it for the next run.
+func TestRunTargetAgentExhaustionKeepsPhase(t *testing.T) {
+	t.Cleanup(matrix.ResetDBForTest)
+	matrix.ResetDBForTest()
+	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "exhaustion.db")); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	kg := matrix.NewKnowledgeGraph()
+	defer kg.Close()
+	kg.AddURL("budget.example.com", "https://budget.example.com")
+	kg.SetTargetPhase("budget.example.com", matrix.PhaseExploitation)
+
+	iters := 5
+	env := &agentEnv{
+		cfg:         Config{MaxIters: 5},
+		model:       &exhaustionFailModel{t: t},
+		kg:          kg,
+		globalIters: &iters,
+	}
+
+	if err := runTargetAgent(context.Background(), env, "budget.example.com"); err != nil {
+		t.Fatalf("runTargetAgent: %v", err)
+	}
+
+	if phase := kg.GetTargetPhase("budget.example.com"); phase != matrix.PhaseExploitation {
+		t.Fatalf("phase after budget exhaustion = %q, want exploitation (unchanged)", phase)
+	}
+	pending := kg.GetPendingTargets(map[string]bool{})
+	found := false
+	for _, p := range pending {
+		if p == "budget.example.com" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("exhausted target missing from GetPendingTargets: %v", pending)
+	}
+}
+
+// exhaustionFailModel fails the test if the target loop invokes the model at
+// all: with a pre-exhausted budget the loop must break before any generation.
+type exhaustionFailModel struct {
 	fantasy.LanguageModel
 	t *testing.T
 }
 
-func (m *helperScopeFailModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
-	m.t.Fatalf("helper sub-agent must not be invoked for out-of-scope candidates")
+func (m *exhaustionFailModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
+	m.t.Fatalf("target loop must not invoke the model when the iteration budget is pre-exhausted")
 	return nil, nil
+}
+
+// TestConfigDBPathDefaultsAndOverride pins the db_path config surface: the
+// default is the CWD-relative fire_starter.db, an explicit override wins, and
+// an explicit empty value is backfilled to the default.
+func TestConfigDBPathDefaultsAndOverride(t *testing.T) {
+	if got := DefaultConfig().DBPath; got != "fire_starter.db" {
+		t.Fatalf("DefaultConfig().DBPath = %q, want fire_starter.db", got)
+	}
+	defaultCfg, err := LoadConfig("")
+	if err != nil {
+		t.Fatalf("LoadConfig without file: %v", err)
+	}
+	if got := defaultCfg.DBPath; got != "fire_starter.db" {
+		t.Fatalf(`LoadConfig("").DBPath = %q, want default fire_starter.db`, got)
+	}
+
+	dir := t.TempDir()
+	overridePath := filepath.Join(dir, "override.json")
+	if err := os.WriteFile(overridePath, []byte(`{"db_path":"/var/lib/fire_starter/engagement.db"}`), 0600); err != nil {
+		t.Fatalf("write override config: %v", err)
+	}
+	cfg, err := LoadConfig(overridePath)
+	if err != nil {
+		t.Fatalf("LoadConfig override: %v", err)
+	}
+	if cfg.DBPath != "/var/lib/fire_starter/engagement.db" {
+		t.Fatalf("LoadConfig override DBPath = %q, want the configured value", cfg.DBPath)
+	}
+
+	emptyPath := filepath.Join(dir, "empty_db_path.json")
+	if err := os.WriteFile(emptyPath, []byte(`{"db_path":""}`), 0600); err != nil {
+		t.Fatalf("write empty db_path config: %v", err)
+	}
+	cfg, err = LoadConfig(emptyPath)
+	if err != nil {
+		t.Fatalf("LoadConfig empty db_path: %v", err)
+	}
+	if cfg.DBPath != "fire_starter.db" {
+		t.Fatalf("LoadConfig empty db_path = %q, want backfilled default", cfg.DBPath)
+	}
+}
+
+// TestRestorePersistedTargetsAppliesPersistedScore pins score restore: the
+// persisted score is authoritative over replay-derived bumps, ports are
+// restored, and the configured db_path (not the CWD default) is the source.
+func TestRestorePersistedTargetsAppliesPersistedScore(t *testing.T) {
+	t.Cleanup(matrix.ResetDBForTest)
+	matrix.ResetDBForTest()
+	dbPath := filepath.Join(t.TempDir(), "restore_score.db")
+	if _, err := matrix.InitDB(dbPath); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	if err := matrix.SaveTargetState("scored.example.com", "url", "exploitation", 42, []int{8042}, nil, nil); err != nil {
+		t.Fatalf("SaveTargetState: %v", err)
+	}
+	matrix.CloseDB()
+
+	env := &agentEnv{cfg: Config{DBPath: dbPath}, kg: matrix.NewKnowledgeGraph()}
+	defer env.kg.Close()
+	restorePersistedTargets(env)
+
+	target, ok := env.kg.GetTarget("scored.example.com")
+	if !ok {
+		t.Fatalf("restored target scored.example.com missing")
+	}
+	if target.Score != 42 {
+		t.Fatalf("restored Score = %d, want 42 (persisted value authoritative)", target.Score)
+	}
+	if len(target.OpenPorts) != 1 || target.OpenPorts[0] != 8042 {
+		t.Fatalf("restored OpenPorts = %#v, want [8042]", target.OpenPorts)
+	}
 }

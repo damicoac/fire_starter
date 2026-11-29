@@ -167,6 +167,7 @@ func newAgentEnv(target string, cfg Config, onKGUpdate func(*matrix.KnowledgeGra
 		globalIters:     new(int),
 		payloadHashes:   make(map[string]bool),
 		helperProcessed: make(map[string]bool),
+		runStartedAt:    time.Now().UTC(),
 	}
 	for _, t := range executor.Tools() {
 		env.toolStageByName[t.Name] = matrix.Phase(t.Phase)
@@ -181,7 +182,13 @@ func newAgentEnv(target string, cfg Config, onKGUpdate func(*matrix.KnowledgeGra
 // SQLite into the knowledge graph. Persistence is best-effort: failures are
 // logged and the run continues with an empty graph.
 func restorePersistedTargets(env *agentEnv) {
-	if _, err := matrix.InitDB("fire_starter.db"); err != nil {
+	// db_path from the config (default fire_starter.db); zero-value env
+	// literals in tests fall back to the CWD-relative default.
+	dbPath := env.cfg.DBPath
+	if dbPath == "" {
+		dbPath = "fire_starter.db"
+	}
+	if _, err := matrix.InitDB(dbPath); err != nil {
 		log.Warnf("Failed to init SQLite database: %v", err)
 		return
 	}
@@ -203,6 +210,13 @@ func restorePersistedTargets(env *agentEnv) {
 		}
 		for _, tool := range st.ExecutedTools {
 			env.kg.MarkToolExecuted(st.TargetDomain, tool)
+		}
+		// The persisted score is the accumulated truth; the AddIP/AddURL
+		// replay bumps above are approximations. SetTargetPhase re-saves the
+		// state below, so without this the score would drift monotonically
+		// downward across runs.
+		if ok := env.kg.MutateTarget(st.TargetDomain, func(t *matrix.Target) { t.Score = st.Score }); !ok {
+			log.Warnf("Restore: could not apply persisted score for target %s", st.TargetDomain)
 		}
 		if st.CurrentPhase != "" {
 			env.kg.SetTargetPhase(st.TargetDomain, matrix.Phase(st.CurrentPhase))
@@ -431,11 +445,14 @@ func buildGlobalHelperTools(env *agentEnv) []fantasy.Tool {
 	return activeTools
 }
 
-// runPostLoopHelpers validates candidate findings from targets scheduled this
-// run that are still unresolved after the orchestration loop, one helper
-// sub-agent per finding. Candidates on targets never scheduled this run and
-// findings already validated during the target loops are skipped, so
-// historical rows cannot re-enter helper processing.
+// runPostLoopHelpers validates candidate findings from this run that are
+// still unresolved after the orchestration loop, one helper sub-agent per
+// finding. A candidate is in scope when its target was scheduled this run or
+// its DB row was minted at/after the run started (catches reporting-phase
+// hosts whose path targets still discover, and mid-run host discoveries);
+// historical rows on never-scheduled hosts and findings already validated
+// during the target loops are skipped, so stale rows cannot re-enter helper
+// processing.
 func runPostLoopHelpers(ctx context.Context, env *agentEnv, processed map[string]bool) {
 	if reachedIterationLimit(*env.globalIters, env.cfg.MaxIters) {
 		log.Warnf("Skipping post-loop vulnerability helper processing because MaxIters (%d) was reached.", env.cfg.MaxIters)
@@ -454,12 +471,22 @@ func runPostLoopHelpers(ctx context.Context, env *agentEnv, processed map[string
 		}
 		normalized := normalizeTarget(v.TargetDomain)
 		key := fmt.Sprintf("%s|%s", normalized, v.Finding)
-		if !processed[normalized] || env.helperProcessed[key] {
-			log.Infof("Skipping candidate finding outside this run's scope: target=%s vuln_id=%s", v.TargetDomain, v.VulnID)
+		if env.helperProcessed[key] {
+			log.Infof("Skipping candidate finding already validated during the target loops: target=%s vuln_id=%s", v.TargetDomain, v.VulnID)
+			continue
+		}
+		scheduled := processed[normalized]
+		fresh := !env.runStartedAt.IsZero() && !v.DateTime.Before(env.runStartedAt)
+		if !scheduled && !fresh {
+			log.Infof("Skipping candidate finding outside this run's scope (target unscheduled and row predates run start): target=%s vuln_id=%s", v.TargetDomain, v.VulnID)
 			continue
 		}
 		env.helperProcessed[key] = true
-		log.Infof("Processing remaining candidate finding: target=%s vuln_id=%s finding=%q", v.TargetDomain, v.VulnID, v.Finding)
+		scope := "scheduled target this run"
+		if !scheduled {
+			scope = "fresh row this run"
+		}
+		log.Infof("Processing remaining candidate finding (%s): target=%s vuln_id=%s finding=%q", scope, v.TargetDomain, v.VulnID, v.Finding)
 		_ = runVulnerabilityHelperSubAgent(ctx, env, v.TargetDomain, v.Finding, v.VulnID, activeTools)
 	}
 }

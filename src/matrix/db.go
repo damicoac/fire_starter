@@ -493,17 +493,22 @@ func LogVulnerabilityWithStatus(vulnID string, targetDomain string, finding stri
 		attackTechnique = provenanceResolver(vulnID, targetDomain, finding)
 	}
 
+	// Rule: a candidate write never modifies a resolved row. The automatic
+	// re-extraction writer (AddTestCase, always 'candidate') must not clobber
+	// a row an agent deliberately moved to a terminal status; each identity
+	// column keeps its existing value in that case. Deliberate transitions
+	// (candidate→terminal, terminal→terminal) take the normal update path.
 	_, err = db.Exec(
 		`INSERT INTO vuln (vuln_id, date_time, target_domain, finding, test_code, exploitable, status, severity, poc_response, poc_status, cvss_vector, cvss_score, attack_technique)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(vuln_id) DO UPDATE SET
-			date_time = excluded.date_time,
-			target_domain = excluded.target_domain,
-			finding = excluded.finding,
-			test_code = excluded.test_code,
-			exploitable = excluded.exploitable,
-			status = excluded.status,
-			severity = excluded.severity,
+			date_time = CASE WHEN vuln.status != 'candidate' AND excluded.status = 'candidate' THEN vuln.date_time ELSE excluded.date_time END,
+			target_domain = CASE WHEN vuln.status != 'candidate' AND excluded.status = 'candidate' THEN vuln.target_domain ELSE excluded.target_domain END,
+			finding = CASE WHEN vuln.status != 'candidate' AND excluded.status = 'candidate' THEN vuln.finding ELSE excluded.finding END,
+			test_code = CASE WHEN vuln.status != 'candidate' AND excluded.status = 'candidate' THEN vuln.test_code ELSE excluded.test_code END,
+			exploitable = CASE WHEN vuln.status != 'candidate' AND excluded.status = 'candidate' THEN vuln.exploitable ELSE excluded.exploitable END,
+			status = CASE WHEN vuln.status != 'candidate' AND excluded.status = 'candidate' THEN vuln.status ELSE excluded.status END,
+			severity = CASE WHEN vuln.status != 'candidate' AND excluded.status = 'candidate' THEN vuln.severity ELSE excluded.severity END,
 			poc_response = CASE WHEN excluded.poc_response != '' THEN excluded.poc_response ELSE vuln.poc_response END,
 			poc_status = CASE WHEN excluded.poc_status != 0 THEN excluded.poc_status ELSE vuln.poc_status END,
 			cvss_vector = CASE WHEN excluded.cvss_vector != '' THEN excluded.cvss_vector ELSE vuln.cvss_vector END,
@@ -650,14 +655,35 @@ func GetVulnerabilitiesByTarget(targetDomain string) ([]VulnInfo, error) {
 	return scanVulnRows(rows)
 }
 
-// IsPayloadExecuted checks if a specific tool payload hash was already executed
-func IsPayloadExecuted(payloadHash string) (bool, error) {
+// VulnerabilityStatusByID returns the persisted status of the row with the
+// given vuln_id. found is false when no such row exists.
+func VulnerabilityStatusByID(vulnID string) (status string, found bool, err error) {
+	db, err := getDB()
+	if err != nil {
+		return "", false, err
+	}
+	err = db.QueryRow("SELECT status FROM vuln WHERE vuln_id = ?", vulnID).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return status, true, nil
+}
+
+// IsPayloadExecuted checks if a specific tool payload hash was already
+// executed against the given target. The target column scopes the lookup so
+// target-less payload hashes cannot bleed across engagements; rows recorded
+// before the column existed stay valid because RecordPayloadExecuted has
+// always stored the effective target.
+func IsPayloadExecuted(payloadHash, target string) (bool, error) {
 	db, err := getDB()
 	if err != nil {
 		return false, err
 	}
 	var count int
-	err = db.QueryRow("SELECT COUNT(1) FROM executed_payloads WHERE payload_hash = ?", payloadHash).Scan(&count)
+	err = db.QueryRow("SELECT COUNT(1) FROM executed_payloads WHERE payload_hash = ? AND target = ?", payloadHash, target).Scan(&count)
 	if err != nil {
 		return false, err
 	}
@@ -709,6 +735,31 @@ func SaveTargetState(targetDomain, targetType, currentPhase string, score int, o
 			executed_tools = excluded.executed_tools,
 			last_updated = excluded.last_updated`,
 		targetDomain, targetType, currentPhase, score, string(portsBytes), string(tokensBytes), string(toolsBytes), time.Now().UTC(),
+	)
+	return err
+}
+
+// SaveTargetExecutedTools persists only a target's executed-tool list, without
+// touching its phase, score, ports, or tokens. The INSERT uses neutral stub
+// values so a row exists for targets that have no phase row yet; a later full
+// SaveTargetState overwrites it wholesale.
+//
+// Last-writer-wins over executed_tools is safe: the agent orchestration loop
+// is single-goroutine (verified in the 2026-11-29 review), so MarkToolExecuted
+// — the only caller — serializes its saves.
+func SaveTargetExecutedTools(targetDomain string, executedTools []string) error {
+	db, err := getDB()
+	if err != nil {
+		return err
+	}
+	toolsBytes, _ := json.Marshal(executedTools)
+	_, err = db.Exec(
+		`INSERT INTO target_state (target_domain, type, current_phase, score, open_ports, tokens, executed_tools, last_updated)
+		 VALUES (?, 'url', 'reconnaissance', 0, '[]', '[]', ?, ?)
+		 ON CONFLICT(target_domain) DO UPDATE SET
+			executed_tools = excluded.executed_tools,
+			last_updated = excluded.last_updated`,
+		targetDomain, string(toolsBytes), time.Now().UTC(),
 	)
 	return err
 }

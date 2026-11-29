@@ -52,6 +52,19 @@ func compactHistory(history []fantasy.Message, maxRecentMessages int) []fantasy.
 		older = older[len(older)-maxOlderMessages:]
 	}
 
+	// The window cut above can land between an assistant tool-call message
+	// and its tool result; providers reject a tool result whose call is
+	// missing. The contiguous prefix is the only orphan source, so drop
+	// leading tool results until the first kept assistant message.
+	droppedOrphans := 0
+	for len(older) > 0 && older[0].Role == "tool" {
+		older = older[1:]
+		droppedOrphans++
+	}
+	if droppedOrphans > 0 {
+		log.Debugf("compactHistory dropped %d orphaned tool result(s) whose assistant tool-call message fell outside the window", droppedOrphans)
+	}
+
 	condensedOlder := make([]fantasy.Message, 0, len(older))
 	for _, msg := range older {
 		if msg.Role == "tool" {
@@ -613,7 +626,10 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 	}
 
 	log.Warnf("Target agent for %s reached MaxIters (%d) without completing.", currentTarget, env.cfg.MaxIters)
-	env.kg.SetTargetPhase(currentTarget, matrix.PhaseReporting)
+	// Budget exhaustion is not completion: the target keeps its true phase so
+	// the next run's GetPendingTargets reschedules it. The partial report is
+	// still saved (saveTargetReport has no phase precondition); only a
+	// genuine target_completed moves the target to reporting.
 	saveTargetReport(ctx, currentTarget, env.cfg, env.kg, env.model)
 	return nil
 }

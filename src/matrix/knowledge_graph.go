@@ -361,6 +361,11 @@ func (t *Target) Clone() *Target {
 	tCopy.Vulnerabilities = append([]string(nil), t.Vulnerabilities...)
 	tCopy.Credentials = append([]CredentialInfo(nil), t.Credentials...)
 	tCopy.TestCases = append([]TestCase(nil), t.TestCases...)
+	// Redaction mutates PoC values in place under a read lock; sharing the
+	// PoC backing arrays would let clone writes reach live state.
+	for i := range tCopy.TestCases {
+		tCopy.TestCases[i].PoCs = append([]ProofOfConcept(nil), tCopy.TestCases[i].PoCs...)
+	}
 	if t.HTTPRequestGate != nil {
 		tCopy.HTTPRequestGate = make(map[string]bool, len(t.HTTPRequestGate))
 		for k, v := range t.HTTPRequestGate {
@@ -1201,13 +1206,18 @@ func (kg *KnowledgeGraph) AddIP(ip string) {
 	// Idempotence: an already-tracked IP is not a new discovery. Skip the
 	// score bump and update event so repeated AddIP calls cannot inflate
 	// either (mirrors the early-return guard of AddPort/AddPortService).
-	if kg.targets[NormalizeURL(ip)] != nil {
-		return
+	existing := kg.targets[NormalizeURL(ip)]
+	if existing != nil && existing.Type == "ip" {
+		return // already discovered
 	}
-
-t := kg.getOrCreateTarget(ip, "ip")
+	t := kg.getOrCreateTarget(ip, "ip")
 	if t == nil {
 		return
+	}
+	if existing != nil {
+		// First touched via a generic write (url typing from MarkToolExecuted
+		// or AddPort's default); adopt IP typing and count discovery once.
+		t.Type = "ip"
 	}
 	t.Score++
 	log.Infof("KNOWLEDGE_GRAPH_UPDATE field=discovered_ips value=%s score=%d", ip, t.Score)
@@ -1479,6 +1489,19 @@ func (kg *KnowledgeGraph) AddTestCase(tc TestCase) {
 			status = VulnerabilityStatusInformational
 			severity = VulnerabilitySeverityInformational
 		}
+		// Automatic extraction writes must never touch a resolved row.
+		// Candidate writes are already guarded by the upsert's CASE clause;
+		// informational writes need this check because they can otherwise
+		// clobber a confirmed/disproven row that shares the same vuln_id
+		// (same target + finding text). Deliberate status transitions go
+		// through logHelperVulnerability/logTargetLoopVulnerability instead.
+		if status == VulnerabilityStatusInformational {
+			if existing, found, err := VulnerabilityStatusByID(tc.VulnID); err != nil {
+				log.Warnf("Failed to check existing status for %s before informational write: %v", tc.VulnID, err)
+			} else if found && existing != VulnerabilityStatusCandidate {
+				return
+			}
+		}
 		persistErr := LogVulnerabilityWithStatus(tc.VulnID, NormalizeURL(tc.Target), tc.Description, testCode, "no", status, severity, evidence)
 		if persistErr != nil {
 			log.Warnf("Failed to log vulnerability to database: %v", persistErr)
@@ -1720,10 +1743,14 @@ func (kg *KnowledgeGraph) GetTokens() []string {
 func (kg *KnowledgeGraph) MarkToolExecuted(target string, toolName string) {
 	defer kg.triggerUpdate()
 	kg.mu.Lock()
-	defer kg.mu.Unlock()
 
-	t := kg.getOrCreateTarget(target, "url") // Assume url as generic type or leave it
+	// Findings and helper targets key on the host; tool payloads carry full
+	// URLs (often paths). Record on the host-scoped target so the
+	// already-executed penalty fires for the scheduled host and no per-path
+	// targets get minted for later duplicate scheduling.
+	t := kg.getOrCreateTarget(HostScopeTarget(target), "url")
 	if t == nil {
+		kg.mu.Unlock()
 		return
 	}
 	found := false
@@ -1733,9 +1760,26 @@ func (kg *KnowledgeGraph) MarkToolExecuted(target string, toolName string) {
 			break
 		}
 	}
+	var savedValue string
+	var savedTools []string
 	if !found {
 		t.ExecutedTools = append(t.ExecutedTools, toolName)
 		log.Infof("KNOWLEDGE_GRAPH_UPDATE field=executed_tools target=%s tool=%s", target, toolName)
+		// Copy the save fields under the lock; persist outside it so the
+		// SQLite write cannot stall concurrent readers (mirrors
+		// AdvanceTargetPhase). Only save when the list actually changed.
+		savedValue = t.Value
+		savedTools = append([]string(nil), t.ExecutedTools...)
+	}
+	kg.mu.Unlock()
+
+	if savedValue == "" {
+		return
+	}
+	// Persistence failure never fails the run — the in-memory KG remains
+	// authoritative for this process.
+	if err := SaveTargetExecutedTools(savedValue, savedTools); err != nil {
+		log.Warnf("Failed to persist executed tools for %s: %v", savedValue, err)
 	}
 }
 

@@ -75,10 +75,21 @@ func main() {
 		defer kg.Close()
 		defer matrix.CloseDB()
 
+		// Load the config before touching the DB so db_path applies in MCP
+		// mode too; without -config the default (fire_starter.db) is used.
+		mcpCfg := agent.DefaultConfig()
+		if *configPath != "" {
+			var err error
+			mcpCfg, err = agent.LoadConfig(*configPath)
+			if err != nil {
+				log.Fatalf("Failed loading config: %v", err)
+			}
+		}
+
 		// Persistence in MCP mode: initialize SQLite so vulnerability and
 		// target-state records are actually written instead of silently
 		// no-op'ing. A failure is logged but must not abort the server.
-		if _, err := matrix.InitDB("fire_starter.db"); err != nil {
+		if _, err := matrix.InitDB(mcpCfg.DBPath); err != nil {
 			log.Warnf("Failed to init SQLite database: %v", err)
 		}
 
@@ -97,10 +108,6 @@ func main() {
 		// plus every IP the configured target resolves to.
 		allow := agent.LoopbackScopeAllow()
 		if *configPath != "" {
-			mcpCfg, err := agent.LoadConfig(*configPath)
-			if err != nil {
-				log.Fatalf("Failed loading config: %v", err)
-			}
 			allow = agent.ConfigScopeAllow(mcpCfg)
 		}
 

@@ -55,3 +55,108 @@ func TestLogHelperVulnerabilityCVSSVectorOverride(t *testing.T) {
 	}
 	t.Fatalf("vulnerability %s not found after helper log", vulnID)
 }
+
+// TestIsVerificationTarget pins the host-scoped evidence comparison: tool
+// payloads carry full URLs while findings and helper targets key on the host,
+// so the comparison must reduce both sides to their host.
+func TestIsVerificationTarget(t *testing.T) {
+	cases := []struct {
+		name      string
+		run       string
+		helper    string
+		wantMatch bool
+	}{
+		{"path payload vs host", "https://app.example.com/admin.php?x=1", "app.example.com", true},
+		{"host vs path helper", "app.example.com", "https://app.example.com/login", true},
+		{"host with port preserved", "https://app.example.com:8443/x", "app.example.com:8443", true},
+		{"port differs", "https://app.example.com:8443/x", "app.example.com", false},
+		{"different host", "https://other.example.com/admin", "app.example.com", false},
+	}
+	for _, tc := range cases {
+		if got := isVerificationTarget(tc.run, tc.helper); got != tc.wantMatch {
+			t.Errorf("%s: isVerificationTarget(%q, %q) = %t, want %t", tc.name, tc.run, tc.helper, got, tc.wantMatch)
+		}
+	}
+}
+
+// TestLogHelperVulnerabilityPersistsHostScopedTarget pins the row-identity
+// rule: a helper confirms a finding queued for env.currentTarget, so the
+// persisted target_domain must stay that host even when the helper's LLM
+// supplies a path-bearing target string.
+func TestLogHelperVulnerabilityPersistsHostScopedTarget(t *testing.T) {
+	matrix.ResetDBForTest()
+	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "helper_row.db")); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	finding := "Reflected XSS in search parameter"
+	vulnID := matrix.GenerateVulnID("h.com", finding)
+	env := &agentEnv{currentTarget: "h.com", evidenceToolRuns: 1}
+	args := map[string]any{
+		"target":      "https://h.com/admin",
+		"finding":     finding,
+		"test_code":   "GET /search?q=<script> HTTP/200 reflected",
+		"exploitable": "yes",
+		"status":      matrix.VulnerabilityStatusConfirmed,
+		"severity":    matrix.VulnerabilitySeverityHigh,
+	}
+
+	if got := logHelperVulnerability(env, vulnID, args); strings.Contains(got, "TOOL_ERROR") {
+		t.Fatalf("logHelperVulnerability = %q, want success", got)
+	}
+
+	rows, err := matrix.GetVulnerabilitiesByTarget("h.com")
+	if err != nil {
+		t.Fatalf("GetVulnerabilitiesByTarget failed: %v", err)
+	}
+	if len(rows) != 1 || rows[0].VulnID != vulnID || rows[0].TargetDomain != "h.com" {
+		t.Fatalf("rows for h.com = %#v, want exactly the queued row keyed on h.com", rows)
+	}
+	pathRows, err := matrix.GetVulnerabilitiesByTarget("https://h.com/admin")
+	if err != nil {
+		t.Fatalf("GetVulnerabilitiesByTarget (path) failed: %v", err)
+	}
+	if len(pathRows) != 0 {
+		t.Fatalf("row target_domain moved off the queued host: %#v", pathRows)
+	}
+}
+
+// TestLogTargetLoopVulnerabilityPrunesKGString pins the zombie-string prune:
+// after the orchestrator logs a resolved finding, the matching knowledge-graph
+// vulnerability string must be removed so it stops re-queueing and stops
+// shipping in intelligence dumps.
+func TestLogTargetLoopVulnerabilityPrunesKGString(t *testing.T) {
+	matrix.ResetDBForTest()
+	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "prune.db")); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	kg := matrix.NewKnowledgeGraph()
+	defer kg.Close()
+	kg.AddVulnerability("app.example.com", "Reflected XSS at /search")
+
+	env := &agentEnv{kg: kg}
+	args := map[string]any{
+		"target":      "https://app.example.com/search",
+		"finding":     "Reflected XSS at /search",
+		"test_code":   "GET /search?q=<script> HTTP/200 reflected",
+		"exploitable": "no",
+		"status":      matrix.VulnerabilityStatusInformational,
+		"severity":    matrix.VulnerabilitySeverityInformational,
+	}
+
+	if got := logTargetLoopVulnerability(env, args); strings.Contains(got, "TOOL_ERROR") {
+		t.Fatalf("logTargetLoopVulnerability = %q, want success", got)
+	}
+
+	if target, ok := kg.GetTarget("app.example.com"); !ok || len(target.Vulnerabilities) != 0 {
+		t.Fatalf("KG string not pruned after orchestrator confirm: %#v", target)
+	}
+	rows, err := matrix.GetVulnerabilitiesByTarget("app.example.com")
+	if err != nil {
+		t.Fatalf("GetVulnerabilitiesByTarget failed: %v", err)
+	}
+	if len(rows) != 1 || rows[0].Status != matrix.VulnerabilityStatusInformational {
+		t.Fatalf("persisted rows = %#v, want one informational row host-scoped to app.example.com", rows)
+	}
+}

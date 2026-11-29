@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"time"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/log"
@@ -28,6 +29,10 @@ import (
 // decision_http_request gate bookkeeping while a target loop is active.
 // helperProcessed remembers findings already validated by a helper sub-agent
 // during this run so post-loop processing does not repeat them.
+// runStartedAt is the UTC instant the orchestration run began; post-loop
+// helper scoping treats DB rows minted at or after it as in-scope even when
+// their host was never scheduled this run. Zero (direct env literals in
+// tests) disables the recency arm.
 type agentEnv struct {
 	cfg              Config
 	model            fantasy.LanguageModel
@@ -43,6 +48,7 @@ type agentEnv struct {
 	vulnLogged       bool
 	httpRequestState *httpRequestGateState
 	helperProcessed  map[string]bool
+	runStartedAt     time.Time
 
 	// evidenceToolRuns counts successful technique-tool executions in the
 	// current helper session; log_vulnerability may not confirm a finding
@@ -144,7 +150,7 @@ func dispatchLogVulnerability(env *agentEnv, call fantasy.ToolCallContent, origV
 	if helperMode {
 		return logHelperVulnerability(env, origVulnID, args)
 	}
-	return logTargetLoopVulnerability(args)
+	return logTargetLoopVulnerability(env, args)
 }
 
 // wireProvenanceResolver points the matrix tool-provenance hook at this
@@ -189,8 +195,12 @@ func logHelperVulnerability(env *agentEnv, origVulnID string, args map[string]an
 	if status == matrix.VulnerabilityStatusConfirmed && env.evidenceToolRuns == 0 {
 		return "TOOL_ERROR: cannot mark confirmed without at least one successful verification tool run this session; re-verify or use status informational/disprove."
 	}
-	normalizedTgt := normalizeTarget(targetStr)
-	if err := matrix.LogVulnerabilityWithStatus(origVulnID, normalizedTgt, fnd, testCode, exploitable, status, severity, matrix.VulnEvidence{CVSSVector: cvssVector}); err != nil {
+	// The row was queued for env.currentTarget, so its target_domain must not
+	// move: persisting the raw LLM target here was the last non-host-scoped
+	// writer and broke helper re-resolution keyed on the queued host.
+	// targetStr stays for input validation and response text only.
+	persistedTarget := matrix.HostScopeTarget(env.currentTarget)
+	if err := matrix.LogVulnerabilityWithStatus(origVulnID, persistedTarget, fnd, testCode, exploitable, status, severity, matrix.VulnEvidence{CVSSVector: cvssVector}); err != nil {
 		return fmt.Sprintf("TOOL_ERROR: failed to log vulnerability: %v", err)
 	}
 
@@ -200,7 +210,12 @@ func logHelperVulnerability(env *agentEnv, origVulnID string, args map[string]an
 
 // logTargetLoopVulnerability logs a new resolved finding, deriving the vuln_id
 // from the target and finding text so the naming convention stays consistent.
-func logTargetLoopVulnerability(args map[string]any) string {
+// On success the matching knowledge-graph string is pruned: an
+// orchestrator-confirmed finding must stop re-queueing as a candidate,
+// republishing in intelligence dumps, or counting toward target completion.
+// Only exact-text matches prune; reworded duplicates are an accepted
+// limitation.
+func logTargetLoopVulnerability(env *agentEnv, args map[string]any) string {
 	targetStr, _ := args["target"].(string)
 	finding, _ := args["finding"].(string)
 	testCode, _ := args["test_code"].(string)
@@ -218,6 +233,7 @@ func logTargetLoopVulnerability(args map[string]any) string {
 	if err := matrix.LogVulnerabilityWithStatus(vulnID, hostTarget, finding, testCode, exploitable, status, severity, matrix.VulnEvidence{}); err != nil {
 		return fmt.Sprintf("TOOL_ERROR: failed to log vulnerability: %v", err)
 	}
+	env.kg.RemoveVulnerability(targetStr, finding)
 	return "Finding logged with resolved status."
 }
 
@@ -265,6 +281,14 @@ func dispatchQueryKnowledgeGraph(env *agentEnv, call fantasy.ToolCallContent, cu
 	return string(resBytes)
 }
 
+// isVerificationTarget reports whether a technique-tool run against
+// runTarget counts as verification evidence for a helper working on
+// helperTarget. Compared at host scope: findings and helper targets key on
+// the host while tool payloads naturally carry full URLs.
+func isVerificationTarget(runTarget, helperTarget string) bool {
+	return matrix.HostScopeTarget(runTarget) == matrix.HostScopeTarget(helperTarget)
+}
+
 // dispatchTechniqueTool executes a registered technique module. The payload is
 // whitelist-checked, deduplicated, and run across the selected session
 // variants; intelligence is extracted from every successful execution.
@@ -287,14 +311,18 @@ func dispatchTechniqueTool(ctx context.Context, env *agentEnv, call fantasy.Tool
 		log.Errorf("Failed to marshal payload: %v", err)
 	}
 	payloadHash := fmt.Sprintf("%s|%s", call.ToolName, string(payloadBytes))
-	isExec, _ := matrix.IsPayloadExecuted(payloadHash)
+	// Resolve the effective target before the dedupe check: the persisted
+	// hash lookup is target-scoped and the cached-evidence comparison and the
+	// execution path below all share this value.
+	targetUsed := targetUsedFromPayload(env.initialTarget, payload)
+	isExec, _ := matrix.IsPayloadExecuted(payloadHash, targetUsed)
 	if env.payloadHashes[payloadHash] || isExec {
 		if helperMode {
 			// A previously successful run of the exact payload is itself
 			// verification evidence: without this, a helper re-verifying a
 			// payload the orchestrator already executed could never satisfy
 			// the confirm gate and would be forced to disprove real findings.
-			if normalizeTarget(targetUsedFromPayload(env.initialTarget, payload)) == normalizeTarget(env.currentTarget) {
+			if isVerificationTarget(targetUsed, env.currentTarget) {
 				env.evidenceToolRuns++
 			}
 			return "=== TOOL EXECUTION SUMMARY ===\n[Session: default] This exact tool and payload already executed successfully earlier in this engagement; the cached success counts as verification evidence for this helper session. Vary the parameters for further verification."
@@ -302,7 +330,6 @@ func dispatchTechniqueTool(ctx context.Context, env *agentEnv, call fantasy.Tool
 		return "TOOL_ERROR: You have already successfully executed this tool with this exact payload. Please choose a different target, a different tool, different parameters, or advance the phase."
 	}
 
-	targetUsed := targetUsedFromPayload(env.initialTarget, payload)
 	sessionsToTest := selectSessions(env, call.ToolName, args, targetUsed)
 
 	summaries := executeToolAcrossSessions(ctx, env, call, payload, targetUsed, sessionsToTest, payloadHash, helperMode)
@@ -334,7 +361,7 @@ func executeToolAcrossSessions(ctx context.Context, env *agentEnv, call fantasy.
 			continue
 		}
 
-		if helperMode && normalizeTarget(targetUsed) == normalizeTarget(env.currentTarget) {
+		if helperMode && isVerificationTarget(targetUsed, env.currentTarget) {
 			// Successful technique-tool runs against the finding's target are
 			// the verification evidence a helper must produce before it may
 			// confirm a finding.
