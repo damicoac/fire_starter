@@ -1220,4 +1220,11 @@ func TestAddPortTypesByValue(t *testing.T) {
 	if tIP, ok := kg.GetTarget("198.51.100.7"); !ok || tIP.Type != "ip" {
 		t.Errorf("IP target type = %q (ok=%v), want ip", tIP.Type, ok)
 	}
+
+	// Bracketed IPv6 with port: targetTypeForValue strips the brackets and
+	// trailing port, so the bare address classifies as "ip".
+	kg.AddPort("[2600::1]:8443", 8443)
+	if tV6, ok := kg.GetTarget("[2600::1]:8443"); !ok || tV6.Type != "ip" {
+		t.Errorf("IPv6-with-port target type = %q (ok=%v), want ip", tV6.Type, ok)
+	}
 }

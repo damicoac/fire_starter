@@ -266,6 +266,14 @@ func dispatchQueryKnowledgeGraph(env *agentEnv, call fantasy.ToolCallContent, cu
 		if verr != nil {
 			resBytes, err = json.Marshal(map[string]string{"error": fmt.Sprintf("failed to query vulnerabilities: %v", verr)})
 		} else {
+			// test_code is raw payload JSON and can embed harvested
+			// secrets; scrub with the same redaction the report dumps
+			// use (TestCode + Finding) before rows reach the LLM.
+			redact := env.kg.SecretRedactor()
+			for i := range vulns {
+				vulns[i].TestCode = redact(vulns[i].TestCode)
+				vulns[i].Finding = redact(vulns[i].Finding)
+			}
 			resBytes, err = json.Marshal(vulns)
 		}
 	case "tokens":

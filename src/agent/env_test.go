@@ -223,3 +223,42 @@ func TestQueryKnowledgeGraphTopologyStillCrossTarget(t *testing.T) {
 		t.Fatalf("ips query = %q, want cross-target topology answer", res)
 	}
 }
+
+// TestQueryKnowledgeGraphVulnerabilitiesRedactsSecrets pins the query-side
+// scrub: test_code and finding are raw evidence text and routinely embed
+// harvested secrets, so the vulnerabilities answer must carry REDACTED
+// markers instead of the secret values themselves.
+func TestQueryKnowledgeGraphVulnerabilitiesRedactsSecrets(t *testing.T) {
+	matrix.ResetDBForTest()
+	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "vuln_redact.db")); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	kg := matrix.NewKnowledgeGraph()
+	defer kg.Close()
+	kg.AddCredential("a.example.com", "alice", "pw-super")
+	kg.AddToken("a.example.com", "default", "session=cook-secret")
+
+	finding := "XSS reflecting session=cook-secret"
+	if err := matrix.LogVulnerabilityWithStatus(
+		matrix.GenerateVulnID("a.example.com", finding),
+		"a.example.com",
+		finding,
+		"curl -H 'Authorization: pw-super' https://a.example.com/search",
+		"yes",
+		matrix.VulnerabilityStatusConfirmed,
+		matrix.VulnerabilitySeverityHigh,
+		matrix.VulnEvidence{},
+	); err != nil {
+		t.Fatalf("LogVulnerabilityWithStatus failed: %v", err)
+	}
+
+	env := &agentEnv{kg: kg, currentTarget: "a.example.com"}
+	res := dispatchQueryKnowledgeGraph(env, queryCall(t, `{"query_type":"vulnerabilities"}`), "a.example.com")
+	if !strings.Contains(res, "REDACTED") {
+		t.Fatalf("vulnerabilities query missing REDACTED markers: %s", res)
+	}
+	if strings.Contains(res, "pw-super") || strings.Contains(res, "cook-secret") {
+		t.Fatalf("vulnerabilities query leaked harvested secrets: %s", res)
+	}
+}

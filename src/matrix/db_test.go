@@ -637,6 +637,68 @@ func TestTargetRichStateRoundtrip(t *testing.T) {
 	}
 }
 
+// TestPartialUpsertsLeaveFullRowIntact pins the partial upserts
+// (SaveTargetExecutedTools / SaveTargetCredentials /
+// SaveTargetPortServices): each updates only its own column and leaves
+// every other column of an existing full row untouched.
+func TestPartialUpsertsLeaveFullRowIntact(t *testing.T) {
+	tempDir := t.TempDir()
+	ResetDBForTest()
+	if _, err := InitDB(filepath.Join(tempDir, "partial_upsert.db")); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	full := StoredTargetState{
+		TargetDomain:  "app.example.com",
+		Type:          "url",
+		CurrentPhase:  "exploitation",
+		Score:         42,
+		OpenPorts:     []int{8042},
+		Tokens:        []string{"tok-1"},
+		ExecutedTools: []string{"t1"},
+		Credentials:   []CredentialInfo{{Username: "alice", Password: "pw"}},
+		PortServices:  map[int]string{8042: "http-proxy"},
+		SiteMapJSON:   `{"root":{"path":"/"}}`,
+	}
+	if err := SaveTargetState(full); err != nil {
+		t.Fatalf("SaveTargetState failed: %v", err)
+	}
+
+	if err := SaveTargetExecutedTools("app.example.com", []string{"t1", "t2"}); err != nil {
+		t.Fatalf("SaveTargetExecutedTools failed: %v", err)
+	}
+	if err := SaveTargetCredentials("app.example.com", []CredentialInfo{{Username: "bob", Password: "pw2"}}); err != nil {
+		t.Fatalf("SaveTargetCredentials failed: %v", err)
+	}
+	if err := SaveTargetPortServices("app.example.com", map[int]string{22: "ssh"}); err != nil {
+		t.Fatalf("SaveTargetPortServices failed: %v", err)
+	}
+
+	states, err := LoadTargetStates()
+	if err != nil {
+		t.Fatalf("LoadTargetStates failed: %v", err)
+	}
+	if len(states) != 1 {
+		t.Fatalf("expected 1 target state, got %d", len(states))
+	}
+	got := states[0]
+	if got.CurrentPhase != "exploitation" || got.Score != 42 || got.Type != "url" ||
+		len(got.OpenPorts) != 1 || got.OpenPorts[0] != 8042 ||
+		len(got.Tokens) != 1 || got.Tokens[0] != "tok-1" ||
+		got.SiteMapJSON != `{"root":{"path":"/"}}` {
+		t.Fatalf("untouched columns changed by partial upserts: %#v", got)
+	}
+	if len(got.ExecutedTools) != 2 || got.ExecutedTools[0] != "t1" || got.ExecutedTools[1] != "t2" {
+		t.Errorf("ExecutedTools = %#v, want [t1 t2]", got.ExecutedTools)
+	}
+	if len(got.Credentials) != 1 || got.Credentials[0].Username != "bob" || got.Credentials[0].Password != "pw2" {
+		t.Errorf("Credentials = %#v, want [bob/pw2]", got.Credentials)
+	}
+	if len(got.PortServices) != 1 || got.PortServices[22] != "ssh" {
+		t.Errorf("PortServices = %#v, want {22:ssh}", got.PortServices)
+	}
+}
+
 // TestMigrateV7ToV8AddsRichStateColumns pins the schema v8 migration: a v7
 // fixture (executed_tools already present) migrates to version 8 and gains
 // the credentials, port_services, and site_map columns.

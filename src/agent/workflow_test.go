@@ -390,6 +390,37 @@ func TestScoreTool_HTTPRequestIgnoresGlobalSnapshotNoise(t *testing.T) {
 	}
 }
 
+func TestScoreToolHTTPRequestGateHonorsExecutedHistory(t *testing.T) {
+	def := matrix.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
+	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance}
+	snapshot := matrix.KnowledgeSnapshot{TargetPhases: map[string]matrix.Phase{"example.com": matrix.PhaseReconnaissance}}
+	state := &httpRequestGateState{
+		lastTargetFingerprint: httpRequestTargetFingerprint(target),
+		lastAuthFingerprint:   httpRequestAuthFingerprint(target),
+	}
+
+	// Helper hole: the tool ran (history) but the live gate state was never
+	// updated, so the fingerprints match and no initial probe may be offered.
+	target.ExecutedTools = []string{"decision_http_request"}
+	scored := scoreTool(def, target, snapshot, state)
+	if scored.Score != -100 || len(scored.Reasons) == 0 || scored.Reasons[0] != "no new target intelligence since last http_request" {
+		t.Fatalf("history-executed with stale gate state must stay blocked, got %d (%v)", scored.Score, scored.Reasons)
+	}
+
+	target.ExecutedTools = nil
+	scored = scoreTool(def, target, snapshot, state)
+	if scored.Score < 50 || !contains(scored.Reasons, "http_request allowed for initial target probe") {
+		t.Fatalf("expected initial-probe +50 without execution history, got %d (%v)", scored.Score, scored.Reasons)
+	}
+
+	// Restored targets arrive with history but no live gate state at all.
+	target.ExecutedTools = []string{"decision_http_request"}
+	scored = scoreTool(def, target, snapshot, nil)
+	if scored.Score != -100 || len(scored.Reasons) == 0 || scored.Reasons[0] != "already executed on this target" {
+		t.Fatalf("nil gate state with execution history must stay blocked, got %d (%v)", scored.Score, scored.Reasons)
+	}
+}
+
 func TestReachedIterationLimit(t *testing.T) {
 	testCases := []struct {
 		name        string
@@ -763,7 +794,7 @@ func TestCompactHistoryKeepsToolPairs(t *testing.T) {
 	}
 
 	// With maxRecentMessages=5 the 16-message older window starts on the tool
-	// result of pair 19 (an orphan); the drop must remove it.
+	// result of pair 20 (an orphan); the drop must remove it.
 	compacted := compactHistory(history, 5)
 	if len(compacted) >= len(history) {
 		t.Fatalf("expected history to shrink: compacted=%d original=%d", len(compacted), len(history))

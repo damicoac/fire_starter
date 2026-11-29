@@ -204,8 +204,19 @@ func scoreTool(def matrix.ToolDefinition, target *matrix.Target, snapshot matrix
 	if def.Name == "decision_http_request" {
 		targetFingerprint := httpRequestTargetFingerprint(target)
 		authFingerprint := httpRequestAuthFingerprint(target)
+		// Helper sub-agents record decision_http_request in ExecutedTools
+		// without updating the live gate state (applyHTTPRequestGate runs
+		// only in the target loop); the history must close the +50
+		// initial-probe offer too.
+		executedInHistory := contains(target.ExecutedTools, "decision_http_request")
 		switch {
-		case httpRequestState == nil || !httpRequestState.hasExecuted:
+		case httpRequestState == nil:
+			if executedInHistory {
+				return scoredTool{Definition: def, Score: -100, Reasons: []string{"already executed on this target"}}
+			}
+			score += 50
+			reasons = append(reasons, "http_request allowed for initial target probe")
+		case !httpRequestState.hasExecuted && !executedInHistory:
 			score += 50
 			reasons = append(reasons, "http_request allowed for initial target probe")
 		case targetFingerprint != httpRequestState.lastTargetFingerprint:

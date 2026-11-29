@@ -1005,34 +1005,9 @@ func (kg *KnowledgeGraph) toJSONInternal(target string, includeTestCases bool, r
 	// structured field AND from free-text evidence (test-case payloads,
 	// raw tool output, PoC requests, vulnerability test code, context
 	// values) where harvested tokens and credentials routinely reappear.
-	secrets := make(map[string]bool)
+	var secrets map[string]bool
 	if redactSecrets {
-		for _, tgt := range kg.targets {
-			for _, cred := range tgt.Credentials {
-				if cred.Password != "" {
-					secrets[cred.Password] = true
-				}
-			}
-			for _, tok := range tgt.Tokens {
-				if tok != "" {
-					secrets[tok] = true
-					// Raw header form ("Cookie: session=abc") — the value part
-					// is what reappears in tool output.
-					if idx := strings.Index(tok, "="); idx != -1 {
-						if val := strings.TrimSpace(tok[idx+1:]); val != "" {
-							secrets[val] = true
-						}
-					}
-				}
-			}
-		}
-		for _, cookies := range kg.SessionCookies {
-			for _, c := range cookies {
-				if c.Value != "" {
-					secrets[c.Value] = true
-				}
-			}
-		}
+		secrets = kg.secretValues()
 	}
 
 	targetsCopy := make(map[string]*Target, len(kg.targets))
@@ -1151,6 +1126,51 @@ func redactSecretText(s string, secrets map[string]bool) string {
 		s = strings.ReplaceAll(s, sec, "REDACTED")
 	}
 	return s
+}
+
+// secretValues collects every harvested secret known to the graph:
+// credential passwords, tokens (raw and value-part form), and cookie
+// values. Callers must hold kg.mu (at least RLock).
+func (kg *KnowledgeGraph) secretValues() map[string]bool {
+	secrets := make(map[string]bool)
+	for _, tgt := range kg.targets {
+		for _, cred := range tgt.Credentials {
+			if cred.Password != "" {
+				secrets[cred.Password] = true
+			}
+		}
+		for _, tok := range tgt.Tokens {
+			if tok != "" {
+				secrets[tok] = true
+				// Raw header form ("Cookie: session=abc") — the value part
+				// is what reappears in tool output.
+				if idx := strings.Index(tok, "="); idx != -1 {
+					if val := strings.TrimSpace(tok[idx+1:]); val != "" {
+						secrets[val] = true
+					}
+				}
+			}
+		}
+	}
+	for _, cookies := range kg.SessionCookies {
+		for _, c := range cookies {
+			if c.Value != "" {
+				secrets[c.Value] = true
+			}
+		}
+	}
+	return secrets
+}
+
+// SecretRedactor returns a closure that replaces every harvested secret
+// (credential passwords, tokens, cookie values) with "REDACTED" in free
+// text. LLM-facing surfaces scrub raw payloads (test_code) with it so
+// harvested secrets cannot travel to the provider.
+func (kg *KnowledgeGraph) SecretRedactor() func(string) string {
+	kg.mu.RLock()
+	secrets := kg.secretValues()
+	kg.mu.RUnlock()
+	return func(s string) string { return redactSecretText(s, secrets) }
 }
 
 func (kg *KnowledgeGraph) AddIP(ip string) {
