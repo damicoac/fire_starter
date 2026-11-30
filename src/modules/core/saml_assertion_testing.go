@@ -35,7 +35,6 @@ func NewSAMLAssertionTesting(target string) *SAMLAssertionTesting {
 	}
 }
 
-
 // encodeSAML base64-encodes a raw SAML response document for the
 // SAMLResponse form parameter.
 func encodeSAML(doc string) string {

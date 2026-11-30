@@ -33,7 +33,6 @@ func NewMassAssignmentInjection(target string) *MassAssignmentInjection {
 	}
 }
 
-
 var assignmentPayloads = []map[string]interface{}{
 	{"is_admin": true},
 	{"isAdmin": true},

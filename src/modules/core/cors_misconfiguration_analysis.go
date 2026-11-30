@@ -41,7 +41,6 @@ func NewCorsMisconfigurationAnalysis(target string) *CorsMisconfigurationAnalysi
 	}
 }
 
-
 func (m *CorsMisconfigurationAnalysis) Execute(ctx context.Context) ([]CorsMisconfigurationAnalysisResult, error) {
 	m.results = make([]CorsMisconfigurationAnalysisResult, 0)
 	m.Mu.Lock()

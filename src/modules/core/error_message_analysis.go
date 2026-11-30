@@ -36,7 +36,6 @@ func NewErrorMessageAnalysis(target string) *ErrorMessageAnalysis {
 	}
 }
 
-
 var errorSignatures = map[string]string{
 	"Tomcat Error":     "Apache Tomcat/",
 	"Django Error":     "Django Version:",

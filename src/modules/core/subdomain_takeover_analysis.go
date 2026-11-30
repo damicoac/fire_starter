@@ -53,7 +53,6 @@ func NewSubdomainTakeoverAnalysis(target string) *SubdomainTakeoverAnalysis {
 	}
 }
 
-
 var takeoverSignatures = map[string]string{
 	"s3.amazonaws.com":  "NoSuchBucket",
 	"github.io":         "There isn't a GitHub Pages site here",

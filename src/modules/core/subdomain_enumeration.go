@@ -57,7 +57,6 @@ func (m *SubdomainEnumeration) SetWordlist(words []string) {
 	m.wordlist = words
 }
 
-
 func (m *SubdomainEnumeration) Execute(ctx context.Context) ([]SubdomainEnumerationResult, error) {
 	m.results = make([]SubdomainEnumerationResult, 0)
 

@@ -35,7 +35,6 @@ func NewTokenEntropyAnalysis(target string) *TokenEntropyAnalysis {
 	}
 }
 
-
 // calcEntropy computes Shannon entropy over runes so that multi-byte
 // characters are not mixed with a byte-based length (which would
 // systematically underestimate entropy).

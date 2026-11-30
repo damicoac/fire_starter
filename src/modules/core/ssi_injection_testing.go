@@ -40,7 +40,6 @@ func NewSsiInjectionTesting(target string) *SsiInjectionTesting {
 	}
 }
 
-
 var ssiPayloads = []string{
 	`<!--#exec cmd="id" -->`,
 	`<!--#set var="testvar" value="ssi_vuln_1337" --><!--#echo var="testvar" -->`,

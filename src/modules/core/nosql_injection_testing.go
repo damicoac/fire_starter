@@ -39,7 +39,6 @@ func NewNosqlInjectionTesting(target string) *NosqlInjectionTesting {
 	}
 }
 
-
 // noSQLPayloadCase describes one NoSQL operator payload and how it must be embedded.
 type noSQLPayloadCase struct {
 	Operator string // e.g. "$ne"

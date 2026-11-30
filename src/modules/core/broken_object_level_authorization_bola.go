@@ -40,7 +40,6 @@ func NewBrokenObjectLevelAuthorizationBola(target string) *BrokenObjectLevelAuth
 	}
 }
 
-
 // authzDenialVocabulary are value-level words that mark a "message"/"code"
 // field as an access rejection rather than an ordinary data field.
 var authzDenialVocabulary = []string{"unauthorized", "forbidden", "denied", "login required", "invalid", "please login", "log in"}

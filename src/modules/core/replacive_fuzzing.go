@@ -39,7 +39,6 @@ func NewReplaciveFuzzing(target string) *ReplaciveFuzzing {
 	}
 }
 
-
 var fuzzingStrings = []string{
 	"'", "\"", "''", "\"\"", ";", "--", "/*", "*/",
 	"%", "_", "[]", "{}", "()", "\\", "/",

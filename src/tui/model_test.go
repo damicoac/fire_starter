@@ -145,14 +145,10 @@ func TestBuildSiteMapView_HierarchicalTree(t *testing.T) {
 
 	targets := []KGTarget{
 		{
-			Value: "example.com",
-			Score: 10,
+			Value:        "example.com",
+			Score:        10,
 			CurrentPhase: "reconnaissance",
-			DiscoveredURLs: []string{
-				"http://example.com/api/v1/users",
-				"http://example.com/api/v1/posts",
-				"http://example.com/auth/login?redirect=dash",
-			},
+			SiteMap:      sm,
 		},
 	}
 
@@ -177,5 +173,3 @@ func TestBuildSiteMapView_HierarchicalTree(t *testing.T) {
 		}
 	}
 }
-
-

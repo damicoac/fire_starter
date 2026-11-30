@@ -30,7 +30,6 @@ func NewJWTSecurityAudit(target string) *JWTSecurityAudit {
 	}
 }
 
-
 var jwtNonePayloads = []string{
 	"eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJmaXJlc3RhcnRlcl9hZG1pbiIsInNjb3BlIjoiYWRtaW4iLCJmaXJlc3RhcnRlcl9jbGFpbSI6ImFsbG93In0.",
 	"eyJhbGciOiJOb25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJmaXJlc3RhcnRlcl9hZG1pbiIsInNjb3BlIjoiYWRtaW4iLCJmaXJlc3RhcnRlcl9jbGFpbSI6ImFsbG93In0.",

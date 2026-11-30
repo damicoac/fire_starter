@@ -35,7 +35,6 @@ func NewGraphqlIntrospection(target string) *GraphqlIntrospection {
 	}
 }
 
-
 func (m *GraphqlIntrospection) Execute(ctx context.Context) ([]GraphqlIntrospectionResult, error) {
 	m.results = make([]GraphqlIntrospectionResult, 0)
 

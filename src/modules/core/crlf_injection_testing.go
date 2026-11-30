@@ -42,7 +42,6 @@ func NewCrlfInjectionTesting(target string) *CrlfInjectionTesting {
 	}
 }
 
-
 // Literal CRLF sequences, not percent-encoded ones: Go re-escapes "%" in
 // url.URL.Path on the wire, so "%0d%0a" previously arrived as "%250d%250a" and
 // every payload was inert. Raw control characters are encoded exactly once by

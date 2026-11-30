@@ -47,7 +47,6 @@ func (m *CSRFTesting) SetCookies(cookies string) {
 	m.BaseModule.SetCookies(cookies)
 }
 
-
 type csrfForm struct {
 	Action        string // absolute URL of the form action
 	VisibleFields map[string]string

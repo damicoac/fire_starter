@@ -34,7 +34,6 @@ func NewJsonHijackingTest(target string) *JsonHijackingTest {
 	}
 }
 
-
 func (m *JsonHijackingTest) Execute(ctx context.Context) ([]JsonHijackingTestResult, error) {
 	m.results = make([]JsonHijackingTestResult, 0)
 

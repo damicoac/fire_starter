@@ -36,7 +36,6 @@ func NewCloudStorageFuzzing(target string) *CloudStorageFuzzing {
 	}
 }
 
-
 var storagePermutations = []string{
 	"", "-dev", "-prod", "-backup", "-static", "-assets", "-media", "-public",
 }

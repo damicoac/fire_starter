@@ -50,7 +50,6 @@ func NewHttpVerbTampering(target string) *HttpVerbTampering {
 	}
 }
 
-
 // SetAllowMutating opts in to state-changing PUT/DELETE/PATCH probes. Mutation
 // probes are skipped entirely unless explicitly enabled.
 func (m *HttpVerbTampering) SetAllowMutating(allow bool) {

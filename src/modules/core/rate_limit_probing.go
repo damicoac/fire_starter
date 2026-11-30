@@ -30,7 +30,6 @@ func NewRateLimitProbing(target string) *RateLimitProbing {
 	}
 }
 
-
 const (
 	rateLimitBurstRequests    = 50
 	rateLimitRecoveryRequests = 12

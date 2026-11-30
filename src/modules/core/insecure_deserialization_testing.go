@@ -38,7 +38,6 @@ func NewInsecureDeserializationTesting(target string) *InsecureDeserializationTe
 	}
 }
 
-
 type deserializationPayload struct {
 	name    string
 	payload string

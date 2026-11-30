@@ -40,7 +40,6 @@ func NewBufferOverflowProbing(target string) *BufferOverflowProbing {
 	}
 }
 
-
 // bufferOverflowPayloadLengths keeps the graded lengths used for
 // length-dependent behavior checks.
 var bufferOverflowPayloadLengths = []int{1000, 10000, 50000}

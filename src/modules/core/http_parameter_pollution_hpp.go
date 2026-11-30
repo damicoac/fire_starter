@@ -40,7 +40,6 @@ func NewHttpParameterPollutionHpp(target string) *HttpParameterPollutionHpp {
 	}
 }
 
-
 func (m *HttpParameterPollutionHpp) Execute(ctx context.Context) ([]HttpParameterPollutionHppResult, error) {
 	m.Mu.Lock()
 	m.results = make([]HttpParameterPollutionHppResult, 0)

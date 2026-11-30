@@ -33,7 +33,6 @@ func NewRaceConditionTesting(target string) *RaceConditionTesting {
 	}
 }
 
-
 func (m *RaceConditionTesting) Execute(ctx context.Context) ([]RaceConditionTestingResult, error) {
 	m.results = make([]RaceConditionTestingResult, 0)
 

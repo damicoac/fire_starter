@@ -43,7 +43,6 @@ func NewPasswordSpraying(target string) *PasswordSpraying {
 	}
 }
 
-
 var sprayUsernames = []string{
 	"admin", "root", "user", "test", "administrator", "guest", "info", "webmaster", "sysadmin", "support",
 }

@@ -69,7 +69,6 @@ func NewServerSideTemplateInjectionSsti(target string) *ServerSideTemplateInject
 	}
 }
 
-
 func (m *ServerSideTemplateInjectionSsti) Execute(ctx context.Context) ([]ServerSideTemplateInjectionSstiResult, error) {
 	m.Mu.Lock()
 	m.results = make([]ServerSideTemplateInjectionSstiResult, 0)

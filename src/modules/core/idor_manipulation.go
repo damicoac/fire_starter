@@ -40,7 +40,6 @@ func NewIDORManipulation(target string) *IDORManipulation {
 	}
 }
 
-
 func (m *IDORManipulation) getBaselineBody(ctx context.Context, u *url.URL) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {

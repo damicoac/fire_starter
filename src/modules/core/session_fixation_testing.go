@@ -42,7 +42,6 @@ func NewSessionFixationTesting(target string) *SessionFixationTesting {
 	}
 }
 
-
 // sessionFixationPasswordPattern matches quoted and unquoted password inputs
 // (type=password, type="password", type='password').
 var sessionFixationPasswordPattern = regexp.MustCompile(`(?i)type\s*=\s*["']?password`)

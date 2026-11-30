@@ -41,7 +41,6 @@ func (m *CrossSiteScriptingInjection) SetCookies(cookies string) {
 	m.BaseModule.SetCookies(cookies)
 }
 
-
 type XSSPayload struct {
 	Value   string
 	Context ReflectionType

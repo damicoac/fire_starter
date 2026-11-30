@@ -112,7 +112,6 @@ func (m *OSCommandInjection) SetCookies(cookies string) {
 	m.BaseModule.SetCookies(cookies)
 }
 
-
 // SetThreshold sets the time threshold for time-based detection.
 func (m *OSCommandInjection) SetThreshold(threshold time.Duration) {
 	m.Threshold = threshold

@@ -39,7 +39,6 @@ func NewBrokenFunctionLevelAuthorizationBfla(target string) *BrokenFunctionLevel
 	}
 }
 
-
 var adminPaths = []string{
 	"/admin",
 	"/api/admin",

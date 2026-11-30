@@ -35,7 +35,6 @@ func NewGoogleDorking(target string) *GoogleDorking {
 	}
 }
 
-
 var dorks = []string{
 	"filetype:sql OR filetype:db OR filetype:sqlite OR filetype:dump",
 	"filetype:env OR filetype:log OR filetype:yml OR filetype:json",

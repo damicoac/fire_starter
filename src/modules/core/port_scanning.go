@@ -41,7 +41,6 @@ func NewPortScanning(target string) *PortScanning {
 	}
 }
 
-
 func (m *PortScanning) Execute(ctx context.Context) ([]PortScanningResult, error) {
 	m.results = make([]PortScanningResult, 0)
 

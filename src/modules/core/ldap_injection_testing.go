@@ -35,7 +35,6 @@ func NewLDAPInjectionTesting(target string) *LDAPInjectionTesting {
 	}
 }
 
-
 var ldapPayloads = []string{
 	"*",
 	"*()|&'",
