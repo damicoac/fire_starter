@@ -39,12 +39,6 @@ func NewBrokenFunctionLevelAuthorizationBfla(target string) *BrokenFunctionLevel
 	}
 }
 
-func (m *BrokenFunctionLevelAuthorizationBfla) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 var adminPaths = []string{
 	"/admin",

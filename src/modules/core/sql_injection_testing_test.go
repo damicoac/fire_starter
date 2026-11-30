@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -371,5 +373,60 @@ func TestSQLInjectionTesting_Execute_TransportFailure_Inconclusive(t *testing.T)
 	}
 	if results[0].Status != "inconclusive" {
 		t.Errorf("Expected status inconclusive, got %q", results[0].Status)
+	}
+}
+
+func TestSQLInjectionTesting_FormBodyKeepsOriginalFields(t *testing.T) {
+	// A form-body vector request must carry the untouched original fields
+	// alongside the mutated key; dropping them corrupts login-shaped POSTs.
+	var mu sync.Mutex
+	var captured url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		vals, parseErr := url.ParseQuery(string(body))
+		mu.Lock()
+		if parseErr == nil {
+			captured = vals
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer server.Close()
+
+	m := NewSQLInjectionTesting(server.URL + "/login")
+	m.OriginalBody = []byte("user=admin&password=secret&remember=yes")
+
+	parsedURL, err := url.Parse(m.Target)
+	if err != nil {
+		t.Fatalf("failed to parse target: %v", err)
+	}
+
+	req, err := m.buildVectorRequest(context.Background(), parsedURL,
+		InputVector{Type: VectorFormBody, Key: "user", Value: "admin"}, "admin'--")
+	if err != nil {
+		t.Fatalf("failed to build form-body request: %v", err)
+	}
+
+	resp, err := m.Client.Do(req)
+	if err != nil {
+		t.Fatalf("failed to send form-body request: %v", err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if captured == nil {
+		t.Fatalf("server never captured a parseable form body")
+	}
+	if got := captured.Get("user"); got != "admin'--" {
+		t.Errorf("Expected mutated key user=%q, got %q", "admin'--", got)
+	}
+	if got := captured.Get("password"); got != "secret" {
+		t.Errorf("Expected untouched field password=secret, got %q", got)
+	}
+	if got := captured.Get("remember"); got != "yes" {
+		t.Errorf("Expected untouched field remember=yes, got %q", got)
 	}
 }

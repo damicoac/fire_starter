@@ -25,8 +25,10 @@ import (
 // target. It is mutated only by runTargetAgent and
 // runVulnerabilityHelperSubAgent, which restore the previous value on return.
 // vulnLogged mirrors the helper sub-agent's "finding logged" outcome and is
-// reset by every helper run. httpRequestState holds the per-target
-// decision_http_request gate bookkeeping while a target loop is active.
+// reset by every helper run. httpRequestState holds the run-level
+// decision_http_request gate bookkeeping: burned gate keys survive target
+// switches while the has-executed flag and fingerprints are reseeded for
+// each target loop.
 // helperProcessed remembers findings already validated by a helper sub-agent
 // during this run so post-loop processing does not repeat them.
 // runStartedAt is the UTC instant the orchestration run began; post-loop
@@ -38,7 +40,6 @@ type agentEnv struct {
 	model            fantasy.LanguageModel
 	kg               *matrix.KnowledgeGraph
 	executor         *matrix.RealExecutor
-	decisions        []matrix.Decision
 	initialTarget    string
 	allowlist        map[string]bool
 	toolStageByName  map[string]matrix.Phase
@@ -418,7 +419,6 @@ func executeToolAcrossSessions(ctx context.Context, env *agentEnv, call fantasy.
 				applyHTTPRequestGate(env)
 			}
 			log.Infof("KNOWLEDGE_GRAPH_UPDATE tool=%s session=%s delta=%s snapshot=%s", call.ToolName, sess, snapshotDelta(beforeGraph, afterGraph), summarizeSnapshot(afterGraph))
-			_, _ = canCompleteTarget(afterGraph, env.currentTarget, env.cfg.EfficiencyMode)
 			log.Infof("TOOL_EXECUTION_SUMMARY tool=%s target=%s session=%s summary=%q", call.ToolName, targetUsed, sess, summary)
 		}
 		allSummaries = append(allSummaries, fmt.Sprintf("[Session: %s] %s", sess, summary))

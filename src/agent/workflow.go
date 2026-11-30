@@ -157,17 +157,17 @@ func newAgentEnv(target string, cfg Config, onKGUpdate func(*matrix.KnowledgeGra
 	kg.SetOnUpdate(onKGUpdate)
 
 	env := &agentEnv{
-		cfg:             cfg,
-		kg:              kg,
-		executor:        executor,
-		decisions:       decisions,
-		initialTarget:   target,
-		allowlist:       make(map[string]bool),
-		toolStageByName: make(map[string]matrix.Phase),
-		globalIters:     new(int),
-		payloadHashes:   make(map[string]bool),
-		helperProcessed: make(map[string]bool),
-		runStartedAt:    time.Now().UTC(),
+		cfg:              cfg,
+		kg:               kg,
+		executor:         executor,
+		initialTarget:    target,
+		allowlist:        make(map[string]bool),
+		toolStageByName:  make(map[string]matrix.Phase),
+		globalIters:      new(int),
+		payloadHashes:    make(map[string]bool),
+		helperProcessed:  make(map[string]bool),
+		httpRequestState: &httpRequestGateState{gates: make(map[string]map[string]bool)},
+		runStartedAt:     time.Now().UTC(),
 	}
 	for _, t := range executor.Tools() {
 		env.toolStageByName[t.Name] = matrix.Phase(t.Phase)
@@ -193,7 +193,11 @@ func restorePersistedTargets(env *agentEnv) {
 		return
 	}
 	storedStates, err := matrix.LoadTargetStates()
-	if err != nil || len(storedStates) == 0 {
+	if err != nil {
+		log.Warnf("failed to load persisted target states: %v", err)
+		return
+	}
+	if len(storedStates) == 0 {
 		return
 	}
 	for _, st := range storedStates {
@@ -248,6 +252,15 @@ func buildAllowlist(env *agentEnv) map[string]bool {
 			allowlist[parsed.String()] = true
 			env.kg.AddAllowedIP(parsed.String())
 			env.kg.AddIP(parsed.String())
+			continue
+		}
+		// Non-IP entries are hostnames; resolve them the same way
+		// ConfigScopeAllow does so the run-mode allowlist and the scope
+		// guard agree on what the whitelist covers.
+		for _, resolved := range extractIPsFromTarget(trimmed) {
+			allowlist[resolved] = true
+			env.kg.AddAllowedIP(resolved)
+			env.kg.AddIP(resolved)
 		}
 	}
 	return allowlist
@@ -289,21 +302,22 @@ func configureTargetScope(env *agentEnv) {
 	cfg := env.cfg
 
 	// Populate TargetDomains whitelist from config
-	if len(cfg.TargetDomains) > 0 {
-		kg.TargetDomains = cfg.TargetDomains
-	} else {
-		kg.TargetDomains = deriveDefaultTargetDomains(target)
+	domains := cfg.TargetDomains
+	if len(domains) == 0 {
+		domains = deriveDefaultTargetDomains(target)
 	}
 
 	// For backwards compatibility, set BaseDomain to the first target domain
-	if len(kg.TargetDomains) > 0 {
-		first := kg.TargetDomains[0]
+	base := ""
+	if len(domains) > 0 {
+		first := domains[0]
 		if strings.HasPrefix(first, "*.") {
-			kg.BaseDomain = first[2:]
+			base = first[2:]
 		} else {
-			kg.BaseDomain = first
+			base = first
 		}
 	}
+	kg.SetTargetScope(domains, base)
 
 	allowlist := buildAllowlist(env)
 	for _, ip := range extractIPsFromTarget(target) {
@@ -474,6 +488,7 @@ func runPostLoopHelpers(ctx context.Context, env *agentEnv, processed map[string
 
 	preVulns, preErr := matrix.GetVulnerabilities()
 	if preErr != nil {
+		log.Warnf("pre-helper vulnerability query failed, skipping post-loop validation: %v", preErr)
 		return
 	}
 
@@ -494,13 +509,16 @@ func runPostLoopHelpers(ctx context.Context, env *agentEnv, processed map[string
 			log.Infof("Skipping candidate finding outside this run's scope (target unscheduled and row predates run start): target=%s vuln_id=%s", v.TargetDomain, v.VulnID)
 			continue
 		}
-		env.helperProcessed[key] = true
 		scope := "scheduled target this run"
 		if !scheduled {
 			scope = "fresh row this run"
 		}
 		log.Infof("Processing remaining candidate finding (%s): target=%s vuln_id=%s finding=%q", scope, v.TargetDomain, v.VulnID, v.Finding)
-		_ = runVulnerabilityHelperSubAgent(ctx, env, v.TargetDomain, v.Finding, v.VulnID, activeTools)
+		if _, helperInterrupted := runVulnerabilityHelperSubAgent(ctx, env, v.TargetDomain, v.Finding, v.VulnID, activeTools); !helperInterrupted {
+			// Only a finished helper counts as validated; an interrupted
+			// one leaves the candidate for a later pass or a fresh run.
+			env.helperProcessed[key] = true
+		}
 	}
 }
 

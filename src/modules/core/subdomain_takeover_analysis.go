@@ -53,12 +53,6 @@ func NewSubdomainTakeoverAnalysis(target string) *SubdomainTakeoverAnalysis {
 	}
 }
 
-func (m *SubdomainTakeoverAnalysis) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 var takeoverSignatures = map[string]string{
 	"s3.amazonaws.com":  "NoSuchBucket",

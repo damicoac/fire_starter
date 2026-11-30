@@ -35,12 +35,6 @@ func NewGraphqlIntrospection(target string) *GraphqlIntrospection {
 	}
 }
 
-func (m *GraphqlIntrospection) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 func (m *GraphqlIntrospection) Execute(ctx context.Context) ([]GraphqlIntrospectionResult, error) {
 	m.results = make([]GraphqlIntrospectionResult, 0)

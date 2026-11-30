@@ -35,7 +35,7 @@ func selectSessions(env *agentEnv, toolName string, args map[string]any, targetU
 		return []string{"unauthenticated"}
 	}
 
-	credentials := env.kg.GetCredentials()
+	credentials := env.kg.GetCredentials(targetUsed)
 	hasAuthContext := env.kg.GetCookiesForRequest("default", targetUsed) != "" || len(credentials) > 0
 	if !hasAuthContext {
 		return []string{"unauthenticated"}
@@ -88,7 +88,7 @@ func applySessionContext(env *agentEnv, iterPayload map[string]any, sess string,
 			iterPayload["cookies"] = cookiesStr
 		}
 		if _, hasUsername := iterPayload["username"]; !hasUsername {
-			credentials := env.kg.GetCredentials()
+			credentials := env.kg.GetCredentials(targetUsed)
 			if index < len(credentials) {
 				iterPayload["username"] = credentials[index].Username
 				iterPayload["password"] = credentials[index].Password
@@ -101,7 +101,7 @@ func applySessionContext(env *agentEnv, iterPayload map[string]any, sess string,
 		iterPayload["cookies"] = cookiesStr
 	}
 	if _, hasUsername := iterPayload["username"]; !hasUsername {
-		credentials := env.kg.GetCredentials() // Still using global credentials array for backward compatibility
+		credentials := env.kg.GetCredentials(targetUsed)
 		if len(credentials) > 0 {
 			iterPayload["username"] = credentials[0].Username
 			iterPayload["password"] = credentials[0].Password

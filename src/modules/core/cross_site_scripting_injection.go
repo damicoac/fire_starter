@@ -41,12 +41,6 @@ func (m *CrossSiteScriptingInjection) SetCookies(cookies string) {
 	m.BaseModule.SetCookies(cookies)
 }
 
-func (m *CrossSiteScriptingInjection) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 type XSSPayload struct {
 	Value   string
@@ -313,9 +307,7 @@ func (m *CrossSiteScriptingInjection) testContextPayload(ctx context.Context, u 
 		return
 	}
 
-	if cookies := m.BaseModule.GetCookies(); cookies != "" {
-		req.Header.Set("Cookie", cookies)
-	}
+	m.BaseModule.AttachSessionCookies(req, vector)
 
 	client := m.Client
 	if client == nil {

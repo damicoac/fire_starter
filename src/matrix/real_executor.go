@@ -130,7 +130,7 @@ func (e *RealExecutor) executeDecision(ctx context.Context, decision Decision, p
 		payload["url"] = modules.EnsureHTTPPrefix(ipStr)
 	}
 	if ipStr == "" && urlStr != "" {
-		if parsedIP := modules.ExtractHostname(urlStr); parsedIP != "" {
+		if parsedIP := modules.ExtractHostIP(urlStr); parsedIP != "" {
 			payload["ip"] = parsedIP
 		}
 	}

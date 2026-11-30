@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,8 @@ import (
 	"sync"
 
 	"fire_starter/src/matrix"
+
+	"github.com/charmbracelet/log"
 )
 
 type ToolHandler func(ctx context.Context, args map[string]interface{}) (interface{}, error)
@@ -90,6 +93,18 @@ func (s *MCPServer) RegisterTool(desc ToolDescriptor, handler ToolHandler) {
 }
 
 func (s *MCPServer) registerBuiltinTools() {
+	// Every registry tool advertises the same argument shape (ip, url,
+	// session_id, payload) — the exact keys the execute handler consumes — so
+	// the execute/list builtin tools reuse it as their input schema and
+	// tools/list advertises argument shapes that otherwise exist only in the
+	// registry.
+	execInputSchema := map[string]interface{}{}
+	if s.executor != nil {
+		if tools := s.executor.Tools(); len(tools) > 0 && tools[0].InputSchema != nil {
+			execInputSchema = tools[0].InputSchema
+		}
+	}
+
 	// 1. fire_starter_query_kg
 	s.RegisterTool(ToolDescriptor{
 		Name:        "fire_starter_query_kg",
@@ -143,7 +158,14 @@ func (s *MCPServer) registerBuiltinTools() {
 		if targetFilter != "" {
 			vulns, err := matrix.GetVulnerabilitiesByTarget(targetFilter)
 			if err != nil {
-				// When database is uninitialized, fall back to target vulnerabilities from Knowledge Graph
+				// Only a not-yet-initialized database falls back to target
+				// vulnerabilities from Knowledge Graph; a real DB error
+				// (corrupt, locked, I/O) must surface, not yield
+				// candidate-shaped or empty output.
+				if !errors.Is(err, matrix.ErrDBNotInitialized) {
+					log.Warnf("vulnerability query for target %q failed: %v", targetFilter, err)
+					return nil, err
+				}
 				if s.kg != nil {
 					var kgVulns []string
 					if t, ok := s.kg.GetTarget(targetFilter); ok {
@@ -158,7 +180,10 @@ func (s *MCPServer) registerBuiltinTools() {
 
 		vulns, err := matrix.GetVulnerabilities()
 		if err != nil {
-			// When database is uninitialized, fall back to target vulnerabilities from Knowledge Graph
+			if !errors.Is(err, matrix.ErrDBNotInitialized) {
+				log.Warnf("vulnerability query failed: %v", err)
+				return nil, err
+			}
 			if s.kg != nil {
 				var kgVulns []string
 				for _, t := range s.kg.GetTargetsSnapshot() {
@@ -255,11 +280,13 @@ func (s *MCPServer) registerBuiltinTools() {
 	s.RegisterTool(ToolDescriptor{
 		Name:        "fire_starter_execute_module",
 		Description: "Execute any registered security module technique directly against a target with payload parameters",
+		InputSchema: execInputSchema,
 	}, execHandler)
 
 	s.RegisterTool(ToolDescriptor{
 		Name:        "fire_starter_execute_tool",
 		Description: "Execute a specific Fire Starter offensive security tool against a target (alias for fire_starter_execute_module)",
+		InputSchema: execInputSchema,
 	}, execHandler)
 
 	// 5. fire_starter_list_modules and fire_starter_list_tools
@@ -282,11 +309,13 @@ func (s *MCPServer) registerBuiltinTools() {
 	s.RegisterTool(ToolDescriptor{
 		Name:        "fire_starter_list_modules",
 		Description: "List all available assessment modules and descriptions",
+		InputSchema: execInputSchema,
 	}, listHandler)
 
 	s.RegisterTool(ToolDescriptor{
 		Name:        "fire_starter_list_tools",
 		Description: "List available automated offensive security tools and techniques (alias for fire_starter_list_modules)",
+		InputSchema: execInputSchema,
 	}, listHandler)
 
 	// 6. fire_starter_get_target
@@ -323,6 +352,13 @@ func (s *MCPServer) registerBuiltinTools() {
 	})
 }
 
+// isNotificationID reports whether raw is an absent, empty, or null JSON-RPC
+// request ID — i.e. the request is a notification, which must not be answered.
+func isNotificationID(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return trimmed == "" || trimmed == "null"
+}
+
 // ServeSTDIO reads JSON-RPC requests from reader and writes responses to writer
 func (s *MCPServer) ServeSTDIO(reader io.Reader, writer io.Writer) error {
 	var writerMu sync.Mutex
@@ -339,8 +375,15 @@ func (s *MCPServer) ServeSTDIO(reader io.Reader, writer io.Writer) error {
 
 		var req JSONRPCRequest
 		if err := json.Unmarshal(line, &req); err != nil {
+			// Echo the raw request ID when one is extractable so the caller
+			// can correlate the parse error; omit it otherwise.
+			var rawID struct {
+				ID json.RawMessage `json:"id"`
+			}
+			_ = json.Unmarshal(line, &rawID)
 			respBytes, _ := json.Marshal(JSONRPCResponse{
 				JSONRPC: "2.0",
+				ID:      rawID.ID,
 				Error: &JSONRPCError{
 					Code:    -32700,
 					Message: "Parse error",
@@ -349,6 +392,11 @@ func (s *MCPServer) ServeSTDIO(reader io.Reader, writer io.Writer) error {
 			writerMu.Lock()
 			_, _ = writer.Write(append(respBytes, '\n'))
 			writerMu.Unlock()
+			continue
+		}
+
+		// Notifications carry no response ID and get no response.
+		if isNotificationID(req.ID) {
 			continue
 		}
 

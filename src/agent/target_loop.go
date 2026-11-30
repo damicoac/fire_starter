@@ -202,18 +202,6 @@ func efficiencySuffix(cfg Config) string {
 	return "\nEvaluate this target for triage like an expert penetration tester. Think critically about what this target likely is based on its name and URL structure. Is it a static CDN? A purely informational marketing site? A standard API gateway? If your professional intuition tells you this is a low-value or low-likelihood target, you MUST call 'target_completed' immediately to skip it. Be ruthless with your time management."
 }
 
-// initHTTPRequestGateState seeds the decision_http_request gate bookkeeping
-// from the target's persisted execution history.
-func initHTTPRequestGateState(kg *matrix.KnowledgeGraph, currentTarget string) *httpRequestGateState {
-	state := &httpRequestGateState{}
-	if existingTarget, ok := kg.GetTarget(currentTarget); ok {
-		state.hasExecuted = contains(existingTarget.ExecutedTools, "decision_http_request")
-		state.lastTargetFingerprint = httpRequestTargetFingerprint(existingTarget)
-		state.lastAuthFingerprint = httpRequestAuthFingerprint(existingTarget)
-	}
-	return state
-}
-
 // rankTools filters the executor's technique tools to those applicable to the
 // target's current phase, scores them, dedupes by name keeping the best score,
 // then randomizes ties and sorts descending.
@@ -483,9 +471,14 @@ func runHelperQueue(ctx context.Context, env *agentEnv, history []fantasy.Messag
 		if env.helperProcessed[key] {
 			continue
 		}
-		env.helperProcessed[key] = true
 
-		helperOutput := runVulnerabilityHelperSubAgent(ctx, env, env.currentTarget, v.Finding, v.VulnID, activeTools)
+		helperOutput, helperInterrupted := runVulnerabilityHelperSubAgent(ctx, env, env.currentTarget, v.Finding, v.VulnID, activeTools)
+		if !helperInterrupted {
+			// Only a finished helper counts as validation; an interrupted
+			// one leaves the candidate queued as if it never ran, so a
+			// later pass can re-validate it.
+			env.helperProcessed[key] = true
+		}
 		if strings.TrimSpace(helperOutput) != "" {
 			history = append(history, fantasy.Message{
 				Role:    "system",
@@ -528,7 +521,7 @@ func handleSubmitToolCall(ctx context.Context, env *agentEnv, currentTarget stri
 	}
 	env.kg.SetTargetPhase(currentTarget, matrix.PhaseReporting)
 	log.Infof("Target %s completed successfully and moved to reporting phase.", currentTarget)
-	saveTargetReport(ctx, currentTarget, env.cfg, env.kg, env.model)
+	saveTargetReport(env.kg, currentTarget)
 	return true, ""
 }
 
@@ -538,14 +531,14 @@ func handleSubmitToolCall(ctx context.Context, env *agentEnv, currentTarget stri
 // finishes the target when it completes or the iteration budget runs out.
 func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) error {
 	env.currentTarget = currentTarget
-	env.httpRequestState = initHTTPRequestGateState(env.kg, currentTarget)
+	env.httpRequestState.reseedForTarget(env.kg, currentTarget)
 	env.payloadHashes = make(map[string]bool)
 
 	history := buildTargetOpeningHistory(env, currentTarget)
 	consecutiveLLMErrors := 0
 
 	for {
-		if *env.globalIters >= env.cfg.MaxIters {
+		if env.globalIters == nil || reachedIterationLimit(*env.globalIters, env.cfg.MaxIters) {
 			break
 		}
 		snapshot := env.kg.Snapshot()
@@ -630,6 +623,6 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 	// the next run's GetPendingTargets reschedules it. The partial report is
 	// still saved (saveTargetReport has no phase precondition); only a
 	// genuine target_completed moves the target to reporting.
-	saveTargetReport(ctx, currentTarget, env.cfg, env.kg, env.model)
+	saveTargetReport(env.kg, currentTarget)
 	return nil
 }

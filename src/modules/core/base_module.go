@@ -117,6 +117,21 @@ func (b *BaseModule) GetCookies() string {
 	return b.Cookies
 }
 
+// AttachSessionCookies sets the module's harvested session cookies on req.
+// A Cookie-header vector's injected payload is merged around them (see
+// mergeCookieHeaders) instead of being clobbered.
+func (b *BaseModule) AttachSessionCookies(req *http.Request, vector InputVector) {
+	cookies := b.GetCookies()
+	if cookies == "" {
+		return
+	}
+	if vector.Type == VectorHeader && strings.HasPrefix(strings.ToLower(vector.Key), "cookie:") {
+		req.Header.Set("Cookie", mergeCookieHeaders(req.Header.Get("Cookie"), cookies))
+	} else {
+		req.Header.Set("Cookie", cookies)
+	}
+}
+
 func (b *BaseModule) GetPoCs() []ProofOfConcept {
 	b.PocMu.Lock()
 	defer b.PocMu.Unlock()
@@ -131,9 +146,10 @@ func (b *BaseModule) GetPoCs() []ProofOfConcept {
 func (b *BaseModule) SetThreads(count int) {
 	b.Mu.Lock()
 	defer b.Mu.Unlock()
-	if count > 0 {
-		b.MaxThreads = count
+	if count < 1 {
+		count = 1
 	}
+	b.MaxThreads = count
 }
 
 type OOBInteraction struct {
@@ -717,17 +733,7 @@ func (b *BaseModule) DiscoverReflection(ctx context.Context, u *url.URL, vector 
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
 
-	cookies := b.GetCookies()
-	if cookies != "" {
-		if vector.Type == VectorHeader && strings.HasPrefix(strings.ToLower(vector.Key), "cookie:") {
-			// Merge session cookies around the vector cookie instead of
-			// overwriting the probe: overwriting discarded the injected
-			// payload and produced empty reflections on authenticated targets.
-			req.Header.Set("Cookie", mergeCookieHeaders(req.Header.Get("Cookie"), cookies))
-		} else {
-			req.Header.Set("Cookie", cookies)
-		}
-	}
+	b.AttachSessionCookies(req, vector)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("reflection probe request failed: %w", err)
@@ -758,6 +764,27 @@ func (b *BaseModule) DiscoverReflection(ctx context.Context, u *url.URL, vector 
 	}
 
 	return reflections, nil
+}
+
+// FetchBody performs a plain GET against rawURL and returns the response body.
+// The bool is false when the request could not be built, sent, or read, so the
+// differential baseline fetchers share one all-or-nothing contract.
+func FetchBody(ctx context.Context, client *http.Client, rawURL string) (string, bool) {
+	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
+	if err != nil {
+		return "", false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", false
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
+	if err != nil {
+		return "", false
+	}
+	return string(bodyBytes), true
 }
 
 // mergeCookieHeaders merges session cookies into a Cookie header without

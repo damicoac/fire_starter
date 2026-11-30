@@ -53,9 +53,9 @@ func ConfigScopeAllow(cfg Config) func(target string) bool {
 			allowed[parsed.String()] = true
 			continue
 		}
-		// Whitelist entries may be hostnames; resolve them the same way the
-		// workflow allowlist seeds IPs. Unresolvable entries simply
-		// contribute nothing.
+		// Whitelist entries may be hostnames; resolve them the same way
+		// buildAllowlist seeds the run-mode allowlist. Unresolvable entries
+		// simply contribute nothing.
 		for _, ip := range extractIPsFromTarget(trimmed) {
 			allowed[ip] = true
 		}

@@ -38,12 +38,6 @@ func NewInsecureDeserializationTesting(target string) *InsecureDeserializationTe
 	}
 }
 
-func (m *InsecureDeserializationTesting) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 type deserializationPayload struct {
 	name    string

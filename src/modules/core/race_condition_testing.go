@@ -33,12 +33,6 @@ func NewRaceConditionTesting(target string) *RaceConditionTesting {
 	}
 }
 
-func (m *RaceConditionTesting) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 func (m *RaceConditionTesting) Execute(ctx context.Context) ([]RaceConditionTestingResult, error) {
 	m.results = make([]RaceConditionTestingResult, 0)

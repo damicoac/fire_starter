@@ -33,7 +33,7 @@ func TestEnsureHTTPPrefix(t *testing.T) {
 	}
 }
 
-func TestExtractHostname(t *testing.T) {
+func TestExtractHostIP(t *testing.T) {
 	tests := []struct {
 		input    string
 		expected string
@@ -46,9 +46,9 @@ func TestExtractHostname(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		got := ExtractHostname(tt.input)
+		got := ExtractHostIP(tt.input)
 		if got != tt.expected {
-			t.Errorf("ExtractHostname(%q) = %q, want %q", tt.input, got, tt.expected)
+			t.Errorf("ExtractHostIP(%q) = %q, want %q", tt.input, got, tt.expected)
 		}
 	}
 }

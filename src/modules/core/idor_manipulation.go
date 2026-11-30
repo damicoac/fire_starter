@@ -40,12 +40,6 @@ func NewIDORManipulation(target string) *IDORManipulation {
 	}
 }
 
-func (m *IDORManipulation) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 func (m *IDORManipulation) getBaselineBody(ctx context.Context, u *url.URL) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 
 	"fire_starter/src/matrix"
 )
@@ -16,11 +17,92 @@ type scoredTool struct {
 
 // httpRequestGateState tracks whether decision_http_request has run against a
 // target and the fingerprints of the target/auth state it last ran against,
-// so the tool is only re-offered when new intelligence arrives.
+// so the tool is only re-offered when new intelligence arrives. It is
+// run-level state: burned auth-reopen gate keys are kept per target for the
+// whole run, while the has-executed flag and fingerprints are reseeded for
+// each target loop.
 type httpRequestGateState struct {
+	mu                    sync.Mutex
 	hasExecuted           bool
 	lastTargetFingerprint string
 	lastAuthFingerprint   string
+	gates                 map[string]map[string]bool
+}
+
+// reseedForTarget resets the per-target bookkeeping from the target's
+// persisted execution history. Run-level burned gates are preserved.
+func (s *httpRequestGateState) reseedForTarget(kg *matrix.KnowledgeGraph, target string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hasExecuted = false
+	s.lastTargetFingerprint = ""
+	s.lastAuthFingerprint = ""
+	if existingTarget, ok := kg.GetTarget(target); ok {
+		s.hasExecuted = contains(existingTarget.ExecutedTools, "decision_http_request")
+		s.lastTargetFingerprint = httpRequestTargetFingerprint(existingTarget)
+		s.lastAuthFingerprint = httpRequestAuthFingerprint(existingTarget)
+	}
+}
+
+// gateSeen reports whether the auth-reopen gate key was already burned for
+// the target during this run.
+func (s *httpRequestGateState) gateSeen(target, gateKey string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gates[target][gateKey]
+}
+
+// setGate burns an auth-reopen gate key for the target.
+func (s *httpRequestGateState) setGate(target, gateKey string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gates == nil {
+		s.gates = make(map[string]map[string]bool)
+	}
+	if s.gates[target] == nil {
+		s.gates[target] = make(map[string]bool)
+	}
+	s.gates[target][gateKey] = true
+}
+
+// hasRun reports whether decision_http_request already executed against the
+// seeded target.
+func (s *httpRequestGateState) hasRun() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hasExecuted
+}
+
+// lastTargetFP returns the seeded target fingerprint.
+func (s *httpRequestGateState) lastTargetFP() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastTargetFingerprint
+}
+
+// lastAuthFP returns the seeded auth fingerprint.
+func (s *httpRequestGateState) lastAuthFP() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastAuthFingerprint
 }
 
 func normalizeTarget(t string) string {
@@ -148,6 +230,8 @@ func updateHTTPRequestGateState(state *httpRequestGateState, target *matrix.Targ
 		return
 	}
 
+	state.mu.Lock()
+	defer state.mu.Unlock()
 	state.hasExecuted = true
 	state.lastTargetFingerprint = httpRequestTargetFingerprint(target)
 	state.lastAuthFingerprint = httpRequestAuthFingerprint(target)
@@ -216,15 +300,15 @@ func scoreTool(def matrix.ToolDefinition, target *matrix.Target, snapshot matrix
 			}
 			score += 50
 			reasons = append(reasons, "http_request allowed for initial target probe")
-		case !httpRequestState.hasExecuted && !executedInHistory:
+		case !httpRequestState.hasRun() && !executedInHistory:
 			score += 50
 			reasons = append(reasons, "http_request allowed for initial target probe")
-		case targetFingerprint != httpRequestState.lastTargetFingerprint:
+		case targetFingerprint != httpRequestState.lastTargetFP():
 			score += 35
 			reasons = append(reasons, "target intelligence unlocked another http_request")
-		case authFingerprint != httpRequestState.lastAuthFingerprint:
+		case authFingerprint != httpRequestState.lastAuthFP():
 			gateKey := authReopenGateKey(targetFingerprint, authFingerprint)
-			if target.HTTPRequestGate != nil && target.HTTPRequestGate[gateKey] {
+			if httpRequestState.gateSeen(target.Value, gateKey) {
 				return scoredTool{Definition: def, Score: -100, Reasons: []string{"authenticated follow-up already used for this target state"}}
 			}
 			score += 20
@@ -350,13 +434,10 @@ func applyHTTPRequestGate(env *agentEnv) {
 		return
 	}
 	env.kg.MutateTarget(env.currentTarget, func(targetObj *matrix.Target) {
-		if targetObj.HTTPRequestGate == nil {
-			targetObj.HTTPRequestGate = make(map[string]bool)
-		}
 		targetFingerprint := httpRequestTargetFingerprint(targetObj)
 		authFingerprint := httpRequestAuthFingerprint(targetObj)
-		if state.hasExecuted && authFingerprint != state.lastAuthFingerprint && targetFingerprint == state.lastTargetFingerprint {
-			targetObj.HTTPRequestGate[authReopenGateKey(targetFingerprint, authFingerprint)] = true
+		if state.hasRun() && authFingerprint != state.lastAuthFP() && targetFingerprint == state.lastTargetFP() {
+			state.setGate(targetObj.Value, authReopenGateKey(targetFingerprint, authFingerprint))
 		}
 		updateHTTPRequestGateState(state, targetObj)
 	})

@@ -35,39 +35,12 @@ func NewLDAPInjectionTesting(target string) *LDAPInjectionTesting {
 	}
 }
 
-func (m *LDAPInjectionTesting) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 var ldapPayloads = []string{
 	"*",
 	"*()|&'",
 	")(|(uid=*))",
 	"*)(uid=*))(|(uid=*",
-}
-
-// fetchBaseline performs the payload-free request whose body serves as the
-// differential baseline: an error marker already present without any payload
-// is not injection evidence.
-func (m *LDAPInjectionTesting) fetchBaseline(ctx context.Context, u *url.URL) (string, bool) {
-	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
-	if err != nil {
-		return "", false
-	}
-	resp, err := m.Client.Do(req)
-	if err != nil {
-		return "", false
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
-	if err != nil {
-		return "", false
-	}
-	return string(bodyBytes), true
 }
 
 // containsLDAPErrorMarker reports whether a body carries the LDAP error
@@ -85,7 +58,7 @@ func (m *LDAPInjectionTesting) Execute(ctx context.Context) ([]LDAPInjectionTest
 		return m.results, err
 	}
 
-	baselineBody, baselineOK := m.fetchBaseline(ctx, parsedURL)
+	baselineBody, baselineOK := FetchBody(ctx, m.Client, parsedURL.String())
 	if !baselineOK {
 		m.Mu.Lock()
 		m.results = append(m.results, LDAPInjectionTestingResult{

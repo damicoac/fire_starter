@@ -43,12 +43,6 @@ func NewPasswordSpraying(target string) *PasswordSpraying {
 	}
 }
 
-func (m *PasswordSpraying) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 var sprayUsernames = []string{
 	"admin", "root", "user", "test", "administrator", "guest", "info", "webmaster", "sysadmin", "support",

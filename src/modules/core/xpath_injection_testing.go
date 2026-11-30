@@ -35,38 +35,11 @@ func NewXpathInjectionTesting(target string) *XpathInjectionTesting {
 	}
 }
 
-func (m *XpathInjectionTesting) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 var xpathPayloads = []string{
 	"' or '1'='1",
 	"\" or \"1\"=\"1",
 	"'] | //user/* [ '1'='1",
-}
-
-// fetchBaseline performs the payload-free request whose body serves as the
-// differential baseline: an error marker already present without any payload
-// is not injection evidence.
-func (m *XpathInjectionTesting) fetchBaseline(ctx context.Context, u *url.URL) (string, bool) {
-	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
-	if err != nil {
-		return "", false
-	}
-	resp, err := m.Client.Do(req)
-	if err != nil {
-		return "", false
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
-	if err != nil {
-		return "", false
-	}
-	return string(bodyBytes), true
 }
 
 // containsXPathErrorMarker reports whether a body carries the XPath error
@@ -84,7 +57,7 @@ func (m *XpathInjectionTesting) Execute(ctx context.Context) ([]XpathInjectionTe
 		return m.results, err
 	}
 
-	baselineBody, baselineOK := m.fetchBaseline(ctx, parsedURL)
+	baselineBody, baselineOK := FetchBody(ctx, m.Client, parsedURL.String())
 	if !baselineOK {
 		m.Mu.Lock()
 		m.results = append(m.results, XpathInjectionTestingResult{

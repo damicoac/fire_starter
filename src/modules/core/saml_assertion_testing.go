@@ -35,12 +35,6 @@ func NewSAMLAssertionTesting(target string) *SAMLAssertionTesting {
 	}
 }
 
-func (m *SAMLAssertionTesting) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 // encodeSAML base64-encodes a raw SAML response document for the
 // SAMLResponse form parameter.

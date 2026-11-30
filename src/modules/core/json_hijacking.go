@@ -34,12 +34,6 @@ func NewJsonHijackingTest(target string) *JsonHijackingTest {
 	}
 }
 
-func (m *JsonHijackingTest) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 func (m *JsonHijackingTest) Execute(ctx context.Context) ([]JsonHijackingTestResult, error) {
 	m.results = make([]JsonHijackingTestResult, 0)

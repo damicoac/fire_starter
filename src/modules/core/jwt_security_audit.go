@@ -30,12 +30,6 @@ func NewJWTSecurityAudit(target string) *JWTSecurityAudit {
 	}
 }
 
-func (m *JWTSecurityAudit) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 var jwtNonePayloads = []string{
 	"eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJmaXJlc3RhcnRlcl9hZG1pbiIsInNjb3BlIjoiYWRtaW4iLCJmaXJlc3RhcnRlcl9jbGFpbSI6ImFsbG93In0.",

@@ -50,12 +50,6 @@ func NewHttpVerbTampering(target string) *HttpVerbTampering {
 	}
 }
 
-func (m *HttpVerbTampering) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 // SetAllowMutating opts in to state-changing PUT/DELETE/PATCH probes. Mutation
 // probes are skipped entirely unless explicitly enabled.

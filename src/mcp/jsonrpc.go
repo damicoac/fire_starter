@@ -5,7 +5,7 @@ import "encoding/json"
 // JSONRPCRequest represents a standard JSON-RPC 2.0 Request
 type JSONRPCRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
-	ID      uint64          `json:"id"`
+	ID      json.RawMessage `json:"id"`
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params,omitempty"`
 }
@@ -13,7 +13,7 @@ type JSONRPCRequest struct {
 // JSONRPCResponse represents a standard JSON-RPC 2.0 Response
 type JSONRPCResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
-	ID      uint64          `json:"id"`
+	ID      json.RawMessage `json:"id,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
 	Error   *JSONRPCError   `json:"error,omitempty"`
 }

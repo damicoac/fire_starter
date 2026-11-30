@@ -35,12 +35,6 @@ func NewGoogleDorking(target string) *GoogleDorking {
 	}
 }
 
-func (m *GoogleDorking) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 var dorks = []string{
 	"filetype:sql OR filetype:db OR filetype:sqlite OR filetype:dump",

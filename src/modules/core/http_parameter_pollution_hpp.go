@@ -40,12 +40,6 @@ func NewHttpParameterPollutionHpp(target string) *HttpParameterPollutionHpp {
 	}
 }
 
-func (m *HttpParameterPollutionHpp) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 func (m *HttpParameterPollutionHpp) Execute(ctx context.Context) ([]HttpParameterPollutionHppResult, error) {
 	m.Mu.Lock()

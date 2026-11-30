@@ -14,6 +14,16 @@ import (
 	"fire_starter/src/matrix"
 )
 
+// confirmedFindingsHeader opens the confirmed-vulnerabilities section shared
+// by the report input and the fallback summary.
+const confirmedFindingsHeader = "Confirmed vulnerabilities detected during this engagement:\n\n"
+
+// renderConfirmedFinding renders one confirmed vulnerability in the shared
+// report format used by both confirmed-findings renderers.
+func renderConfirmedFinding(v matrix.VulnInfo) string {
+	return fmt.Sprintf("- Target Domain: %s\n  Finding: %s\n  Status: %s\n  Severity: %s\n  Date/Time: %s\n\n", v.TargetDomain, v.Finding, v.Status, v.Severity, v.DateTime.Format(time.RFC3339))
+}
+
 func buildConfirmedVulnerabilitiesSummary(vulns []matrix.VulnInfo) string {
 	var confirmedFindings []matrix.VulnInfo
 	for _, v := range vulns {
@@ -24,9 +34,9 @@ func buildConfirmedVulnerabilitiesSummary(vulns []matrix.VulnInfo) string {
 
 	var sb strings.Builder
 	if len(confirmedFindings) > 0 {
-		sb.WriteString("Confirmed vulnerabilities detected during this engagement:\n\n")
+		sb.WriteString(confirmedFindingsHeader)
 		for _, v := range confirmedFindings {
-			sb.WriteString(fmt.Sprintf("- Target Domain: %s\n  Finding: %s\n  Status: %s\n  Severity: %s\n  Date/Time: %s\n\n", v.TargetDomain, v.Finding, v.Status, v.Severity, v.DateTime.Format(time.RFC3339)))
+			sb.WriteString(renderConfirmedFinding(v))
 		}
 	} else {
 		sb.WriteString("No confirmed vulnerabilities were detected during the assessment.\n\n")
@@ -48,9 +58,9 @@ func buildVulnerabilityReportInput(vulns []matrix.VulnInfo) (string, []matrix.Vu
 
 	var sb strings.Builder
 	if len(confirmedFindings) > 0 {
-		sb.WriteString("Confirmed vulnerabilities detected during this engagement:\n\n")
+		sb.WriteString(confirmedFindingsHeader)
 		for _, v := range confirmedFindings {
-			sb.WriteString(fmt.Sprintf("- Target Domain: %s\n  Finding: %s\n  Status: %s\n  Severity: %s\n  Date/Time: %s\n\n", v.TargetDomain, v.Finding, v.Status, v.Severity, v.DateTime.Format(time.RFC3339)))
+			sb.WriteString(renderConfirmedFinding(v))
 		}
 	} else {
 		sb.WriteString("No confirmed vulnerabilities were detected during the assessment.\n\n")
@@ -79,9 +89,9 @@ func appendInformationalFindings(reportStr string, informationalFindings []matri
 	return reportStr + informationalSection.String()
 }
 
-// saveTargetReport marks a target as transitioned into the reporting phase in
-// the knowledge-graph context.
-func saveTargetReport(ctx context.Context, target string, cfg Config, kg *matrix.KnowledgeGraph, model fantasy.LanguageModel) {
+// saveTargetReport sets the target_reporting_<target> knowledge-graph context
+// value, marking the target as transitioned into the reporting phase.
+func saveTargetReport(kg *matrix.KnowledgeGraph, target string) {
 	log.Infof("Assessment completed for target: %s. Transitioned to reporting phase.", target)
 	if kg != nil {
 		kg.SetContextValue(fmt.Sprintf("target_reporting_%s", target), true)

@@ -41,12 +41,6 @@ func NewPortScanning(target string) *PortScanning {
 	}
 }
 
-func (m *PortScanning) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 func (m *PortScanning) Execute(ctx context.Context) ([]PortScanningResult, error) {
 	m.results = make([]PortScanningResult, 0)

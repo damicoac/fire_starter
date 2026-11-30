@@ -313,12 +313,17 @@ func ResetDBForTest() {
 	_ = CloseDB()
 }
 
+// ErrDBNotInitialized is returned by every db accessor when no database has
+// been opened with InitDB. Consumers use errors.Is to distinguish "no DB
+// configured" (fallback behavior) from real database failures.
+var ErrDBNotInitialized = errors.New("database not initialized")
+
 func getDB() (*sql.DB, error) {
 	dbMu.RLock()
 	defer dbMu.RUnlock()
 
 	if dbInstance == nil {
-		return nil, fmt.Errorf("database not initialized")
+		return nil, ErrDBNotInitialized
 	}
 	return dbInstance, nil
 }
@@ -470,15 +475,10 @@ func NormalizeVulnerabilitySeverity(severity string) string {
 	return VulnerabilitySeverityUnknown
 }
 
-// LogVulnerability writes or updates a vulnerability finding with its test code to the SQLite database
-func LogVulnerability(vulnID string, targetDomain string, finding string, testCode string, exploitable string) error {
-	status := VulnerabilityStatusCandidate
-	severity := VulnerabilitySeverityUnknown
-	if exploitable == "yes" {
-		status = VulnerabilityStatusConfirmed
-	}
-	return LogVulnerabilityWithStatus(vulnID, targetDomain, finding, testCode, exploitable, status, severity, VulnEvidence{})
-}
+// vulnColumns is the canonical vuln column list shared by INSERT and SELECTs.
+// Migration bodies stay verbatim (historical snapshots); this is the single
+// non-migration place to update when a column is added.
+const vulnColumns = "vuln_id, date_time, target_domain, finding, test_code, exploitable, status, severity, poc_response, poc_status, cvss_vector, cvss_score, attack_technique"
 
 func LogVulnerabilityWithStatus(vulnID string, targetDomain string, finding string, testCode string, exploitable string, status string, severity string, evidence VulnEvidence) error {
 	db, err := getDB()
@@ -510,8 +510,13 @@ func LogVulnerabilityWithStatus(vulnID string, targetDomain string, finding stri
 	// Attack-technique provenance: empty evidence IDs are resolved from the
 	// most recent tool run recorded for this finding, when a resolver is wired.
 	attackTechnique := evidence.AttackTechnique
-	if attackTechnique == "" && provenanceResolver != nil {
-		attackTechnique = provenanceResolver(vulnID, targetDomain, finding)
+	if attackTechnique == "" {
+		provenanceMu.RLock()
+		resolver := provenanceResolver
+		provenanceMu.RUnlock()
+		if resolver != nil {
+			attackTechnique = resolver(vulnID, targetDomain, finding)
+		}
 	}
 
 	// Rule: a candidate write never modifies a resolved row. The automatic
@@ -520,7 +525,7 @@ func LogVulnerabilityWithStatus(vulnID string, targetDomain string, finding stri
 	// column keeps its existing value in that case. Deliberate transitions
 	// (candidate→terminal, terminal→terminal) take the normal update path.
 	_, err = db.Exec(
-		`INSERT INTO vuln (vuln_id, date_time, target_domain, finding, test_code, exploitable, status, severity, poc_response, poc_status, cvss_vector, cvss_score, attack_technique)
+		"INSERT INTO vuln ("+vulnColumns+")"+`
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(vuln_id) DO UPDATE SET
 			date_time = CASE WHEN vuln.status != 'candidate' AND excluded.status = 'candidate' THEN vuln.date_time ELSE excluded.date_time END,
@@ -543,13 +548,18 @@ func LogVulnerabilityWithStatus(vulnID string, targetDomain string, finding stri
 
 // provenanceResolver, when installed, returns the MITRE ATT&CK technique for a
 // finding by resolving the most recent tool run recorded for it.
-var provenanceResolver func(vulnID, targetDomain, finding string) string
+var (
+	provenanceMu       sync.RWMutex
+	provenanceResolver func(vulnID, targetDomain, finding string) string
+)
 
 // SetProvenanceResolver installs the tool-provenance hook consulted by
 // LogVulnerabilityWithStatus when a finding carries no explicit
 // AttackTechnique. The agent layer wires this to the live knowledge graph;
 // findings logged without a resolver keep an empty attack_technique.
 func SetProvenanceResolver(fn func(vulnID, targetDomain, finding string) string) {
+	provenanceMu.Lock()
+	defer provenanceMu.Unlock()
 	provenanceResolver = fn
 }
 
@@ -648,7 +658,7 @@ func GetVulnerabilities() ([]VulnInfo, error) {
 		return nil, err
 	}
 
-	rows, err := db.Query("SELECT id, vuln_id, date_time, target_domain, finding, test_code, exploitable, status, severity, poc_response, poc_status, cvss_vector, cvss_score, attack_technique FROM vuln")
+	rows, err := db.Query("SELECT id, " + vulnColumns + " FROM vuln")
 	if err != nil {
 		return nil, err
 	}
@@ -665,7 +675,7 @@ func GetVulnerabilitiesByTarget(targetDomain string) ([]VulnInfo, error) {
 	}
 	normalized := NormalizeURL(targetDomain)
 	rows, err := db.Query(
-		"SELECT id, vuln_id, date_time, target_domain, finding, test_code, exploitable, status, severity, poc_response, poc_status, cvss_vector, cvss_score, attack_technique FROM vuln WHERE target_domain = ? OR target_domain = ?",
+		"SELECT id, "+vulnColumns+" FROM vuln WHERE target_domain = ? OR target_domain = ?",
 		normalized, targetDomain,
 	)
 	if err != nil {
@@ -777,20 +787,8 @@ func SaveTargetState(st StoredTargetState) error {
 // is single-goroutine (verified in the 2026-11-29 review), so MarkToolExecuted
 // — the only caller — serializes its saves.
 func SaveTargetExecutedTools(targetDomain string, executedTools []string) error {
-	db, err := getDB()
-	if err != nil {
-		return err
-	}
 	toolsBytes, _ := json.Marshal(executedTools)
-	_, err = db.Exec(
-		`INSERT INTO target_state (target_domain, type, current_phase, score, open_ports, tokens, executed_tools, last_updated)
-		 VALUES (?, 'url', 'reconnaissance', 0, '[]', '[]', ?, ?)
-		 ON CONFLICT(target_domain) DO UPDATE SET
-			executed_tools = excluded.executed_tools,
-			last_updated = excluded.last_updated`,
-		targetDomain, string(toolsBytes), time.Now().UTC(),
-	)
-	return err
+	return upsertTargetStateColumn(targetDomain, "executed_tools", string(toolsBytes))
 }
 
 // SaveTargetCredentials persists only a target's credential list, without
@@ -802,20 +800,8 @@ func SaveTargetExecutedTools(targetDomain string, executedTools []string) error 
 // single-goroutine (verified in the 2026-11-29 review), so AddCredential —
 // the only caller — serializes its saves.
 func SaveTargetCredentials(targetDomain string, creds []CredentialInfo) error {
-	db, err := getDB()
-	if err != nil {
-		return err
-	}
 	credsBytes, _ := json.Marshal(creds)
-	_, err = db.Exec(
-		`INSERT INTO target_state (target_domain, type, current_phase, score, open_ports, tokens, credentials, last_updated)
-		 VALUES (?, 'url', 'reconnaissance', 0, '[]', '[]', ?, ?)
-		 ON CONFLICT(target_domain) DO UPDATE SET
-			credentials = excluded.credentials,
-			last_updated = excluded.last_updated`,
-		targetDomain, string(credsBytes), time.Now().UTC(),
-	)
-	return err
+	return upsertTargetStateColumn(targetDomain, "credentials", string(credsBytes))
 }
 
 // SaveTargetPortServices persists only a target's port-service map, without
@@ -827,18 +813,25 @@ func SaveTargetCredentials(targetDomain string, creds []CredentialInfo) error {
 // is single-goroutine (verified in the 2026-11-29 review), so AddPortService
 // — the only caller — serializes its saves.
 func SaveTargetPortServices(targetDomain string, services map[int]string) error {
+	servicesBytes, _ := json.Marshal(services)
+	return upsertTargetStateColumn(targetDomain, "port_services", string(servicesBytes))
+}
+
+// upsertTargetStateColumn persists one JSON-encoded target_state column with
+// a neutral-stub INSERT and an ON CONFLICT update of only that column.
+// column comes solely from fixed call sites (SQL identifiers cannot bind).
+func upsertTargetStateColumn(targetDomain, column, jsonValue string) error {
 	db, err := getDB()
 	if err != nil {
 		return err
 	}
-	servicesBytes, _ := json.Marshal(services)
 	_, err = db.Exec(
-		`INSERT INTO target_state (target_domain, type, current_phase, score, open_ports, tokens, port_services, last_updated)
+		fmt.Sprintf(`INSERT INTO target_state (target_domain, type, current_phase, score, open_ports, tokens, %s, last_updated)
 		 VALUES (?, 'url', 'reconnaissance', 0, '[]', '[]', ?, ?)
 		 ON CONFLICT(target_domain) DO UPDATE SET
-			port_services = excluded.port_services,
-			last_updated = excluded.last_updated`,
-		targetDomain, string(servicesBytes), time.Now().UTC(),
+			%s = excluded.%s,
+			last_updated = excluded.last_updated`, column, column, column),
+		targetDomain, jsonValue, time.Now().UTC(),
 	)
 	return err
 }

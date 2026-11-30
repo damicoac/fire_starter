@@ -21,7 +21,7 @@ type MCPClient struct {
 	writer  io.Writer
 	mu      sync.Mutex
 	nextID  uint64
-	pending map[uint64]chan *mcp.JSONRPCResponse
+	pending map[string]chan *mcp.JSONRPCResponse
 }
 
 // NewMCPClient initializes a new MCPClient attached to input/output streams
@@ -29,7 +29,7 @@ func NewMCPClient(reader io.Reader, writer io.Writer) *MCPClient {
 	client := &MCPClient{
 		reader:  reader,
 		writer:  writer,
-		pending: make(map[uint64]chan *mcp.JSONRPCResponse),
+		pending: make(map[string]chan *mcp.JSONRPCResponse),
 	}
 	go client.listenLoop()
 	return client
@@ -51,9 +51,9 @@ func (c *MCPClient) listenLoop() {
 			return
 		}
 		c.mu.Lock()
-		ch, exists := c.pending[resp.ID]
+		ch, exists := c.pending[string(resp.ID)]
 		if exists {
-			delete(c.pending, resp.ID)
+			delete(c.pending, string(resp.ID))
 		}
 		c.mu.Unlock()
 
@@ -66,6 +66,10 @@ func (c *MCPClient) listenLoop() {
 // CallMethod sends a JSON-RPC method invocation request and waits for a response
 func (c *MCPClient) CallMethod(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
 	reqID := atomic.AddUint64(&c.nextID, 1)
+	idRaw, err := json.Marshal(reqID)
+	if err != nil {
+		return nil, err
+	}
 
 	var rawParams json.RawMessage
 	if params != nil {
@@ -78,7 +82,7 @@ func (c *MCPClient) CallMethod(ctx context.Context, method string, params interf
 
 	req := mcp.JSONRPCRequest{
 		JSONRPC: "2.0",
-		ID:      reqID,
+		ID:      idRaw,
 		Method:  method,
 		Params:  rawParams,
 	}
@@ -91,7 +95,7 @@ func (c *MCPClient) CallMethod(ctx context.Context, method string, params interf
 
 	respChan := make(chan *mcp.JSONRPCResponse, 1)
 	c.mu.Lock()
-	c.pending[reqID] = respChan
+	c.pending[string(idRaw)] = respChan
 	c.mu.Unlock()
 
 	c.mu.Lock()
@@ -99,7 +103,7 @@ func (c *MCPClient) CallMethod(ctx context.Context, method string, params interf
 	c.mu.Unlock()
 	if err != nil {
 		c.mu.Lock()
-		delete(c.pending, reqID)
+		delete(c.pending, string(idRaw))
 		c.mu.Unlock()
 		return nil, err
 	}
@@ -107,7 +111,7 @@ func (c *MCPClient) CallMethod(ctx context.Context, method string, params interf
 	select {
 	case <-ctx.Done():
 		c.mu.Lock()
-		delete(c.pending, reqID)
+		delete(c.pending, string(idRaw))
 		c.mu.Unlock()
 		return nil, ctx.Err()
 	case resp, ok := <-respChan:

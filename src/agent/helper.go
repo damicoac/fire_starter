@@ -110,8 +110,10 @@ func runHelperToolCalls(ctx context.Context, env *agentEnv, toolCalls []fantasy.
 // runVulnerabilityHelperSubAgent validates a single candidate finding against
 // a target. It runs a short LLM loop over the provided tools (sharing the
 // unified dispatch), then marks the finding disproven if no resolved status
-// was logged within the iteration budget.
-func runVulnerabilityHelperSubAgent(ctx context.Context, env *agentEnv, currentTarget string, finding string, origVulnID string, activeTools []fantasy.Tool) string {
+// was logged within the iteration budget. The bool result reports an
+// interrupted run (context cancelled or LLM generation failure): the
+// candidate is left untouched — callers must not record it as validated.
+func runVulnerabilityHelperSubAgent(ctx context.Context, env *agentEnv, currentTarget string, finding string, origVulnID string, activeTools []fantasy.Tool) (string, bool) {
 	prevTarget := env.currentTarget
 	env.currentTarget = currentTarget
 	defer func() { env.currentTarget = prevTarget }()
@@ -123,8 +125,15 @@ func runVulnerabilityHelperSubAgent(ctx context.Context, env *agentEnv, currentT
 
 	var out strings.Builder
 
+	// interrupted marks exits that ended validation before any resolution:
+	// context cancellation and LLM generation failures. In those states the
+	// candidate was never actually tested, so it must stay queued (and its
+	// graph string preserved) for a later pass to re-validate.
+	interrupted := false
+
 	for turn := 0; turn < 5; turn++ {
 		if ctx.Err() != nil {
+			interrupted = true
 			break
 		}
 		if env.globalIters != nil && env.cfg.MaxIters > 0 && *env.globalIters >= env.cfg.MaxIters {
@@ -141,6 +150,7 @@ func runVulnerabilityHelperSubAgent(ctx context.Context, env *agentEnv, currentT
 		}, 3)
 		if err != nil {
 			log.Errorf("Helper LLM error: %v", err)
+			interrupted = true
 			break
 		}
 
@@ -158,14 +168,19 @@ func runVulnerabilityHelperSubAgent(ctx context.Context, env *agentEnv, currentT
 		appendTextParts(&out, textParts)
 	}
 
-	if !env.vulnLogged {
-		log.Infof("Helper exhausted iterations without confirmed or informational finding, marking disproven for vuln_id=%s", origVulnID)
-		_ = matrix.MarkVulnerabilityDisproven(origVulnID)
+	if interrupted {
+		log.Warnf("Helper interrupted before resolution; leaving candidate for re-validation: %s", origVulnID)
+	} else {
+		if !env.vulnLogged {
+			log.Infof("Helper exhausted iterations without confirmed or informational finding, marking disproven for vuln_id=%s", origVulnID)
+			_ = matrix.MarkVulnerabilityDisproven(origVulnID)
+		}
+
+		// The queued finding reached a terminal resolution either way; prune
+		// the graph string so it is neither re-queued nor re-published in
+		// dumps.
+		env.kg.RemoveVulnerability(currentTarget, finding)
 	}
 
-	// The queued finding reached a terminal resolution either way; prune the
-	// graph string so it is neither re-queued nor re-published in dumps.
-	env.kg.RemoveVulnerability(currentTarget, finding)
-
-	return out.String()
+	return out.String(), interrupted
 }

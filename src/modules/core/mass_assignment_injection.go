@@ -33,12 +33,6 @@ func NewMassAssignmentInjection(target string) *MassAssignmentInjection {
 	}
 }
 
-func (m *MassAssignmentInjection) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 var assignmentPayloads = []map[string]interface{}{
 	{"is_admin": true},

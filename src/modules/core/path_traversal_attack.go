@@ -69,14 +69,6 @@ func NewPathTraversalAttack(target string) *PathTraversalAttack {
 	}
 }
 
-// SetThreads configures the number of concurrent threads.
-func (m *PathTraversalAttack) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
-
 var traversalPayloads = []string{
 	// Unix
 	"../../../etc/passwd",
@@ -138,10 +130,18 @@ func (m *PathTraversalAttack) getBaseline(ctx context.Context, u *url.URL, vecto
 // a "path[i]" segment and the payload must reach the wire verbatim), so it is
 // constructed as a raw URL string instead.
 func (m *PathTraversalAttack) newRequestForVector(ctx context.Context, u *url.URL, vector InputVector, payload string) (*http.Request, error) {
+	var req *http.Request
+	var err error
 	if vector.Type == VectorPathSegment && vector.Key == "path_append" {
-		return http.NewRequestWithContext(ctx, "GET", rawTraversalURL(u, payload), nil)
+		req, err = http.NewRequestWithContext(ctx, "GET", rawTraversalURL(u, payload), nil)
+	} else {
+		req, err = buildRequest(ctx, &m.BaseModule, u, vector, payload)
 	}
-	return buildRequest(ctx, &m.BaseModule, u, vector, payload)
+	if err != nil {
+		return nil, err
+	}
+	m.BaseModule.AttachSessionCookies(req, vector)
+	return req, nil
 }
 
 func buildRequest(ctx context.Context, b *BaseModule, u *url.URL, vector InputVector, payload string) (*http.Request, error) {

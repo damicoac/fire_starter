@@ -172,7 +172,7 @@ func TestFallbackReportDeduplicatesInformationalFindings(t *testing.T) {
 func TestSaveTargetReportUpdatesKnowledgeGraph(t *testing.T) {
 	kg := matrix.NewKnowledgeGraph()
 	defer kg.Close()
-	saveTargetReport(context.Background(), "app.example.com", Config{}, kg, nil)
+	saveTargetReport(kg, "app.example.com")
 	val, ok := kg.Context["target_reporting_app.example.com"]
 	if !ok || val != true {
 		t.Fatalf("expected target_reporting_app.example.com to be set to true in KG context, got val=%v, ok=%v", val, ok)
@@ -328,7 +328,7 @@ func TestScoreTool_HTTPRequestReenabledAfterNewIntelligence(t *testing.T) {
 
 func TestScoreTool_HTTPRequestAllowsOneAuthReopenPerTargetState(t *testing.T) {
 	def := matrix.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
-	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance, HTTPRequestGate: make(map[string]bool)}
+	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance}
 	snapshot := matrix.KnowledgeSnapshot{TargetPhases: map[string]matrix.Phase{"example.com": matrix.PhaseReconnaissance}}
 	state := &httpRequestGateState{}
 
@@ -340,7 +340,7 @@ func TestScoreTool_HTTPRequestAllowsOneAuthReopenPerTargetState(t *testing.T) {
 		t.Fatalf("expected one auth-driven reopen, got %d (%v)", scored.Score, scored.Reasons)
 	}
 
-	target.HTTPRequestGate[authReopenGateKey(httpRequestTargetFingerprint(target), httpRequestAuthFingerprint(target))] = true
+	state.setGate(target.Value, authReopenGateKey(httpRequestTargetFingerprint(target), httpRequestAuthFingerprint(target)))
 	updateHTTPRequestGateState(state, target)
 	target.Tokens = append(target.Tokens, "session=def")
 	scored = scoreTool(def, target, snapshot, state)
@@ -351,7 +351,7 @@ func TestScoreTool_HTTPRequestAllowsOneAuthReopenPerTargetState(t *testing.T) {
 
 func TestScoreTool_HTTPRequestAllowsMateriallyDifferentAuthState(t *testing.T) {
 	def := matrix.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
-	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance, HTTPRequestGate: make(map[string]bool)}
+	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance}
 	snapshot := matrix.KnowledgeSnapshot{TargetPhases: map[string]matrix.Phase{"example.com": matrix.PhaseReconnaissance}}
 	state := &httpRequestGateState{}
 
@@ -362,7 +362,7 @@ func TestScoreTool_HTTPRequestAllowsMateriallyDifferentAuthState(t *testing.T) {
 		t.Fatalf("expected first auth state to reopen, got %d (%v)", first.Score, first.Reasons)
 	}
 
-	target.HTTPRequestGate[authReopenGateKey(httpRequestTargetFingerprint(target), httpRequestAuthFingerprint(target))] = true
+	state.setGate(target.Value, authReopenGateKey(httpRequestTargetFingerprint(target), httpRequestAuthFingerprint(target)))
 	updateHTTPRequestGateState(state, target)
 	target.Tokens = append(target.Tokens, "Authorization: Bearer token")
 	second := scoreTool(def, target, snapshot, state)
@@ -544,12 +544,6 @@ func TestEpisodicMemoryAndTokenWiring(t *testing.T) {
 	if len(tokens1) != 1 || tokens1[0] != "token=target1" {
 		t.Fatalf("expected token=target1 for target1.com, got %v", tokens1)
 	}
-
-	tokensAll := kg.GetTokens()
-	if len(tokensAll) != 2 {
-		t.Fatalf("expected 2 total tokens, got %v", tokensAll)
-	}
-
 	// Verify episodic memory query
 	kg.Memory.Store(matrix.MemoryEntry{
 		Content:   "Tool: portscan | Target: target1.com | Summary: Open ports 80, 443",

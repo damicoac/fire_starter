@@ -564,6 +564,35 @@ func TestKnowledgeGraph_StructuralExtractScopeEnforcement(t *testing.T) {
 	}
 }
 
+func TestAddPortRespectsScope(t *testing.T) {
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+	kg.SetTargetScope([]string{"*.example.com"}, "")
+
+	kg.AddPort("203.0.113.9", 80)
+	if _, ok := kg.GetTarget("203.0.113.9"); ok {
+		t.Errorf("out-of-scope IP must not create a target via AddPort")
+	}
+
+	kg.AddAllowedIP("192.168.1.5")
+	kg.AddPort("192.168.1.5", 80)
+	allowed, ok := kg.GetTarget("192.168.1.5")
+	if !ok {
+		t.Fatalf("allowlisted IP must be admitted via AddPort")
+	}
+	if len(allowed.OpenPorts) != 1 || allowed.OpenPorts[0] != 80 {
+		t.Errorf("expected port 80 recorded, got %v", allowed.OpenPorts)
+	}
+
+	unrestricted := NewKnowledgeGraph()
+	defer unrestricted.Close()
+	unrestricted.AddPort("203.0.113.10", 443)
+	anyTarget, ok := unrestricted.GetTarget("203.0.113.10")
+	if !ok || len(anyTarget.OpenPorts) != 1 || anyTarget.OpenPorts[0] != 443 {
+		t.Errorf("unrestricted graph must accept any IP via AddPort, got %v", anyTarget)
+	}
+}
+
 func TestKnowledgeGraph_ConcurrentAddURLAndToJSON(t *testing.T) {
 	kg := NewKnowledgeGraph()
 	defer kg.Close()
@@ -575,7 +604,7 @@ func TestKnowledgeGraph_ConcurrentAddURLAndToJSON(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			kg.AddURL("https://sub.example.com/page", "https://example.com")
-			_, _ = kg.ToJSON("example.com")
+			_, _ = kg.ToJSONWithoutTestCases("example.com")
 		}(i)
 	}
 	wg.Wait()
@@ -617,14 +646,14 @@ func TestToRedactedJSON_HidesSecrets(t *testing.T) {
 		}
 	}
 
-	// ToJSON must still contain the raw secrets (redaction is opt-in).
-	raw, err := kg.ToJSON("")
+	// The raw dump must still contain the secrets (redaction is opt-in).
+	raw, err := kg.toJSONInternal("", true, false)
 	if err != nil {
-		t.Fatalf("ToJSON: %v", err)
+		t.Fatalf("toJSONInternal: %v", err)
 	}
 	for _, secret := range []string{"s3cret", "tok_aaa111"} {
 		if !strings.Contains(string(raw), secret) {
-			t.Errorf("ToJSON lost secret %q", secret)
+			t.Errorf("raw dump lost secret %q", secret)
 		}
 	}
 }

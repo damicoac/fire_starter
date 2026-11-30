@@ -302,7 +302,7 @@ func (m *SQLInjectionTesting) Execute(ctx context.Context) ([]SQLInjectionTestin
 
 func (m *SQLInjectionTesting) getBaseResponse(ctx context.Context, u *url.URL, vector InputVector) (string, time.Duration, error) {
 	// Send request with original vector value to get a baseline
-	req, err := m.createRequest(ctx, u, vector, vector.Value)
+	req, err := m.buildVectorRequest(ctx, u, vector, vector.Value)
 	if err != nil {
 		return "", 0, err
 	}
@@ -315,61 +315,33 @@ func (m *SQLInjectionTesting) getBaseResponse(ctx context.Context, u *url.URL, v
 	defer resp.Body.Close()
 
 	duration := time.Since(start)
-	body, _ := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
-	return string(body), duration, nil
+	bodyBytes, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
+	if err != nil {
+		return "", 0, err
+	}
+	return string(bodyBytes), duration, nil
 }
 
-func (m *SQLInjectionTesting) createRequest(ctx context.Context, u *url.URL, vector InputVector, value string) (*http.Request, error) {
-	var req *http.Request
-	var err error
-
-	switch vector.Type {
-	case VectorQueryParam:
-		newU, _ := url.Parse(u.String())
-		q := newU.Query()
-		q.Set(vector.Key, value)
-		newU.RawQuery = q.Encode()
-		req, err = http.NewRequestWithContext(ctx, "GET", newU.String(), nil)
-	case VectorFormBody:
-		form := url.Values{}
-		form.Set(vector.Key, value)
-		req, err = http.NewRequestWithContext(ctx, "POST", u.String(), strings.NewReader(form.Encode()))
-		if req != nil {
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		}
-	case VectorHeader:
-		req, err = http.NewRequestWithContext(ctx, "GET", u.String(), nil)
-		if req != nil {
-			if strings.HasPrefix(vector.Key, "Cookie:") {
-				cookieName := strings.TrimPrefix(vector.Key, "Cookie:")
-				req.AddCookie(&http.Cookie{Name: cookieName, Value: value})
-			} else {
-				req.Header.Set(vector.Key, value)
-			}
-		}
-	case VectorPathSegment:
-		var idx int
-		_, _ = fmt.Sscanf(vector.Key, "path[%d]", &idx)
-		segments := strings.Split(strings.Trim(u.Path, "/"), "/")
-		if idx >= 0 && idx < len(segments) {
-			segments[idx] = value
-		}
-		newPath := "/" + strings.Join(segments, "/")
-		newU, _ := url.Parse(u.String())
-		newU.Path = newPath
-		req, err = http.NewRequestWithContext(ctx, "GET", newU.String(), nil)
-	default:
-		return nil, fmt.Errorf("unsupported vector type: %s", vector.Type)
+// buildVectorRequest builds the probe request through the shared base logic so
+// form bodies keep their untouched original fields, path-segment keys are
+// validated, and session cookies merge with (not clobber) cookie vectors.
+func (m *SQLInjectionTesting) buildVectorRequest(ctx context.Context, u *url.URL, vector InputVector, value string) (*http.Request, error) {
+	method := "GET"
+	if vector.Type == VectorFormBody || vector.Type == VectorJSONBody {
+		method = "POST"
 	}
-
+	req, err := m.BaseModule.BuildRequestWithVector(ctx, method, u, vector, value)
 	if err != nil {
 		return nil, err
 	}
-
-	if cookies := m.BaseModule.GetCookies(); cookies != "" {
-		req.Header.Set("Cookie", cookies)
+	if method == "GET" {
+		// Query/header/path probes were bodyless before the base migration;
+		// base attaches the captured original body to every branch, so strip
+		// it to keep GET probes bodyless.
+		req.Body = nil
+		req.ContentLength = 0
 	}
-
+	m.BaseModule.AttachSessionCookies(req, vector)
 	return req, nil
 }
 
@@ -382,7 +354,7 @@ func (m *SQLInjectionTesting) testVector(ctx context.Context, u *url.URL, vector
 	}
 
 	start := time.Now()
-	req, err := m.createRequest(ctx, u, vector, payload.Value)
+	req, err := m.buildVectorRequest(ctx, u, vector, payload.Value)
 	if err != nil {
 		m.recordProbeFailure()
 		return
@@ -412,7 +384,7 @@ func (m *SQLInjectionTesting) testVector(ctx context.Context, u *url.URL, vector
 		if payload.VerifyValue == "" {
 			return // Do not flag boolean-blind as vulnerable without differential verification payload
 		}
-		reqVerify, err := m.createRequest(ctx, u, vector, payload.VerifyValue)
+		reqVerify, err := m.buildVectorRequest(ctx, u, vector, payload.VerifyValue)
 		if err != nil {
 			m.recordProbeFailure()
 			return
@@ -447,7 +419,7 @@ func (m *SQLInjectionTesting) testVector(ctx context.Context, u *url.URL, vector
 		// A single slow sample can be an unrelated transient stall: require a
 		// confirming second request for the same payload to reproduce the delay.
 		confirmStart := time.Now()
-		reqConfirm, err := m.createRequest(ctx, u, vector, payload.Value)
+		reqConfirm, err := m.buildVectorRequest(ctx, u, vector, payload.Value)
 		if err != nil {
 			m.recordProbeFailure()
 			return

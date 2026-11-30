@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"fire_starter/src/matrix"
 )
 
 func TestFilterLogsByCategory(t *testing.T) {
@@ -132,6 +134,15 @@ func TestNumberKeysSwitchViews(t *testing.T) {
 }
 
 func TestBuildSiteMapView_HierarchicalTree(t *testing.T) {
+	sm := matrix.NewSiteMap("example.com")
+	for _, u := range []string{
+		"http://example.com/api/v1/users",
+		"http://example.com/api/v1/posts",
+		"http://example.com/auth/login?redirect=dash",
+	} {
+		_ = sm.AddURL(u, "", 0, "", nil)
+	}
+
 	targets := []KGTarget{
 		{
 			Value: "example.com",

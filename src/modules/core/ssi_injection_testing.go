@@ -40,12 +40,6 @@ func NewSsiInjectionTesting(target string) *SsiInjectionTesting {
 	}
 }
 
-func (m *SsiInjectionTesting) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 var ssiPayloads = []string{
 	`<!--#exec cmd="id" -->`,

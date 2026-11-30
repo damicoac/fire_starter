@@ -42,12 +42,6 @@ func NewSessionFixationTesting(target string) *SessionFixationTesting {
 	}
 }
 
-func (m *SessionFixationTesting) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 // sessionFixationPasswordPattern matches quoted and unquoted password inputs
 // (type=password, type="password", type='password').

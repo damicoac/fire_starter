@@ -39,12 +39,6 @@ func NewNosqlInjectionTesting(target string) *NosqlInjectionTesting {
 	}
 }
 
-func (m *NosqlInjectionTesting) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 // noSQLPayloadCase describes one NoSQL operator payload and how it must be embedded.
 type noSQLPayloadCase struct {

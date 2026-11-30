@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -113,12 +112,6 @@ func (m *OSCommandInjection) SetCookies(cookies string) {
 	m.BaseModule.SetCookies(cookies)
 }
 
-func (m *OSCommandInjection) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 // SetThreshold sets the time threshold for time-based detection.
 func (m *OSCommandInjection) SetThreshold(threshold time.Duration) {
@@ -432,62 +425,16 @@ func (m *OSCommandInjection) recordProbeError(err error) {
 }
 
 func (m *OSCommandInjection) sendPayload(ctx context.Context, u *url.URL, vector InputVector, payloadValue string) (time.Duration, string, *http.Response, error) {
+	// Append semantics: the payload is spliced onto the original value, and
+	// rawValuesWithPayload/MutateJSON keep the rest of the request intact.
 	testValue := vector.Value + payloadValue
 
-	var req *http.Request
-	var err error
-
-	switch vector.Type {
-	case VectorQueryParam:
-		newU := *u
-		// rawValuesWithPayload keeps the other parameters intact and splices
-		// already-percent-encoded payloads verbatim.
-		newU.RawQuery = rawValuesWithPayload(newU.Query(), vector.Key, testValue)
-		req, err = http.NewRequestWithContext(ctx, "GET", newU.String(), nil)
-
-	case VectorFormBody:
-		values := url.Values{}
-		m.Mu.Lock()
-		origBody := append([]byte(nil), m.BaseModule.OriginalBody...)
-		m.Mu.Unlock()
-		if len(origBody) > 0 {
-			var parseErr error
-			values, parseErr = url.ParseQuery(string(origBody))
-			if parseErr != nil {
-				// Sending a body holding only the payload would corrupt the
-				// request the target issued; fail the vector instead.
-				return 0, "", nil, fmt.Errorf("failed to parse original form body for vector %q: %w", vector.Key, parseErr)
-			}
-		}
-		bodyStr := rawValuesWithPayload(values, vector.Key, testValue)
-		req, err = http.NewRequestWithContext(ctx, "POST", u.String(), strings.NewReader(bodyStr))
-		if err == nil {
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		}
-
-	case VectorJSONBody:
-		m.Mu.Lock()
-		origBody := append([]byte(nil), m.BaseModule.OriginalBody...)
-		m.Mu.Unlock()
-		var newBody []byte
-		if len(origBody) > 0 {
-			var mutateErr error
-			newBody, mutateErr = m.MutateJSON(origBody, vector.JSONPath, testValue)
-			if mutateErr != nil {
-				return 0, "", nil, fmt.Errorf("failed to mutate JSON body for vector %q: %w", vector.Key, mutateErr)
-			}
-		} else {
-			newBody, _ = json.Marshal(map[string]any{vector.Key: testValue})
-		}
-		req, err = http.NewRequestWithContext(ctx, "POST", u.String(), strings.NewReader(string(newBody)))
-		if err == nil {
-			req.Header.Set("Content-Type", "application/json")
-		}
-
-	default:
-		return 0, "", nil, fmt.Errorf("unsupported vector type: %s", vector.Type)
+	method := "GET"
+	if vector.Type == VectorFormBody || vector.Type == VectorJSONBody {
+		method = "POST"
 	}
 
+	req, err := m.BaseModule.BuildRequestWithVector(ctx, method, u, vector, testValue)
 	if err != nil || req == nil {
 		if err == nil {
 			err = fmt.Errorf("failed to build request for vector type %s", vector.Type)
@@ -495,9 +442,14 @@ func (m *OSCommandInjection) sendPayload(ctx context.Context, u *url.URL, vector
 		return 0, "", nil, err
 	}
 
-	if cookies := m.BaseModule.GetCookies(); cookies != "" {
-		req.Header.Set("Cookie", cookies)
+	if method == "GET" {
+		// Query/header/path probes were bodyless before the base migration;
+		// base attaches the captured original body to every branch, so strip
+		// it to keep GET probes bodyless.
+		req.Body = nil
+		req.ContentLength = 0
 	}
+	m.BaseModule.AttachSessionCookies(req, vector)
 
 	start := time.Now()
 	resp, err := m.Client.Do(req)

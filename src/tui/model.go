@@ -84,7 +84,6 @@ type KGTarget struct {
 	Tokens               []string
 	Vulnerabilities      []string
 	VulnerabilityDetails []KGVulnerability
-	DiscoveredURLs       []string
 	Credentials          []struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -139,7 +138,6 @@ func parseKG(data []byte, existingTargets []KGTarget) []KGTarget {
 			OpenPorts       []int    `json:"open_ports"`
 			Tokens          []string `json:"tokens"`
 			Vulnerabilities []string `json:"vulnerabilities"`
-			DiscoveredURLs  []string `json:"discovered_urls"`
 			Credentials     []struct {
 				Username string `json:"username"`
 				Password string `json:"password"`
@@ -177,7 +175,6 @@ func parseKG(data []byte, existingTargets []KGTarget) []KGTarget {
 			Tokens:               t.Tokens,
 			Vulnerabilities:      t.Vulnerabilities,
 			VulnerabilityDetails: vulnerabilityDetailsByTarget[t.Value],
-			DiscoveredURLs:       t.DiscoveredURLs,
 			Credentials:          t.Credentials,
 			SiteMap:              t.SiteMap,
 		})
@@ -313,24 +310,20 @@ func buildSiteMapView(targets []KGTarget, width int) string {
 	header := titleStyle.Render("🌐 Target Site Map & Topology")
 	sb.WriteString(header + "\n\n")
 
-	totalURLs := 0
 	totalNodes := 0
 	siteMaps := make([]*matrix.SiteMap, len(targets))
 
 	for i, t := range targets {
-		totalURLs += len(t.DiscoveredURLs)
 		sm := t.SiteMap
 		if sm == nil {
+			// No harvested sitemap yet: render the root surface only.
 			sm = matrix.NewSiteMap(t.Value)
-			for _, u := range t.DiscoveredURLs {
-				_ = sm.AddURL(u, "", 0, "", nil)
-			}
 		}
-		siteMaps[i] = sm
 		totalNodes += sm.NodeCount()
+		siteMaps[i] = sm
 	}
 
-	summary := mutedStyle.Render(fmt.Sprintf("Targets: %d   Discovered Endpoints: %d   Tree Nodes: %d", len(targets), totalURLs, totalNodes))
+	summary := mutedStyle.Render(fmt.Sprintf("Targets: %d   Tree Nodes: %d", len(targets), totalNodes))
 	sb.WriteString(summary + "\n\n")
 
 	for i, t := range targets {
@@ -928,11 +921,4 @@ func (m Model) View() string {
 
 	split := lipgloss.JoinHorizontal(lipgloss.Top, logsStyle.Render(logsContentWithStatus), kgStyle.Render(kgCombined))
 	return lipgloss.JoinVertical(lipgloss.Left, m.headerView(), m.statusBarView(), split, m.footerView())
-}
-
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }

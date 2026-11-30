@@ -47,12 +47,6 @@ func (m *CSRFTesting) SetCookies(cookies string) {
 	m.BaseModule.SetCookies(cookies)
 }
 
-func (m *CSRFTesting) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 type csrfForm struct {
 	Action        string // absolute URL of the form action

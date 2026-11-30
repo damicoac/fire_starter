@@ -41,12 +41,6 @@ func NewCorsMisconfigurationAnalysis(target string) *CorsMisconfigurationAnalysi
 	}
 }
 
-func (m *CorsMisconfigurationAnalysis) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 func (m *CorsMisconfigurationAnalysis) Execute(ctx context.Context) ([]CorsMisconfigurationAnalysisResult, error) {
 	m.results = make([]CorsMisconfigurationAnalysisResult, 0)

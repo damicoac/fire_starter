@@ -16,8 +16,6 @@ import (
 )
 
 func main() {
-	cfg := agent.DefaultConfig()
-
 	configPath := flag.String("config", "", "Path to JSON config file")
 	target := flag.String("target", "", "Target IP or URL to test")
 	provider := flag.String("provider", "", "LLM provider (openai, anthropic, gemini, local)")
@@ -33,6 +31,14 @@ func main() {
 
 	flag.Parse()
 
+	// Load the engagement config up front: the replay and MCP branches both
+	// need it before the run-mode block, and without -config it yields the
+	// defaults (e.g. DBPath fire_starter.db).
+	cfg, err := agent.LoadConfig(*configPath)
+	if err != nil {
+		log.Fatalf("Failed loading config: %v", err)
+	}
+
 	if *replayPath != "" {
 		if *target != "" {
 			fmt.Fprintln(os.Stderr, "Error: -replay and -target are mutually exclusive.")
@@ -45,20 +51,7 @@ func main() {
 		// config file's tls_skip_verify is the default and an explicitly
 		// passed flag overrides it.
 		replayInsecure := cfg.TLSSkipVerify
-		if *configPath != "" {
-			replayCfg, err := agent.LoadConfig(*configPath)
-			if err != nil {
-				log.Fatalf("Failed loading config: %v", err)
-			}
-			replayInsecure = replayCfg.TLSSkipVerify
-		}
-		insecureSet := false
-		flag.Visit(func(f *flag.Flag) {
-			if f.Name == "insecure-tls" {
-				insecureSet = true
-			}
-		})
-		if insecureSet {
+		if flagSet("insecure-tls") {
 			replayInsecure = *insecureTLS
 		}
 
@@ -75,21 +68,10 @@ func main() {
 		defer kg.Close()
 		defer matrix.CloseDB()
 
-		// Load the config before touching the DB so db_path applies in MCP
-		// mode too; without -config the default (fire_starter.db) is used.
-		mcpCfg := agent.DefaultConfig()
-		if *configPath != "" {
-			var err error
-			mcpCfg, err = agent.LoadConfig(*configPath)
-			if err != nil {
-				log.Fatalf("Failed loading config: %v", err)
-			}
-		}
-
 		// Persistence in MCP mode: initialize SQLite so vulnerability and
 		// target-state records are actually written instead of silently
 		// no-op'ing. A failure is logged but must not abort the server.
-		if _, err := matrix.InitDB(mcpCfg.DBPath); err != nil {
+		if _, err := matrix.InitDB(cfg.DBPath); err != nil {
 			log.Warnf("Failed to init SQLite database: %v", err)
 		}
 
@@ -101,6 +83,9 @@ func main() {
 		if err != nil {
 			log.Fatalf("Failed to initialize executor: %v", err)
 		}
+		// Blind-OOB modules must call back to the configured public host
+		// instead of silently falling back to loopback.
+		executor.SetOOBPublicHost(cfg.OOBPublicHost)
 
 		// Scope guard for MCP tool execution. Without a config file there is
 		// no declared engagement scope, so we fail closed and only accept
@@ -108,7 +93,7 @@ func main() {
 		// plus every IP the configured target resolves to.
 		allow := agent.LoopbackScopeAllow()
 		if *configPath != "" {
-			allow = agent.ConfigScopeAllow(mcpCfg)
+			allow = agent.ConfigScopeAllow(cfg)
 		}
 
 		server := mcp.NewMCPServer(kg, executor, allow)
@@ -118,12 +103,6 @@ func main() {
 		return
 	}
 	defer matrix.CloseDB()
-
-	loadedCfg, err := agent.LoadConfig(*configPath)
-	if err != nil {
-		log.Fatalf("Failed loading config: %v", err)
-	}
-	cfg = loadedCfg
 
 	if *target != "" {
 		cfg.Target = *target
@@ -144,45 +123,23 @@ func main() {
 		cfg.Verbose = true
 	}
 
-	// Override the config value with the flag's value.
-	// If the user specifies -efficiency=false, this overrides the default true.
-	// If the config file had "efficiency_mode": false, we only override it if the user explicitly provided the flag,
-	// but flag.Bool doesn't easily let us check if it was provided vs defaulted.
-	// However, we can check if the flag was explicitly set:
-	flagSet := false
-	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "efficiency" {
-			flagSet = true
-		}
-	})
-
-	if flagSet {
+	// Efficiency precedence: the config's efficiency_mode applies by default,
+	// but an explicitly passed -efficiency flag overrides it — including
+	// -efficiency=false over a defaulted true.
+	if flagSet("efficiency") {
 		cfg.EfficiencyMode = *efficiency
 	}
 
 	// TLS skip-verify precedence: the config file's tls_skip_verify applies
 	// by default, but an explicitly passed -insecure-tls flag overrides it
-	// (checked via flag.Visit, since flag.Bool defaults to false).
-	insecureTLSSet := false
-	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "insecure-tls" {
-			insecureTLSSet = true
-		}
-	})
-	if insecureTLSSet {
+	// (checked via flagSet, since flag.Bool defaults to false).
+	if flagSet("insecure-tls") {
 		cfg.TLSSkipVerify = *insecureTLS
 	}
 
 	// OOB host precedence: the config file's oob_public_host applies by
-	// default, but an explicitly passed -oob-host flag overrides it
-	// (checked via flag.Visit).
-	oobHostSet := false
-	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "oob-host" {
-			oobHostSet = true
-		}
-	})
-	if oobHostSet {
+	// default, but an explicitly passed -oob-host flag overrides it.
+	if flagSet("oob-host") {
 		cfg.OOBPublicHost = *oobHost
 	}
 
@@ -223,4 +180,16 @@ func main() {
 		fmt.Printf("Alas, there's been an error: %v", err)
 		os.Exit(1)
 	}
+}
+
+// flagSet reports whether the named command-line flag was explicitly passed
+// (as opposed to keeping its default), via flag.Visit.
+func flagSet(name string) bool {
+	set := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
 }

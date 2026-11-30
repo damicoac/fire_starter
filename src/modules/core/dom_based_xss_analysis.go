@@ -44,12 +44,6 @@ func NewDOMBasedXSSAnalysis(target string) *DOMBasedXSSAnalysis {
 }
 
 // SetThreads sets the number of concurrent execution threads.
-func (m *DOMBasedXSSAnalysis) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 var (
 	// Common DOM XSS sinks

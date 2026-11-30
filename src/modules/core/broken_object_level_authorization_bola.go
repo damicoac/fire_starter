@@ -40,12 +40,6 @@ func NewBrokenObjectLevelAuthorizationBola(target string) *BrokenObjectLevelAuth
 	}
 }
 
-func (m *BrokenObjectLevelAuthorizationBola) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 // authzDenialVocabulary are value-level words that mark a "message"/"code"
 // field as an access rejection rather than an ordinary data field.

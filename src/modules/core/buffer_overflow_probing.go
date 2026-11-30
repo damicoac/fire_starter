@@ -40,12 +40,6 @@ func NewBufferOverflowProbing(target string) *BufferOverflowProbing {
 	}
 }
 
-func (m *BufferOverflowProbing) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 // bufferOverflowPayloadLengths keeps the graded lengths used for
 // length-dependent behavior checks.

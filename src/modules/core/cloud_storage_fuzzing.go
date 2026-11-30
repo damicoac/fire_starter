@@ -36,12 +36,6 @@ func NewCloudStorageFuzzing(target string) *CloudStorageFuzzing {
 	}
 }
 
-func (m *CloudStorageFuzzing) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 var storagePermutations = []string{
 	"", "-dev", "-prod", "-backup", "-static", "-assets", "-media", "-public",

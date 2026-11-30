@@ -99,7 +99,9 @@ func EnsureHTTPPrefix(target string) string {
 	return "https://" + target
 }
 
-func ExtractHostname(target string) string {
+// ExtractHostIP returns the host of target only when it is an IP literal
+// (IPv4 or bracketed IPv6); every actual hostname yields "".
+func ExtractHostIP(target string) string {
 	trimmed := strings.TrimSpace(target)
 	if trimmed == "" {
 		return ""

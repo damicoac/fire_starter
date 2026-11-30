@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -8,6 +10,132 @@ import (
 	"charm.land/fantasy"
 	"fire_starter/src/matrix"
 )
+
+// failingModel is a fantasy.LanguageModel whose Generate always errors; it
+// backs the interrupted-helper tests.
+type failingModel struct {
+	fantasy.LanguageModel
+}
+
+func (m *failingModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
+	return nil, fmt.Errorf("provider unavailable")
+}
+
+// TestRunVulnerabilityHelperSubAgentInterruptedLeavesCandidate pins the
+// interrupted-helper rule: a helper run that dies on an LLM generation
+// failure must not mark the never-validated candidate disproven and must
+// keep the knowledge-graph string so a later pass can re-validate.
+func TestRunVulnerabilityHelperSubAgentInterruptedLeavesCandidate(t *testing.T) {
+	matrix.ResetDBForTest()
+	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "helper_interrupt.db")); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	kg := matrix.NewKnowledgeGraph()
+	defer kg.Close()
+	target := "h.com"
+	finding := "Reflected XSS in search parameter"
+	vulnID := matrix.GenerateVulnID(target, finding)
+	kg.AddVulnerability(target, finding)
+	if err := matrix.LogVulnerabilityWithStatus(
+		vulnID,
+		target,
+		finding,
+		"candidate poc placeholder",
+		"no",
+		matrix.VulnerabilityStatusCandidate,
+		matrix.VulnerabilitySeverityUnknown,
+		matrix.VulnEvidence{},
+	); err != nil {
+		t.Fatalf("LogVulnerabilityWithStatus failed: %v", err)
+	}
+
+	env := &agentEnv{kg: kg, model: &failingModel{}, globalIters: new(int)}
+	if _, interrupted := runVulnerabilityHelperSubAgent(context.Background(), env, target, finding, vulnID, nil); !interrupted {
+		t.Fatalf("failing model must report the helper as interrupted")
+	}
+
+	rows, err := matrix.GetVulnerabilitiesByTarget(target)
+	if err != nil {
+		t.Fatalf("GetVulnerabilitiesByTarget failed: %v", err)
+	}
+	if len(rows) != 1 || rows[0].Status != matrix.VulnerabilityStatusCandidate {
+		t.Fatalf("interrupted helper must leave the row candidate, got %#v", rows)
+	}
+	if tgt, ok := kg.GetTarget(target); !ok || len(tgt.Vulnerabilities) != 1 {
+		t.Fatalf("interrupted helper must keep the KG vulnerability string, got %#v", tgt)
+	}
+}
+
+// TestRunVulnerabilityHelperSubAgentBudgetExhaustionMarksDisproven pins the
+// complementary rule: a helper that exits because the iteration budget ran
+// out (no error, no interruption) still flips the candidate to disproven and
+// prunes the knowledge-graph string.
+func TestRunVulnerabilityHelperSubAgentBudgetExhaustionMarksDisproven(t *testing.T) {
+	matrix.ResetDBForTest()
+	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "helper_budget.db")); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	kg := matrix.NewKnowledgeGraph()
+	defer kg.Close()
+	target := "h.com"
+	finding := "Reflected XSS in search parameter"
+	vulnID := matrix.GenerateVulnID(target, finding)
+	kg.AddVulnerability(target, finding)
+	if err := matrix.LogVulnerabilityWithStatus(
+		vulnID,
+		target,
+		finding,
+		"candidate poc placeholder",
+		"no",
+		matrix.VulnerabilityStatusCandidate,
+		matrix.VulnerabilitySeverityUnknown,
+		matrix.VulnEvidence{},
+	); err != nil {
+		t.Fatalf("LogVulnerabilityWithStatus failed: %v", err)
+	}
+
+	env := &agentEnv{kg: kg, model: &failingModel{}, globalIters: new(int)}
+	*env.globalIters = 1
+	env.cfg.MaxIters = 1
+	if _, interrupted := runVulnerabilityHelperSubAgent(context.Background(), env, target, finding, vulnID, nil); interrupted {
+		t.Fatalf("budget-exhausted helper must not report interrupted")
+	}
+
+	rows, err := matrix.GetVulnerabilitiesByTarget(target)
+	if err != nil {
+		t.Fatalf("GetVulnerabilitiesByTarget failed: %v", err)
+	}
+	if len(rows) != 1 || rows[0].Status != matrix.VulnerabilityStatusDisproven {
+		t.Fatalf("budget-exhausted helper must mark the row disproven, got %#v", rows)
+	}
+	if tgt, ok := kg.GetTarget(target); !ok || len(tgt.Vulnerabilities) != 0 {
+		t.Fatalf("budget-exhausted helper must prune the KG vulnerability string, got %#v", tgt)
+	}
+}
+
+// TestBuildAllowlistResolvesHostnameEntries pins the fail-closed allowlist
+// rule: a hostname ip_whitelist entry must contribute its resolved addresses
+// instead of silently leaving the allowlist empty (which allows all egress).
+func TestBuildAllowlistResolvesHostnameEntries(t *testing.T) {
+	kg := matrix.NewKnowledgeGraph()
+	defer kg.Close()
+	env := &agentEnv{
+		kg: kg,
+		cfg: Config{
+			IPWhitelist: []string{"localhost"},
+		},
+	}
+
+	allowlist := buildAllowlist(env)
+	if len(allowlist) == 0 {
+		t.Fatalf("hostname whitelist entry must yield a non-empty allowlist, got %v", allowlist)
+	}
+	if !allowlist["127.0.0.1"] && !allowlist["::1"] {
+		t.Fatalf("expected localhost to resolve into the allowlist, got %v", allowlist)
+	}
+}
 
 // TestLogHelperVulnerabilityCVSSVectorOverride pins the helper-mode optional
 // cvss_vector argument: the supplied vector is persisted and the deterministic

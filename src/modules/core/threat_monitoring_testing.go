@@ -48,12 +48,6 @@ func (m *ThreatMonitoringTesting) SetBurstCount(count int) {
 	m.burstCount = count
 }
 
-func (m *ThreatMonitoringTesting) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 // Execute runs the threat monitoring test against the configured target.
 // It sends a burst of potentially malicious payloads to see if the server actively blocks or rate-limits the connection.

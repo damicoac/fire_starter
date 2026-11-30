@@ -39,12 +39,6 @@ func NewReplaciveFuzzing(target string) *ReplaciveFuzzing {
 	}
 }
 
-func (m *ReplaciveFuzzing) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 var fuzzingStrings = []string{
 	"'", "\"", "''", "\"\"", ";", "--", "/*", "*/",

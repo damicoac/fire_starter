@@ -21,21 +21,21 @@ func TestDatabaseOperations(t *testing.T) {
 		t.Fatalf("InitDB failed: %v", err)
 	}
 
-	// Insert vulnerabilities using LogVulnerability
-	err = LogVulnerability("vid-1", "target1.com", "SQL Injection", "poc-1", "no")
+	// Insert vulnerabilities using LogVulnerabilityWithStatus
+	err = LogVulnerabilityWithStatus("vid-1", "target1.com", "SQL Injection", "poc-1", "no", VulnerabilityStatusCandidate, VulnerabilitySeverityUnknown, VulnEvidence{})
 	if err != nil {
-		t.Fatalf("LogVulnerability failed: %v", err)
+		t.Fatalf("LogVulnerabilityWithStatus failed: %v", err)
 	}
 
-	err = LogVulnerability("vid-2", "target2.com", "Cross-Site Scripting", "poc-2", "yes")
+	err = LogVulnerabilityWithStatus("vid-2", "target2.com", "Cross-Site Scripting", "poc-2", "yes", VulnerabilityStatusConfirmed, VulnerabilitySeverityUnknown, VulnEvidence{})
 	if err != nil {
-		t.Fatalf("LogVulnerability failed: %v", err)
+		t.Fatalf("LogVulnerabilityWithStatus failed: %v", err)
 	}
 
 	// Upsert existing vulnerability
-	err = LogVulnerability("vid-1", "target1.com-updated", "Refined SQL Injection", "poc-1-updated", "yes")
+	err = LogVulnerabilityWithStatus("vid-1", "target1.com-updated", "Refined SQL Injection", "poc-1-updated", "yes", VulnerabilityStatusConfirmed, VulnerabilitySeverityUnknown, VulnEvidence{})
 	if err != nil {
-		t.Fatalf("LogVulnerability upsert failed: %v", err)
+		t.Fatalf("LogVulnerabilityWithStatus upsert failed: %v", err)
 	}
 
 	vulns, err := GetVulnerabilities()
@@ -370,16 +370,16 @@ func TestGetVulnerabilitiesByTarget(t *testing.T) {
 		t.Fatalf("InitDB failed: %v", err)
 	}
 
-	_ = LogVulnerability("v1", "http://example.com/api", "Finding 1", "poc-1", "yes")
-	_ = LogVulnerability("v2", "http://example.com/admin", "Finding 2", "poc-2", "no")
-	_ = LogVulnerability("v3", "http://other.com", "Finding 3", "poc-3", "yes")
+	_ = LogVulnerabilityWithStatus("v1", "http://example.com/api", "Finding 1", "poc-1", "yes", VulnerabilityStatusConfirmed, VulnerabilitySeverityUnknown, VulnEvidence{})
+	_ = LogVulnerabilityWithStatus("v2", "http://example.com/admin", "Finding 2", "poc-2", "no", VulnerabilityStatusCandidate, VulnerabilitySeverityUnknown, VulnEvidence{})
+	_ = LogVulnerabilityWithStatus("v3", "http://other.com", "Finding 3", "poc-3", "yes", VulnerabilityStatusConfirmed, VulnerabilitySeverityUnknown, VulnEvidence{})
 
 	byTarget, err := GetVulnerabilitiesByTarget("example.com")
 	if err != nil {
 		t.Fatalf("GetVulnerabilitiesByTarget failed: %v", err)
 	}
-	if len(byTarget) != 0 { // Target was http://example.com/api which normalizes to example.com/api
-		t.Logf("byTarget count for exact domain: %d", len(byTarget))
+	if len(byTarget) != 0 {
+		t.Fatalf("expected 0 rows for non-matching domain, got %d", len(byTarget))
 	}
 
 	byTargetAPI, err := GetVulnerabilitiesByTarget("http://example.com/api")

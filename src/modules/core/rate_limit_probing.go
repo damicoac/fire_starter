@@ -30,12 +30,6 @@ func NewRateLimitProbing(target string) *RateLimitProbing {
 	}
 }
 
-func (m *RateLimitProbing) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 const (
 	rateLimitBurstRequests    = 50

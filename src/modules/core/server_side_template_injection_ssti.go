@@ -69,12 +69,6 @@ func NewServerSideTemplateInjectionSsti(target string) *ServerSideTemplateInject
 	}
 }
 
-func (m *ServerSideTemplateInjectionSsti) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 func (m *ServerSideTemplateInjectionSsti) Execute(ctx context.Context) ([]ServerSideTemplateInjectionSstiResult, error) {
 	m.Mu.Lock()
@@ -235,6 +229,7 @@ func (m *ServerSideTemplateInjectionSsti) testVector(ctx context.Context, u *url
 		atomic.AddInt64(&m.failedProbes, 1)
 		return
 	}
+	m.BaseModule.AttachSessionCookies(req, vector)
 
 	resp, err := m.Client.Do(req)
 	if err != nil {
@@ -268,6 +263,7 @@ func (m *ServerSideTemplateInjectionSsti) testVector(ctx context.Context, u *url
 			atomic.AddInt64(&m.failedProbes, 1)
 			return
 		}
+		m.BaseModule.AttachSessionCookies(baseReq, vector)
 		baseResp, err := m.Client.Do(baseReq)
 		if err != nil {
 			atomic.AddInt64(&m.failedProbes, 1)

@@ -174,7 +174,6 @@ type Target struct {
 	Vulnerabilities []string         `json:"vulnerabilities,omitempty"`
 	Credentials     []CredentialInfo `json:"credentials,omitempty"`
 	TestCases       []TestCase       `json:"test_cases,omitempty"`
-	HTTPRequestGate map[string]bool  `json:"http_request_gate,omitempty"`
 	urlSignals      map[string]bool
 	SiteMap         *SiteMap `json:"site_map,omitempty"`
 }
@@ -335,7 +334,6 @@ func (kg *KnowledgeGraph) getOrCreateTarget(value string, targetType string) *Ta
 			Vulnerabilities: make([]string, 0),
 			Credentials:     make([]CredentialInfo, 0),
 			TestCases:       make([]TestCase, 0),
-			HTTPRequestGate: make(map[string]bool),
 			urlSignals:      make(map[string]bool),
 			SiteMap:         sm,
 		}
@@ -365,12 +363,6 @@ func (t *Target) Clone() *Target {
 	// PoC backing arrays would let clone writes reach live state.
 	for i := range tCopy.TestCases {
 		tCopy.TestCases[i].PoCs = append([]ProofOfConcept(nil), tCopy.TestCases[i].PoCs...)
-	}
-	if t.HTTPRequestGate != nil {
-		tCopy.HTTPRequestGate = make(map[string]bool, len(t.HTTPRequestGate))
-		for k, v := range t.HTTPRequestGate {
-			tCopy.HTTPRequestGate[k] = v
-		}
 	}
 	if t.urlSignals != nil {
 		tCopy.urlSignals = make(map[string]bool, len(t.urlSignals))
@@ -576,7 +568,9 @@ Output:
 
 	var extracted ExtractedIntelligence
 	if err := json.Unmarshal([]byte(rawText), &extracted); err != nil {
-		return "", "", fmt.Errorf("failed to parse sub-agent JSON: %w (raw output: %s)", err, rawText)
+		log.Warnf("Sub-agent JSON parse failed for %s on %s; falling back to structural extraction: %v", toolName, target, err)
+		kg.structuralExtract(toolName, target, payload, resultData)
+		return "Structural extraction fallback complete after sub-agent JSON parse failure.", "{}", nil
 	}
 
 	var parsedResult map[string]any
@@ -770,10 +764,6 @@ func (kg *KnowledgeGraph) structuralExtract(toolName, target string, payload map
 									kg.AddToken(target, "default", cStr)
 								}
 							}
-						case []string:
-							for _, c := range cvals {
-								kg.AddToken(target, "default", c)
-							}
 						}
 					}
 					inspect(child)
@@ -899,29 +889,16 @@ func (kg *KnowledgeGraph) filterCandidatesByScopeWithContext(ips []string, urls 
 	kg.mu.RLock()
 	defer kg.mu.RUnlock()
 
-	var domains []string
-	if len(kg.TargetDomains) > 0 {
-		domains = append([]string(nil), kg.TargetDomains...)
-	} else if kg.BaseDomain != "" {
-		domains = []string{kg.BaseDomain}
-	}
-
-	if len(domains) == 0 {
-		allowedIPs := append([]string(nil), ips...)
-		allowedURLs := append([]string(nil), urls...)
-		return allowedIPs, allowedURLs
-	}
-
 	allowedIPs := make([]string, 0, len(ips))
 	for _, ip := range ips {
-		if kg.ipAllowedByScopeLocked(ip, domains) {
+		if kg.ipAllowedLocked(ip) {
 			allowedIPs = append(allowedIPs, ip)
 		}
 	}
 
 	allowedURLs := make([]string, 0, len(urls))
 	for _, candidateURL := range urls {
-		if kg.urlAllowedByScopeLocked(candidateURL, baseCtx, domains) {
+		if kg.urlAllowedByScopeLocked(candidateURL, baseCtx) {
 			allowedURLs = append(allowedURLs, candidateURL)
 		}
 	}
@@ -933,7 +910,52 @@ func (kg *KnowledgeGraph) filterCandidatesByScope(ips []string, urls []string) (
 	return kg.filterCandidatesByScopeWithContext(ips, urls, "")
 }
 
-func (kg *KnowledgeGraph) ipAllowedByScopeLocked(ip string, domains []string) bool {
+// scopeDomainsLocked returns the configured domain scope: TargetDomains when
+// set, else BaseDomain, else nil (unrestricted engagement scope).
+func (kg *KnowledgeGraph) scopeDomainsLocked() []string {
+	if len(kg.TargetDomains) > 0 {
+		return kg.TargetDomains
+	}
+	if kg.BaseDomain != "" {
+		return []string{kg.BaseDomain}
+	}
+	return nil
+}
+
+// ipAllowedLocked reports whether ip may create or extend a target. Single
+// admission rule: Context["ip_whitelist"] (when set) must contain it, then
+// TargetDomains (or BaseDomain) must match it by pattern or allowedIPs.
+// No whitelist and no domains means unrestricted engagement scope.
+func (kg *KnowledgeGraph) ipAllowedLocked(ip string) bool {
+	if val, ok := kg.Context["ip_whitelist"]; ok {
+		var whitelist []string
+		if slice, ok := val.([]string); ok {
+			whitelist = slice
+		} else if slice, ok := val.([]any); ok {
+			for _, item := range slice {
+				if s, ok := item.(string); ok {
+					whitelist = append(whitelist, s)
+				}
+			}
+		}
+		if len(whitelist) > 0 {
+			allowed := false
+			for _, wIP := range whitelist {
+				if wIP == ip {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return false
+			}
+		}
+	}
+
+	domains := kg.scopeDomainsLocked()
+	if len(domains) == 0 {
+		return true
+	}
 	for _, pattern := range domains {
 		if pattern == "*" || MatchDomainOrIP(ip, pattern) {
 			return true
@@ -942,7 +964,7 @@ func (kg *KnowledgeGraph) ipAllowedByScopeLocked(ip string, domains []string) bo
 	return kg.allowedIPs != nil && kg.allowedIPs[ip]
 }
 
-func (kg *KnowledgeGraph) urlAllowedByScopeLocked(candidateURL string, baseCtx string, domains []string) bool {
+func (kg *KnowledgeGraph) urlAllowedByScopeLocked(candidateURL string, baseCtx string) bool {
 	normalized := ResolveAndNormalizeURL(candidateURL, baseCtx)
 	if normalized == "" {
 		return false
@@ -957,12 +979,19 @@ func (kg *KnowledgeGraph) urlAllowedByScopeLocked(candidateURL string, baseCtx s
 	}
 
 	host := strings.ToLower(parsed.Hostname())
+	// IP-literal hosts go through the same admission rule as bare IPs.
+	if net.ParseIP(host) != nil {
+		return kg.ipAllowedLocked(host)
+	}
+	domains := kg.scopeDomainsLocked()
+	if len(domains) == 0 {
+		return true
+	}
 	for _, pattern := range domains {
 		if MatchDomainOrIP(host, pattern) {
 			return true
 		}
 	}
-
 	return false
 }
 
@@ -975,8 +1004,13 @@ func (kg *KnowledgeGraph) AddAllowedIP(ip string) {
 	kg.allowedIPs[ip] = true
 }
 
-func (kg *KnowledgeGraph) ToJSON(target string) ([]byte, error) {
-	return kg.toJSONInternal(target, true, false)
+// SetTargetScope replaces the target-domain scope under kg.mu. Call this
+// instead of writing TargetDomains/BaseDomain directly (readers lock).
+func (kg *KnowledgeGraph) SetTargetScope(domains []string, base string) {
+	kg.mu.Lock()
+	defer kg.mu.Unlock()
+	kg.TargetDomains = append([]string(nil), domains...)
+	kg.BaseDomain = base
 }
 
 func (kg *KnowledgeGraph) ToJSONWithoutTestCases(target string) ([]byte, error) {
@@ -1183,58 +1217,8 @@ func (kg *KnowledgeGraph) AddIP(ip string) {
 	defer kg.triggerUpdate()
 	kg.mu.Lock()
 	defer kg.mu.Unlock()
-
-	// 1. Check if allowed by IP whitelist if it is configured
-	var ipWhitelist []string
-	if val, ok := kg.Context["ip_whitelist"]; ok {
-		if slice, ok := val.([]string); ok {
-			ipWhitelist = slice
-		} else if slice, ok := val.([]any); ok {
-			for _, item := range slice {
-				if s, ok := item.(string); ok {
-					ipWhitelist = append(ipWhitelist, s)
-				}
-			}
-		}
-	}
-
-	if len(ipWhitelist) > 0 {
-		allowed := false
-		for _, wIP := range ipWhitelist {
-			if wIP == ip {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return
-		}
-	}
-
-	// 2. Check if allowed by TargetDomains
-	domains := kg.TargetDomains
-	if len(domains) == 0 && kg.BaseDomain != "" {
-		domains = []string{kg.BaseDomain}
-	}
-
-	if len(domains) > 0 {
-		allowedByDomainOrIP := false
-		for _, pattern := range domains {
-			if pattern == "*" {
-				allowedByDomainOrIP = true
-				break
-			}
-			if MatchDomainOrIP(ip, pattern) {
-				allowedByDomainOrIP = true
-				break
-			}
-		}
-		if !allowedByDomainOrIP && kg.allowedIPs != nil && kg.allowedIPs[ip] {
-			allowedByDomainOrIP = true
-		}
-		if !allowedByDomainOrIP {
-			return
-		}
+	if !kg.ipAllowedLocked(ip) {
+		return
 	}
 
 	// Idempotence: an already-tracked IP is not a new discovery. Skip the
@@ -1288,9 +1272,12 @@ func (kg *KnowledgeGraph) EnsureTarget(value, targetType string) bool {
 }
 
 func (kg *KnowledgeGraph) AddPort(targetValue string, port int) {
-	defer kg.triggerUpdate()
 	kg.mu.Lock()
 	defer kg.mu.Unlock()
+	if !kg.ipAllowedLocked(targetValue) {
+		return
+	}
+	defer kg.triggerUpdate()
 
 	t := kg.getOrCreateTarget(targetValue, targetTypeForValue(targetValue))
 	if t == nil {
@@ -1314,32 +1301,37 @@ func (kg *KnowledgeGraph) AddPortService(targetValue string, port int, service s
 	if service == "" {
 		return
 	}
-	defer kg.triggerUpdate()
 	kg.mu.Lock()
+	if !kg.ipAllowedLocked(targetValue) {
+		kg.mu.Unlock()
+		return
+	}
 
 	t := kg.getOrCreateTarget(targetValue, targetTypeForValue(targetValue))
-	if t == nil {
-		kg.mu.Unlock()
-		return
+	changed := false
+	if t != nil && t.PortServices[port] != service {
+		if t.PortServices == nil {
+			t.PortServices = make(map[int]string)
+		}
+		t.PortServices[port] = service
+		log.Infof("KNOWLEDGE_GRAPH_UPDATE field=port_services target=%s port=%d service=%s", targetValue, port, service)
+		changed = true
 	}
-
-	if t.PortServices[port] == service {
-		kg.mu.Unlock()
-		return
-	}
-	if t.PortServices == nil {
-		t.PortServices = make(map[int]string)
-	}
-	t.PortServices[port] = service
-	log.Infof("KNOWLEDGE_GRAPH_UPDATE field=port_services target=%s port=%d service=%s", targetValue, port, service)
 	// Copy the save fields under the lock; persist outside it so the SQLite
 	// write cannot stall concurrent readers (mirrors MarkToolExecuted).
-	// Only save when the map actually changed — the dedup early-return
-	// above skips the save. The orchestration loop is single-goroutine, so
-	// no concurrent AddPortService on the same target can interleave the copy.
-	savedTarget := t.Value
-	savedServices := copyPortServices(t.PortServices)
+	// Only save when the map actually changed. The orchestration loop is
+	// single-goroutine, so no concurrent AddPortService on the same target
+	// can interleave the copy.
+	savedTarget := ""
+	var savedServices map[int]string
+	if changed && t != nil {
+		savedTarget = t.Value
+		savedServices = copyPortServices(t.PortServices)
+	}
 	kg.mu.Unlock()
+	if changed {
+		kg.triggerUpdate()
+	}
 
 	// Persistence failure never fails the run — the in-memory KG remains
 	// authoritative for this process.
@@ -1360,6 +1352,10 @@ func isStaticAssetPath(path string) bool {
 		strings.HasSuffix(path, ".woff2") || strings.HasSuffix(path, ".ico") ||
 		strings.HasSuffix(path, ".ttf") || strings.HasSuffix(path, ".eot")
 }
+
+// scopeResolver resolves hostnames during scope admission. Package-level so
+// its lookups can be bounded by a context (AddURL) instead of stalling.
+var scopeResolver = &net.Resolver{}
 
 func (kg *KnowledgeGraph) AddURL(u string, baseCtx string) {
 	hasQuerySignal := strings.Contains(u, "?") || strings.Contains(u, "=")
@@ -1406,11 +1402,13 @@ func (kg *KnowledgeGraph) AddURL(u string, baseCtx string) {
 			return
 		}
 
-		if ips, err := net.LookupIP(host); err == nil && len(ips) > 0 {
+		dnsCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if ips, err := scopeResolver.LookupIPAddr(dnsCtx, host); err == nil && len(ips) > 0 {
 			allPlaceholder := true
-			for _, ip := range ips {
-				s := ip.String()
-				if s != "0.0.0.0" && s != "::" && !ip.IsLoopback() {
+			for _, addr := range ips {
+				s := addr.IP.String()
+				if s != "0.0.0.0" && s != "::" && !addr.IP.IsLoopback() {
 					allPlaceholder = false
 					resolvedAllowedIPs = append(resolvedAllowedIPs, s)
 				}
@@ -1882,17 +1880,6 @@ func (kg *KnowledgeGraph) SetTargetPhase(targetValue string, phase Phase) {
 		log.Warnf("Failed to save target state for %s: %v", saveState.TargetDomain, err)
 	}
 	log.Infof("KNOWLEDGE_GRAPH_UPDATE field=target_phase target=%s from=%s to=%s", targetValue, previous, phase)
-}
-
-func (kg *KnowledgeGraph) GetTokens() []string {
-	kg.mu.RLock()
-	defer kg.mu.RUnlock()
-
-	var tokens []string
-	for _, t := range kg.targets {
-		tokens = append(tokens, t.Tokens...)
-	}
-	return tokens
 }
 
 func (kg *KnowledgeGraph) MarkToolExecuted(target string, toolName string) {

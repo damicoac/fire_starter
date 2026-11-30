@@ -1,6 +1,7 @@
 package mcp_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -65,6 +66,16 @@ func TestDualMCPClientAndServer(t *testing.T) {
 	for _, exp := range expectedTools {
 		if !toolMap[exp] {
 			t.Errorf("expected tool %q to be registered", exp)
+		}
+	}
+
+	// Execute/list builtin tools must advertise the registry's input schema
+	// (argument shapes previously existed only in the registry).
+	for _, name := range []string{"fire_starter_execute_module", "fire_starter_execute_tool", "fire_starter_list_modules", "fire_starter_list_tools"} {
+		for _, tDesc := range tools {
+			if tDesc.Name == name && len(tDesc.InputSchema) == 0 {
+				t.Errorf("expected tool %q to advertise an input schema", name)
+			}
 		}
 	}
 
@@ -304,5 +315,103 @@ func TestMCPClient_ConnectionClosed(t *testing.T) {
 	_, err := client.CallMethod(ctx, "test_method", nil)
 	if err == nil {
 		t.Fatal("expected error on closed connection, got nil")
+	}
+}
+
+// TestServeSTDIOStringIDRoundTrip verifies a JSON-RPC string request ID is
+// echoed verbatim in the response instead of being coerced to a number.
+func TestServeSTDIOStringIDRoundTrip(t *testing.T) {
+	kg := matrix.NewKnowledgeGraph()
+	defer kg.Close()
+	server := mcp.NewMCPServer(kg, nil, nil)
+
+	input := `{"jsonrpc":"2.0","id":"abc","method":"tools/list"}` + "\n"
+	var out bytes.Buffer
+	if err := server.ServeSTDIO(strings.NewReader(input), &out); err != nil {
+		t.Fatalf("ServeSTDIO returned error: %v", err)
+	}
+
+	var resp mcp.JSONRPCResponse
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to unmarshal response %q: %v", out.String(), err)
+	}
+	if string(resp.ID) != `"abc"` {
+		t.Fatalf("expected verbatim string id \"abc\", got %s", resp.ID)
+	}
+}
+
+// TestServeSTDIONotificationGetsNoResponse verifies a notification (request
+// without an ID) produces no response bytes at all.
+func TestServeSTDIONotificationGetsNoResponse(t *testing.T) {
+	kg := matrix.NewKnowledgeGraph()
+	defer kg.Close()
+	server := mcp.NewMCPServer(kg, nil, nil)
+
+	input := `{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n" +
+		`{"jsonrpc":"2.0","id":9,"method":"definitely_missing_method"}` + "\n"
+	var out bytes.Buffer
+	if err := server.ServeSTDIO(strings.NewReader(input), &out); err != nil {
+		t.Fatalf("ServeSTDIO returned error: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("expected exactly one response line (the notification must go unanswered), got %d: %q", len(lines), out.String())
+	}
+
+	var resp mcp.JSONRPCResponse
+	if err := json.Unmarshal([]byte(lines[0]), &resp); err != nil {
+		t.Fatalf("failed to unmarshal response %q: %v", lines[0], err)
+	}
+	if string(resp.ID) != "9" {
+		t.Fatalf("expected numeric id 9 echoed verbatim, got %s", resp.ID)
+	}
+	if resp.Error == nil || resp.Error.Code != -32601 {
+		t.Fatalf("expected method-not-found error, got %+v", resp.Error)
+	}
+}
+
+// TestServeSTDIOParseErrorEchoesRawID verifies a parse error response echoes
+// the raw request ID when one is extractable from the malformed line, and
+// omits the ID when it is not.
+func TestServeSTDIOParseErrorEchoesRawID(t *testing.T) {
+	kg := matrix.NewKnowledgeGraph()
+	defer kg.Close()
+	server := mcp.NewMCPServer(kg, nil, nil)
+
+	// A wrong-typed method makes the request unmarshal fail, but the id
+	// field itself is intact and must be echoed verbatim.
+	input := `{"jsonrpc":"2.0","id":"abc","method":123}` + "\n" +
+		`{"jsonrpc":"2.0","method":"tools/list"` + "\n"
+	var out bytes.Buffer
+	if err := server.ServeSTDIO(strings.NewReader(input), &out); err != nil {
+		t.Fatalf("ServeSTDIO returned error: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected exactly two parse-error responses, got %d: %q", len(lines), out.String())
+	}
+
+	var echoed mcp.JSONRPCResponse
+	if err := json.Unmarshal([]byte(lines[0]), &echoed); err != nil {
+		t.Fatalf("failed to unmarshal response %q: %v", lines[0], err)
+	}
+	if string(echoed.ID) != `"abc"` {
+		t.Fatalf("expected parse error to echo raw string id \"abc\", got %s", echoed.ID)
+	}
+	if echoed.Error == nil || echoed.Error.Code != -32700 {
+		t.Fatalf("expected parse error -32700, got %+v", echoed.Error)
+	}
+
+	var omitted mcp.JSONRPCResponse
+	if err := json.Unmarshal([]byte(lines[1]), &omitted); err != nil {
+		t.Fatalf("failed to unmarshal response %q: %v", lines[1], err)
+	}
+	if len(omitted.ID) != 0 {
+		t.Fatalf("expected id omitted when not extractable, got %s", omitted.ID)
+	}
+	if omitted.Error == nil || omitted.Error.Code != -32700 {
+		t.Fatalf("expected parse error -32700, got %+v", omitted.Error)
 	}
 }

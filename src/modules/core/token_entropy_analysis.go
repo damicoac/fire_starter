@@ -35,12 +35,6 @@ func NewTokenEntropyAnalysis(target string) *TokenEntropyAnalysis {
 	}
 }
 
-func (m *TokenEntropyAnalysis) SetThreads(count int) {
-	if count < 1 {
-		count = 1
-	}
-	m.MaxThreads = count
-}
 
 // calcEntropy computes Shannon entropy over runes so that multi-byte
 // characters are not mixed with a byte-based length (which would
