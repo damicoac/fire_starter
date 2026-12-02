@@ -34,6 +34,10 @@ type Config struct {
 	// verification). Empty keeps the loopback-safe default; it must be
 	// set for blind OOB testing against remote targets.
 	OOBPublicHost string `json:"oob_public_host"`
+	// FreshRun clears the target's persisted engagement state (phase,
+	// executed tools, sitemap, findings) before the run instead of
+	// resuming it. Set by the -fresh CLI flag.
+	FreshRun bool `json:"fresh_run"`
 }
 
 func DefaultConfig() Config {

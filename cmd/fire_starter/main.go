@@ -27,6 +27,7 @@ func main() {
 	mcpMode := flag.Bool("mcp", false, "Run in Model Context Protocol (MCP) server mode via STDIO")
 	insecureTLS := flag.Bool("insecure-tls", false, "Skip TLS certificate verification (for self-signed lab endpoints only)")
 	oobHost := flag.String("oob-host", "", "Public host[:port] of this scanner reachable by targets for out-of-band (OOB) callbacks; required for remote blind OOB testing")
+	fresh := flag.Bool("fresh", false, "start a clean assessment: clear persisted engagement state (phase, tools, sitemap, findings) for the target before running")
 	replayPath := flag.String("replay", "", "Path to a findings SQLite DB; re-issue stored PoC requests and report which findings still reproduce (no LLM required)")
 
 	flag.Parse()
@@ -142,6 +143,8 @@ func main() {
 	if flagSet("oob-host") {
 		cfg.OOBPublicHost = *oobHost
 	}
+
+	cfg.FreshRun = *fresh
 
 	if cfg.Verbose {
 		log.SetLevel(log.DebugLevel)

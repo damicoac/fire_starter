@@ -880,3 +880,35 @@ func LoadTargetStates() ([]StoredTargetState, error) {
 	}
 	return states, nil
 }
+
+// ResetTargetState deletes a target's persisted engagement state — its
+// target_state row, executed-payload dedupe entries, and vulnerability
+// records — in one transaction, so the next run starts the assessment clean.
+// The deletes are best-effort: any failure rolls the transaction back and
+// returns the first error. Unknown targets are a no-op.
+func ResetTargetState(targetDomain string) error {
+	db, err := getDB()
+	if err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("failed to begin reset of %s: %w", targetDomain, err)
+	}
+	if _, err := tx.Exec("DELETE FROM target_state WHERE target_domain = ?", targetDomain); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("failed to clear target_state for %s: %w", targetDomain, err)
+	}
+	if _, err := tx.Exec("DELETE FROM executed_payloads WHERE target = ?", targetDomain); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("failed to clear executed_payloads for %s: %w", targetDomain, err)
+	}
+	if _, err := tx.Exec("DELETE FROM vuln WHERE target_domain = ?", targetDomain); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("failed to clear vuln for %s: %w", targetDomain, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit reset of %s: %w", targetDomain, err)
+	}
+	return nil
+}

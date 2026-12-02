@@ -192,6 +192,13 @@ func restorePersistedTargets(env *agentEnv) {
 		log.Warnf("Failed to init SQLite database: %v", err)
 		return
 	}
+	if env.cfg.FreshRun {
+		if err := matrix.ResetTargetState(env.initialTarget); err != nil {
+			log.Warnf("Fresh run: failed to clear persisted state for %s: %v", env.initialTarget, err)
+		} else {
+			log.Infof("Fresh run: cleared persisted engagement state for %s", env.initialTarget)
+		}
+	}
 	storedStates, err := matrix.LoadTargetStates()
 	if err != nil {
 		log.Warnf("failed to load persisted target states: %v", err)
@@ -239,7 +246,7 @@ func restorePersistedTargets(env *agentEnv) {
 			env.kg.SetTargetPhase(st.TargetDomain, matrix.Phase(st.CurrentPhase))
 		}
 	}
-	log.Infof("Restored %d target state(s) from persistent storage.", len(storedStates))
+	log.Infof("Restored %d target state(s) from persistent storage. (run with -fresh to start clean)", len(storedStates))
 }
 
 // buildAllowlist seeds the IP allowlist from the configured whitelist entries,

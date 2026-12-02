@@ -885,3 +885,98 @@ func TestLogVulnerabilityUpsertPreservesResolvedStatus(t *testing.T) {
 		t.Errorf("deliberate transition did not apply: status=%q severity=%q", moved.Status, moved.Severity)
 	}
 }
+
+func TestResetTargetState(t *testing.T) {
+	tempDir := t.TempDir()
+	dbPath := filepath.Join(tempDir, "test_fire_starter.db")
+
+	ResetDBForTest()
+	_, err := InitDB(dbPath)
+	if err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	// Seed engagement state for two targets: phase/score in target_state,
+	// payload dedupe rows, and vulnerability findings.
+	for target, hash := range map[string]string{
+		"a.example.com": "hash-a",
+		"b.example.com": "hash-b",
+	} {
+		err := SaveTargetState(StoredTargetState{TargetDomain: target, Type: "url", CurrentPhase: "reconnaissance", Score: 10})
+		if err != nil {
+			t.Fatalf("SaveTargetState(%s) failed: %v", target, err)
+		}
+		err = RecordPayloadExecuted(hash, "nmap_scan", target)
+		if err != nil {
+			t.Fatalf("RecordPayloadExecuted(%s) failed: %v", target, err)
+		}
+		err = LogVulnerabilityWithStatus("vid-"+target, target, "Finding on "+target, "poc", "no", VulnerabilityStatusCandidate, VulnerabilitySeverityUnknown, VulnEvidence{})
+		if err != nil {
+			t.Fatalf("LogVulnerabilityWithStatus(%s) failed: %v", target, err)
+		}
+	}
+
+	err = ResetTargetState("a.example.com")
+	if err != nil {
+		t.Fatalf("ResetTargetState failed: %v", err)
+	}
+
+	states, err := LoadTargetStates()
+	if err != nil {
+		t.Fatalf("LoadTargetStates failed: %v", err)
+	}
+	if len(states) != 1 || states[0].TargetDomain != "b.example.com" {
+		t.Fatalf("expected only b.example.com in target_state, got %#v", states)
+	}
+
+	executed, err := IsPayloadExecuted("hash-a", "a.example.com")
+	if err != nil {
+		t.Fatalf("IsPayloadExecuted(a) failed: %v", err)
+	}
+	if executed {
+		t.Errorf("expected a.example.com payload row deleted")
+	}
+	executed, err = IsPayloadExecuted("hash-b", "b.example.com")
+	if err != nil {
+		t.Fatalf("IsPayloadExecuted(b) failed: %v", err)
+	}
+	if !executed {
+		t.Errorf("expected b.example.com payload row intact")
+	}
+
+	aVulns, err := GetVulnerabilitiesByTarget("a.example.com")
+	if err != nil {
+		t.Fatalf("GetVulnerabilitiesByTarget(a) failed: %v", err)
+	}
+	if len(aVulns) != 0 {
+		t.Errorf("expected a.example.com vuln rows deleted, got %#v", aVulns)
+	}
+	bVulns, err := GetVulnerabilitiesByTarget("b.example.com")
+	if err != nil {
+		t.Fatalf("GetVulnerabilitiesByTarget(b) failed: %v", err)
+	}
+	if len(bVulns) != 1 || bVulns[0].TargetDomain != "b.example.com" {
+		t.Errorf("expected b.example.com vuln row intact, got %#v", bVulns)
+	}
+
+	// Resetting an unknown target is a no-op and must not error or delete
+	// anything.
+	err = ResetTargetState("missing.example.com")
+	if err != nil {
+		t.Fatalf("ResetTargetState(missing) failed: %v", err)
+	}
+	states, err = LoadTargetStates()
+	if err != nil {
+		t.Fatalf("LoadTargetStates after no-op reset failed: %v", err)
+	}
+	if len(states) != 1 || states[0].TargetDomain != "b.example.com" {
+		t.Fatalf("no-op reset changed target_state, got %#v", states)
+	}
+	bVulns, err = GetVulnerabilitiesByTarget("b.example.com")
+	if err != nil {
+		t.Fatalf("GetVulnerabilitiesByTarget(b) after no-op reset failed: %v", err)
+	}
+	if len(bVulns) != 1 {
+		t.Errorf("no-op reset deleted b.example.com vuln rows, got %#v", bVulns)
+	}
+}

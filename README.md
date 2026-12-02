@@ -92,6 +92,7 @@ go build -o fire_starter ./cmd/fire_starter
 - `-efficiency=false`: disable aggressive target triage; efficiency mode defaults to enabled
 - `-insecure-tls`: skip TLS certificate verification (for self-signed lab endpoints only)
 - `-oob-host <host[:port]>`: public host of this scanner reachable by targets for out-of-band (OOB) callbacks. Defaults to loopback-safe behavior; required for blind SSRF/SSTI/XXE testing against remote targets, where the target must be able to reach the scanner's callback listener (e.g. via port forwarding or DNS pointing at the scanner). Can also be set via `oob_public_host` in the config file.
+- `-fresh`: start a clean assessment: clear the target's persisted engagement state (phase, executed tools, sitemap, findings) before running. Default behavior resumes the previous run.
 - `-replay <db-path>`: replay stored finding evidence against live targets and write `fire_starter_replay.md` (verdicts: unchanged/changed/unreachable/no-evidence). Requires no provider or model; mutually exclusive with `-target`.
 
 ## TUI navigation
