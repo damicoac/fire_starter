@@ -37,7 +37,8 @@ func (i targetItem) Description() string { return "" }
 func (i targetItem) FilterValue() string { return i.target.Value }
 
 // renderTargetRow renders one dense list line for a target:
-// host │ phase │ score │ port/vuln/cred/token counters.
+// phase │ host │ score │ port/vuln/cred/token counters. The phase badge
+// leads so it survives row truncation on narrow list panes.
 func renderTargetRow(t KGTarget) string {
 	nameColor := lipgloss.Color("33")
 	if t.Type == "ip" {
@@ -52,8 +53,8 @@ func renderTargetRow(t KGTarget) string {
 
 	sep := mutedStyle.Render("│")
 	parts := []string{
-		host,
 		phaseBadge(t.CurrentPhase),
+		host,
 		mutedStyle.Render(fmt.Sprintf("score %d", t.Score)),
 		countBadge("P", len(t.OpenPorts), lipgloss.Color("33")),
 		countBadge("V", vulnCount, lipgloss.Color("196")),

@@ -17,7 +17,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/reflow/wordwrap"
 )
 
 type LogMsg struct {
@@ -292,7 +291,7 @@ func (m *Model) refreshTab() {
 	case tabFindings:
 		m.syncFindingsDetail()
 	case tabReport:
-		m.reportViewport.SetContent(m.reportText())
+		m.refreshReport()
 	}
 }
 
@@ -303,7 +302,7 @@ func (m *Model) syncInspector() {
 		m.inspectorViewport.SetContent(mutedStyle.Render(noTargetsEmptyState))
 		return
 	}
-	m.inspectorViewport.SetContent(renderInspector(item.target, m.revealSecrets, m.inspectorViewport.Width))
+	m.inspectorViewport.SetContent(hardWrap(renderInspector(item.target, m.revealSecrets, m.inspectorViewport.Width), m.inspectorViewport.Width))
 }
 
 // syncNodeDetail renders the selected site row into the detail viewport.
@@ -313,7 +312,7 @@ func (m *Model) syncNodeDetail() {
 		m.nodeDetailViewport.SetContent(mutedStyle.Render(noSitemapEmptyState))
 		return
 	}
-	m.nodeDetailViewport.SetContent(renderNodeDetail(row, m.nodeDetailViewport.Width))
+	m.nodeDetailViewport.SetContent(hardWrap(renderNodeDetail(row, m.nodeDetailViewport.Width), m.nodeDetailViewport.Width))
 }
 
 // syncFindingsDetail renders the selected finding into the detail viewport.
@@ -324,14 +323,14 @@ func (m *Model) syncFindingsDetail() {
 		return
 	}
 	cur := max(0, min(m.findingsTable.Cursor(), len(rows)-1))
-	m.findingsDetail.SetContent(renderFindingDetail(rows[cur], m.findingsDetail.Width))
+	m.findingsDetail.SetContent(hardWrap(renderFindingDetail(rows[cur], m.findingsDetail.Width), m.findingsDetail.Width))
 }
 
 // resize sizes every component for the new terminal geometry.
 func (m *Model) resize(width, height int) {
 	m.width = width
 	m.height = height
-	m.contentHeight = max(3, height-5) // top bar, tab bar, help line, pane borders
+	m.contentHeight = max(3, height-6) // 2-line top bar, tab bar, help line, pane borders
 	innerW := max(20, width-4)         // pane border (2) + padding (2)
 
 	if !m.ready {
@@ -383,7 +382,7 @@ func (m *Model) resize(width, height int) {
 	// Report: full width, re-rendered only when the width changed.
 	m.reportViewport.Width = innerW
 	m.reportViewport.Height = m.contentHeight
-	m.reportViewport.SetContent(m.reportText())
+	m.refreshReport()
 }
 
 // handleKey routes a key press: global keys first, then per-tab delegation.
@@ -417,6 +416,27 @@ func (m *Model) handleKey(msg tea.KeyMsg) []tea.Cmd {
 	case "?":
 		m.showHelp = true
 		return nil
+	case "f":
+		switch m.activeLogFilter {
+		case LogCategoryGeneral:
+			m.activeLogFilter = LogCategoryTools
+		case LogCategoryTools:
+			m.activeLogFilter = LogCategoryChat
+		case LogCategoryChat:
+			m.activeLogFilter = LogCategoryErrors
+		default:
+			m.activeLogFilter = LogCategoryGeneral
+		}
+		if m.activeTab == tabLogs && m.ready {
+			m.refreshLogs(false)
+		}
+		return nil
+	case "g":
+		m.collapsedSummaries = !m.collapsedSummaries
+		if m.activeTab == tabLogs && m.ready {
+			m.refreshLogs(false)
+		}
+		return nil
 	}
 
 	var cmds []tea.Cmd
@@ -424,21 +444,6 @@ func (m *Model) handleKey(msg tea.KeyMsg) []tea.Cmd {
 	switch m.activeTab {
 	case tabLogs:
 		switch msg.String() {
-		case "f":
-			switch m.activeLogFilter {
-			case LogCategoryGeneral:
-				m.activeLogFilter = LogCategoryTools
-			case LogCategoryTools:
-				m.activeLogFilter = LogCategoryChat
-			case LogCategoryChat:
-				m.activeLogFilter = LogCategoryErrors
-			default:
-				m.activeLogFilter = LogCategoryGeneral
-			}
-			m.refreshLogs(false)
-		case "g":
-			m.collapsedSummaries = !m.collapsedSummaries
-			m.refreshLogs(false)
 		case "up", "k":
 			m.logsViewport.LineUp(1)
 		case "down", "j":
@@ -534,7 +539,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.visibleLogs = nil
 		}
 		formatted := formatLogText(msg.Entry, m.collapsedSummaries)
-		wrapped := wordwrap.String(formatted, m.logsViewport.Width)
+		wrapped := wrapLogLine(formatted, m.logsViewport.Width)
 		if len(m.visibleLogs) >= maxLogs {
 			copy(m.visibleLogs, m.visibleLogs[1:])
 			m.visibleLogs[len(m.visibleLogs)-1] = wrapped
@@ -591,7 +596,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.refreshLogs(true)
 			}
 		}
-		m.reportViewport.SetContent(m.reportText())
+		m.refreshReport()
 		m.reportViewport.GotoTop()
 
 	case spinner.TickMsg:
@@ -668,16 +673,18 @@ func (m Model) topBarView() string {
 	targets := statusStyle.Render(fmt.Sprintf("Targets %d", len(m.kgTargets)))
 
 	sep := mutedStyle.Render("│")
-	parts := joinNonEmpty([]string{
+	line1 := joinNonEmpty([]string{
 		title,
 		status,
 		elapsed,
 		targets,
 		severityBadgesSummary(m.kgTargets),
-		phaseBreakdown(m.kgTargets),
 	}, " "+sep+" ")
+	// Two always-visible lines: the summary on top and the phase breakdown
+	// alone below, so phases are never truncated away.
 	// width-2: footerStyle adds one cell of padding on each side.
-	return footerStyle.Render(truncateEllipsis(parts, max(1, m.width-2)))
+	return footerStyle.Render(truncateEllipsis(line1, max(1, m.width-2))) + "\n" +
+		footerStyle.Render(truncateEllipsis(phaseBreakdown(m.kgTargets), max(1, m.width-2)))
 }
 
 func (m Model) tabBarSegments() []string {
@@ -720,8 +727,12 @@ func (m Model) tabAt(x, y int) (tab, bool) {
 }
 
 func (m Model) logsPaneView() string {
+	groupState := "expanded"
+	if m.collapsedSummaries {
+		groupState = "grouped"
+	}
 	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86")).Render(
-		fmt.Sprintf(" Execution Log — filter: %s", m.logFilterLabel()))
+		fmt.Sprintf(" Execution Log — filter: %s · %s", m.logFilterLabel(), groupState))
 	scrollStr := fmt.Sprintf(" %3.0f%% ", m.logsViewport.ScrollPercent()*100)
 	if m.logsViewport.TotalLineCount() <= m.logsViewport.Height {
 		scrollStr = " 100% "
@@ -758,7 +769,7 @@ func (m Model) tabContentView() string {
 
 	case tabFindings:
 		tableBody := lipgloss.JoinVertical(lipgloss.Left,
-			findingsHeader(m.kgTargets, m.findingsStatusFilter),
+			truncateEllipsis(findingsHeader(m.kgTargets, m.findingsStatusFilter), max(1, m.width-4)),
 			m.findingsTable.View(),
 		)
 		return lipgloss.JoinVertical(lipgloss.Left,

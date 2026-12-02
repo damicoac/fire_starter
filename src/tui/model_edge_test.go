@@ -179,8 +179,14 @@ func TestTopBarNeverExceedsTerminalWidth(t *testing.T) {
 	if w := lipgloss.Width(bar); w > m.width {
 		t.Fatalf("top bar width %d exceeds %d", w, m.width)
 	}
-	if lipgloss.Height(bar) != 1 {
-		t.Fatalf("top bar height = %d, want 1", lipgloss.Height(bar))
+	lines := strings.Split(bar, "\n")
+	if len(lines) != 2 {
+		t.Fatalf("top bar lines = %d, want 2:\n%s", len(lines), bar)
+	}
+	// Line 2 carries the phase breakdown alone so it is never truncated away.
+	wantPhase := phaseShortName(phaseOrder[0])
+	if !strings.Contains(lines[1], wantPhase) {
+		t.Fatalf("top bar line 2 missing phase badge %q: %q", wantPhase, lines[1])
 	}
 	if h := lipgloss.Height(m.View()); h != m.height {
 		t.Fatalf("view height = %d, want %d", h, m.height)
@@ -256,4 +262,37 @@ func kgJSONFor(targets []KGTarget) []byte {
 	}
 	b.WriteString(`}}`)
 	return []byte(b.String())
+}
+
+// TestLongTokensStayWithinViewport seeds unbroken 300-character tokens into
+// the logs, a finding, and the final report, then asserts every rendered
+// line stays within the terminal width so the panes cannot soft-wrap past
+// the screen edge.
+func TestLongTokensStayWithinViewport(t *testing.T) {
+	longToken := strings.Repeat("x", 300)
+	m := seededModel(t)
+
+	kgJSON := fmt.Sprintf(`{"targets":{"payload.example.com":{"value":"payload.example.com","type":"url","score":5,"current_phase":"exploitation"}},"vulnerability_records":[{"TargetDomain":"payload.example.com","Finding":"leaked %s","Status":"confirmed","Severity":"critical"}]}`, longToken)
+	updated, _ := m.Update(KGUpdateMsg{Data: []byte(kgJSON)})
+	m = updated.(Model)
+
+	updated, _ = m.Update(LogMsg{Entry: LogEntry{Category: LogCategoryGeneral, Text: "token " + longToken}})
+	m = updated.(Model)
+
+	updated, _ = m.Update(AgentFinishedMsg{Report: "## Long\n\n" + longToken})
+	m = updated.(Model)
+
+	for _, key := range []string{"1", "2", "4", "5"} {
+		updated, _ := m.Update(keyMsg(key))
+		m = updated.(Model)
+		view := m.View()
+		if h := lipgloss.Height(view); h != m.height {
+			t.Errorf("tab %q view height = %d, want %d", key, h, m.height)
+		}
+		for _, line := range strings.Split(view, "\n") {
+			if w := lipgloss.Width(line); w > m.width {
+				t.Errorf("tab %q line width %d exceeds %d: %q", key, w, m.width, line)
+			}
+		}
+	}
 }

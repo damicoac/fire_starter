@@ -48,3 +48,9 @@ func (m *Model) reportText() string {
 	}
 	return out
 }
+
+// refreshReport sets the report viewport content, hard-wrapped to the
+// viewport width so long unbroken tokens cannot shear the pane off screen.
+func (m *Model) refreshReport() {
+	m.reportViewport.SetContent(hardWrap(m.reportText(), max(1, m.reportViewport.Width)))
+}

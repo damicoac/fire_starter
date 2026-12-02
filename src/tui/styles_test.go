@@ -68,3 +68,51 @@ func TestPaneBorderActiveColor(t *testing.T) {
 		t.Fatalf("paneBorder colors active=%v inactive=%v, want 205/238", active, inactive)
 	}
 }
+
+func TestBadgeTextForeground(t *testing.T) {
+	// Bright backgrounds get dark text, no white foreground anywhere.
+	for _, tc := range []struct {
+		name  string
+		badge string
+	}{
+		{"severity medium (226)", severityBadge("medium")},
+		{"status candidate (226)", statusBadge("candidate")},
+		{"phase reporting (46)", phaseBadge("reporting")},
+		{"phase pre-engagement (245)", phaseBadge("pre-engagement")},
+		{"count bg 226", countBadge("x", 1, lipgloss.Color("226"))},
+		{"count bg 220", countBadge("x", 1, lipgloss.Color("220"))},
+		{"count bg 214", countBadge("x", 1, lipgloss.Color("214"))},
+		{"count bg 46", countBadge("x", 1, lipgloss.Color("46"))},
+		{"count bg 245", countBadge("x", 1, lipgloss.Color("245"))},
+	} {
+		// lipgloss's ANSI256 profile reduces color "0" to the base SGR code
+		// 30 (black), so the dark foreground renders as ";30;" or "[30;"
+		// merged with the background params.
+		hasDark := strings.Contains(tc.badge, ";30;") || strings.Contains(tc.badge, "[30;")
+		if !hasDark {
+			t.Errorf("%s missing dark foreground (30): %q", tc.name, tc.badge)
+		}
+		if strings.Contains(tc.badge, "38;5;255") {
+			t.Errorf("%s still carries white foreground 38;5;255: %q", tc.name, tc.badge)
+		}
+	}
+
+	// Dark backgrounds keep white text.
+	if badge := severityBadge("critical"); !strings.Contains(badge, "38;5;255") {
+		t.Errorf("severityBadge(critical) lost white foreground: %q", badge)
+	}
+	if badge := severityBadge("high"); !strings.Contains(badge, "38;5;255") {
+		t.Errorf("severityBadge(high) lost white foreground: %q", badge)
+	}
+	if badge := statusBadge("disproven"); !strings.Contains(badge, "38;5;255") {
+		t.Errorf("statusBadge(disproven) lost white foreground: %q", badge)
+	}
+	if badge := countBadge("x", 1, lipgloss.Color("196")); !strings.Contains(badge, "38;5;255") {
+		t.Errorf("countBadge bg 196 lost white foreground: %q", badge)
+	}
+
+	// Unknown severities/statuses fall back to 240, which stays white.
+	if badgeTextForeground(lipgloss.Color("240")) != lipgloss.Color("255") {
+		t.Errorf("badgeTextForeground(240) = %v, want 255", badgeTextForeground(lipgloss.Color("240")))
+	}
+}

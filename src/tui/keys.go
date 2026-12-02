@@ -43,7 +43,7 @@ func defaultKeys() keyMap {
 
 // ShortHelp is the one-line key hint shown in the footer.
 func (k keyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.TabCycle, k.Up, k.Down, k.Help, k.Quit}
+	return []key.Binding{k.TabCycle, k.Up, k.Down, k.LogFilter, k.LogGroup, k.Help, k.Quit}
 }
 
 // FullHelp is the expanded help shown in the "?" overlay.

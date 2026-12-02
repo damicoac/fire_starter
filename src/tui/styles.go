@@ -50,16 +50,27 @@ func phaseShortName(phase string) string {
 	}
 }
 
+// badgeTextForeground picks a readable text color for a badge background:
+// bright fills get dark text, the rest keep white.
+func badgeTextForeground(bg lipgloss.Color) lipgloss.Color {
+	switch string(bg) {
+	case "46", "214", "220", "226", "245":
+		return lipgloss.Color("0")
+	default:
+		return lipgloss.Color("255")
+	}
+}
+
 func phaseBadge(phase string) string {
 	color := lipgloss.Color("214")
 	if c, ok := phaseColors[phase]; ok {
 		color = c
 	}
-	return lipgloss.NewStyle().Foreground(lipgloss.Color("255")).Background(color).Bold(true).Padding(0, 1).Render(phaseShortName(phase))
+	return lipgloss.NewStyle().Foreground(badgeTextForeground(color)).Background(color).Bold(true).Padding(0, 1).Render(phaseShortName(phase))
 }
 
 func countBadge(label string, count int, color lipgloss.Color) string {
-	return lipgloss.NewStyle().Foreground(lipgloss.Color("255")).Background(color).Padding(0, 1).Render(fmt.Sprintf("%s %d", label, count))
+	return lipgloss.NewStyle().Foreground(badgeTextForeground(color)).Background(color).Padding(0, 1).Render(fmt.Sprintf("%s %d", label, count))
 }
 
 // severityColors is the shared severity palette used by badges, table cells,
@@ -80,7 +91,8 @@ func severityColor(sev string) lipgloss.Color {
 }
 
 func severityBadge(sev string) string {
-	return lipgloss.NewStyle().Foreground(lipgloss.Color("255")).Background(severityColor(sev)).Bold(true).Padding(0, 1).Render(severityLabel(sev))
+	color := severityColor(sev)
+	return lipgloss.NewStyle().Foreground(badgeTextForeground(color)).Background(color).Bold(true).Padding(0, 1).Render(severityLabel(sev))
 }
 
 // severityLabel normalizes a severity string for palette lookup and display.
@@ -122,5 +134,5 @@ func statusBadge(status string) string {
 	if c, ok := statusColors[label]; ok {
 		color = c
 	}
-	return lipgloss.NewStyle().Foreground(lipgloss.Color("255")).Background(color).Padding(0, 1).Render(label)
+	return lipgloss.NewStyle().Foreground(badgeTextForeground(color)).Background(color).Padding(0, 1).Render(label)
 }

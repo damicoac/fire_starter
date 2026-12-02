@@ -335,3 +335,45 @@ func TestKGUpdatePreservesSelections(t *testing.T) {
 		t.Fatalf("findings rows not refreshed on KG update")
 	}
 }
+
+func TestLogFilterAndGroupKeysAreGlobal(t *testing.T) {
+	m := seededModel(t)
+
+	// f cycles the log filter while another tab is active.
+	updated, _ := m.Update(keyMsg("3")) // sitemap
+	m = updated.(Model)
+	updated, _ = m.Update(keyMsg("f"))
+	m = updated.(Model)
+	if m.activeLogFilter != LogCategoryTools {
+		t.Fatalf("f on sitemap: activeLogFilter = %v, want tools", m.activeLogFilter)
+	}
+
+	// g toggles summary grouping while another tab is active.
+	updated, _ = m.Update(keyMsg("g"))
+	m = updated.(Model)
+	if m.collapsedSummaries {
+		t.Fatalf("g on sitemap did not toggle collapsedSummaries")
+	}
+
+	// The logs pane reflects both states once its tab is active again.
+	updated, _ = m.Update(keyMsg("1"))
+	m = updated.(Model)
+	view := m.View()
+	if !strings.Contains(view, "filter: Tools") {
+		t.Errorf("logs pane missing filter state:\n%s", view)
+	}
+	if !strings.Contains(view, "expanded") {
+		t.Errorf("logs pane missing expanded group state:\n%s", view)
+	}
+}
+
+func TestShortHelpShowsLogHints(t *testing.T) {
+	m := seededModel(t)
+	view := m.View()
+	if !strings.Contains(view, "log filter") {
+		t.Errorf("footer missing f hint:\n%s", view)
+	}
+	if !strings.Contains(view, "group summaries") {
+		t.Errorf("footer missing g hint:\n%s", view)
+	}
+}

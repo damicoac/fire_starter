@@ -47,6 +47,12 @@ func TestRenderTargetRowContainsHostAndCounts(t *testing.T) {
 		t.Errorf("renderTargetRow separator count = %d, want 6", strings.Count(row, "│"))
 	}
 
+	// The phase badge leads the row so it survives narrow-pane truncation.
+	phaseIdx, hostIdx := strings.Index(row, "Exploit"), strings.Index(row, "web.example.com")
+	if phaseIdx < 0 || phaseIdx > hostIdx {
+		t.Errorf("phase badge not before host: phase@%d host@%d in %q", phaseIdx, hostIdx, row)
+	}
+
 	// ip type renders with the 46 name color.
 	ipRow := renderTargetRow(KGTarget{Value: "10.0.0.5", Type: "ip", CurrentPhase: "reconnaissance"})
 	if !strings.Contains(ipRow, "38;5;46") {
