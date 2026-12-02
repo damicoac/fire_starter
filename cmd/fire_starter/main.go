@@ -144,7 +144,9 @@ func main() {
 		cfg.OOBPublicHost = *oobHost
 	}
 
-	cfg.FreshRun = *fresh
+	if flagSet("fresh") {
+		cfg.FreshRun = *fresh
+	}
 
 	if cfg.Verbose {
 		log.SetLevel(log.DebugLevel)

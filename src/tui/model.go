@@ -330,7 +330,7 @@ func (m *Model) syncFindingsDetail() {
 func (m *Model) resize(width, height int) {
 	m.width = width
 	m.height = height
-	m.contentHeight = max(3, height-6) // 2-line top bar, tab bar, help line, pane borders
+	m.contentHeight = max(2, height-6) // 2-line top bar, tab bar, help line, pane borders
 	innerW := max(20, width-4)         // pane border (2) + padding (2)
 
 	if !m.ready {
@@ -732,17 +732,21 @@ func (m Model) logsPaneView() string {
 		groupState = "grouped"
 	}
 	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86")).Render(
-		fmt.Sprintf(" Execution Log — filter: %s · %s", m.logFilterLabel(), groupState))
+		truncateEllipsis(fmt.Sprintf(" Execution Log — filter: %s · %s", m.logFilterLabel(), groupState), m.logsViewport.Width))
 	scrollStr := fmt.Sprintf(" %3.0f%% ", m.logsViewport.ScrollPercent()*100)
 	if m.logsViewport.TotalLineCount() <= m.logsViewport.Height {
 		scrollStr = " 100% "
 	}
 	status := lipgloss.NewStyle().Width(m.logsViewport.Width).Align(lipgloss.Right).Foreground(lipgloss.Color("240")).Render(scrollStr)
-	body := lipgloss.JoinVertical(lipgloss.Left,
-		title,
-		lipgloss.NewStyle().Height(m.logsViewport.Height).Render(m.logsViewport.View()),
-		status,
-	)
+	bodyLines := make([]string, 0, 3)
+	if m.contentHeight >= 3 {
+		bodyLines = append(bodyLines, title)
+	}
+	bodyLines = append(bodyLines, lipgloss.NewStyle().Height(m.logsViewport.Height).Render(m.logsViewport.View()))
+	if m.contentHeight >= 3 {
+		bodyLines = append(bodyLines, status)
+	}
+	body := lipgloss.JoinVertical(lipgloss.Left, bodyLines...)
 	return paneBorder(true).Padding(0, 1).Render(body)
 }
 
@@ -802,6 +806,9 @@ func (m Model) View() string {
 		m.tabBarView(),
 		footerStyle.Render(m.help.View(m.keys)),
 	)
+	// The view must be exactly the screen: pad short compositions and clip
+	// any residual overflow so the terminal never scrolls the top away.
+	view = lipgloss.NewStyle().Height(m.height).MaxHeight(m.height).Render(view)
 	if m.showHelp {
 		view = m.helpOverlay(view)
 	}

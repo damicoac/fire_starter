@@ -896,17 +896,23 @@ func TestResetTargetState(t *testing.T) {
 		t.Fatalf("InitDB failed: %v", err)
 	}
 
-	// Seed engagement state for two targets: phase/score in target_state,
-	// payload dedupe rows, and vulnerability findings.
-	for target, hash := range map[string]string{
-		"a.example.com": "hash-a",
-		"b.example.com": "hash-b",
-	} {
+	// Seed every key form a payload can record: the a-family shares one
+	// host stored as an origin URL, a bare host, and a subpage URL; b is
+	// the untouched control; c is cleared from its bare-host form against
+	// a scheme-carrying stored row.
+	seeds := []string{
+		"http://a.example.com",
+		"a.example.com",
+		"http://a.example.com/login",
+		"b.example.com",
+		"http://c.example.com/x",
+	}
+	for _, target := range seeds {
 		err := SaveTargetState(StoredTargetState{TargetDomain: target, Type: "url", CurrentPhase: "reconnaissance", Score: 10})
 		if err != nil {
 			t.Fatalf("SaveTargetState(%s) failed: %v", target, err)
 		}
-		err = RecordPayloadExecuted(hash, "nmap_scan", target)
+		err = RecordPayloadExecuted("hash-"+target, "nmap_scan", target)
 		if err != nil {
 			t.Fatalf("RecordPayloadExecuted(%s) failed: %v", target, err)
 		}
@@ -916,48 +922,58 @@ func TestResetTargetState(t *testing.T) {
 		}
 	}
 
-	err = ResetTargetState("a.example.com")
-	if err != nil {
-		t.Fatalf("ResetTargetState failed: %v", err)
+	remainingTargets := func() map[string]bool {
+		states, err := LoadTargetStates()
+		if err != nil {
+			t.Fatalf("LoadTargetStates failed: %v", err)
+		}
+		set := make(map[string]bool, len(states))
+		for _, st := range states {
+			set[st.TargetDomain] = true
+		}
+		return set
+	}
+	expectSeeds := func(want map[string]bool) {
+		t.Helper()
+		for _, target := range seeds {
+			executed, err := IsPayloadExecuted("hash-"+target, target)
+			if err != nil {
+				t.Fatalf("IsPayloadExecuted(%s) failed: %v", target, err)
+			}
+			vulns, err := GetVulnerabilitiesByTarget(target)
+			if err != nil {
+				t.Fatalf("GetVulnerabilitiesByTarget(%s) failed: %v", target, err)
+			}
+			if want[target] && (!executed || len(vulns) != 1) {
+				t.Errorf("expected %s intact in all three tables (payload=%v vulns=%d)", target, executed, len(vulns))
+			}
+			if !want[target] && (executed || len(vulns) != 0) {
+				t.Errorf("expected %s cleared from all three tables (payload=%v vulns=%d)", target, executed, len(vulns))
+			}
+		}
 	}
 
-	states, err := LoadTargetStates()
+	// Clearing by the origin URL must take the whole a-family with it in
+	// every table, and leave b and c alone.
+	err = ResetTargetState("http://a.example.com")
 	if err != nil {
-		t.Fatalf("LoadTargetStates failed: %v", err)
+		t.Fatalf("ResetTargetState(http://a.example.com) failed: %v", err)
 	}
-	if len(states) != 1 || states[0].TargetDomain != "b.example.com" {
-		t.Fatalf("expected only b.example.com in target_state, got %#v", states)
+	if got := remainingTargets(); !got["b.example.com"] || !got["http://c.example.com/x"] ||
+		got["http://a.example.com"] || got["a.example.com"] || got["http://a.example.com/login"] {
+		t.Fatalf("unexpected target_state survivors: %v", got)
 	}
+	expectSeeds(map[string]bool{"b.example.com": true, "http://c.example.com/x": true})
 
-	executed, err := IsPayloadExecuted("hash-a", "a.example.com")
+	// Bare-host form clears scheme-carrying rows for the same host.
+	err = ResetTargetState("c.example.com")
 	if err != nil {
-		t.Fatalf("IsPayloadExecuted(a) failed: %v", err)
+		t.Fatalf("ResetTargetState(c.example.com) failed: %v", err)
 	}
-	if executed {
-		t.Errorf("expected a.example.com payload row deleted")
+	if got := remainingTargets(); len(got) != 1 || !got["b.example.com"] {
+		t.Fatalf("expected only b.example.com to survive, got %v", got)
 	}
-	executed, err = IsPayloadExecuted("hash-b", "b.example.com")
-	if err != nil {
-		t.Fatalf("IsPayloadExecuted(b) failed: %v", err)
-	}
-	if !executed {
-		t.Errorf("expected b.example.com payload row intact")
-	}
-
-	aVulns, err := GetVulnerabilitiesByTarget("a.example.com")
-	if err != nil {
-		t.Fatalf("GetVulnerabilitiesByTarget(a) failed: %v", err)
-	}
-	if len(aVulns) != 0 {
-		t.Errorf("expected a.example.com vuln rows deleted, got %#v", aVulns)
-	}
-	bVulns, err := GetVulnerabilitiesByTarget("b.example.com")
-	if err != nil {
-		t.Fatalf("GetVulnerabilitiesByTarget(b) failed: %v", err)
-	}
-	if len(bVulns) != 1 || bVulns[0].TargetDomain != "b.example.com" {
-		t.Errorf("expected b.example.com vuln row intact, got %#v", bVulns)
-	}
+	expectSeeds(map[string]bool{"b.example.com": true})
 
 	// Resetting an unknown target is a no-op and must not error or delete
 	// anything.
@@ -965,18 +981,8 @@ func TestResetTargetState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResetTargetState(missing) failed: %v", err)
 	}
-	states, err = LoadTargetStates()
-	if err != nil {
-		t.Fatalf("LoadTargetStates after no-op reset failed: %v", err)
+	if got := remainingTargets(); len(got) != 1 || !got["b.example.com"] {
+		t.Fatalf("no-op reset changed target_state, got %v", got)
 	}
-	if len(states) != 1 || states[0].TargetDomain != "b.example.com" {
-		t.Fatalf("no-op reset changed target_state, got %#v", states)
-	}
-	bVulns, err = GetVulnerabilitiesByTarget("b.example.com")
-	if err != nil {
-		t.Fatalf("GetVulnerabilitiesByTarget(b) after no-op reset failed: %v", err)
-	}
-	if len(bVulns) != 1 {
-		t.Errorf("no-op reset deleted b.example.com vuln rows, got %#v", bVulns)
-	}
+	expectSeeds(map[string]bool{"b.example.com": true})
 }

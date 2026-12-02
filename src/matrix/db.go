@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -882,33 +883,102 @@ func LoadTargetStates() ([]StoredTargetState, error) {
 }
 
 // ResetTargetState deletes a target's persisted engagement state — its
-// target_state row, executed-payload dedupe entries, and vulnerability
+// target_state rows, executed-payload dedupe entries, and vulnerability
 // records — in one transaction, so the next run starts the assessment clean.
-// The deletes are best-effort: any failure rolls the transaction back and
-// returns the first error. Unknown targets are a no-op.
+// Target keys are stored verbatim as payload tools recorded them, so the
+// delete matches every key form of the target (bare host, origin URL,
+// subpage URL). The deletes are best-effort: any failure rolls the
+// transaction back and returns the first error. Unknown targets are a
+// no-op. Table and column names come solely from fixed call sites (SQL
+// identifiers cannot bind).
 func ResetTargetState(targetDomain string) error {
 	db, err := getDB()
 	if err != nil {
 		return err
 	}
+	exact, prefixes := targetKeyVariants(targetDomain)
+
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("failed to begin reset of %s: %w", targetDomain, err)
 	}
-	if _, err := tx.Exec("DELETE FROM target_state WHERE target_domain = ?", targetDomain); err != nil {
-		_ = tx.Rollback()
-		return fmt.Errorf("failed to clear target_state for %s: %w", targetDomain, err)
-	}
-	if _, err := tx.Exec("DELETE FROM executed_payloads WHERE target = ?", targetDomain); err != nil {
-		_ = tx.Rollback()
-		return fmt.Errorf("failed to clear executed_payloads for %s: %w", targetDomain, err)
-	}
-	if _, err := tx.Exec("DELETE FROM vuln WHERE target_domain = ?", targetDomain); err != nil {
-		_ = tx.Rollback()
-		return fmt.Errorf("failed to clear vuln for %s: %w", targetDomain, err)
+	for _, table := range []struct{ name, column string }{
+		{"target_state", "target_domain"},
+		{"executed_payloads", "target"},
+		{"vuln", "target_domain"},
+	} {
+		where, args := targetMatchClause(table.column, exact, prefixes)
+		if _, err := tx.Exec("DELETE FROM "+table.name+" WHERE "+where, args...); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("failed to clear %s for %s: %w", table.name, targetDomain, err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("failed to commit reset of %s: %w", targetDomain, err)
 	}
 	return nil
+}
+
+// targetKeyVariants returns the identity forms a target may be stored under:
+// exact key values and escaped LIKE prefix patterns (without the intentional
+// trailing %; pair each with `LIKE ? ESCAPE '\'`). Keys are stored verbatim
+// as payload targets, so one host can appear as a bare host
+// ("a.example.com"), an origin URL ("http://a.example.com"), or a subpage
+// URL ("http://a.example.com/login").
+func targetKeyVariants(target string) (exact []string, prefixes []string) {
+	raw := strings.TrimSpace(target)
+	exact = append(exact, raw)
+
+	if u, err := url.Parse(raw); err == nil && u.Host != "" {
+		// Scheme-carrying target: also match rows stored under the bare
+		// hostname (port stripped), and everything recorded under that
+		// origin (subpage URLs; the trailing % covers ports and paths).
+		if host := u.Hostname(); host != "" && host != raw {
+			exact = append(exact, host)
+		}
+		origin := strings.TrimSuffix(u.Scheme+"://"+u.Host, "/")
+		prefixes = append(prefixes, escapeLikePrefix(origin)+"%")
+		return exact, prefixes
+	}
+
+	// No scheme: bare host or IP (url.Parse files it under Path). Match
+	// rows recorded from payloads that carried an explicit scheme.
+	prefixes = append(prefixes,
+		escapeLikePrefix("http://"+raw)+"%",
+		escapeLikePrefix("https://"+raw)+"%",
+	)
+	return exact, prefixes
+}
+
+// escapeLikePrefix escapes the SQL LIKE metacharacters % and _ (and the
+// escape character itself) so they match literally; the caller appends the
+// unescaped trailing % wildcard. Use the result with `LIKE ? ESCAPE '\'`.
+func escapeLikePrefix(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case '\\', '%', '_':
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// targetMatchClause builds a parameterized WHERE clause matching any of the
+// exact keys (=) or any of the LIKE prefixes. The raw target is always an
+// exact variant, so the clause is never empty.
+func targetMatchClause(column string, exact, prefixes []string) (string, []any) {
+	conds := make([]string, 0, len(exact)+len(prefixes))
+	args := make([]any, 0, len(exact)+len(prefixes))
+	for _, key := range exact {
+		conds = append(conds, column+" = ?")
+		args = append(args, key)
+	}
+	for _, pattern := range prefixes {
+		conds = append(conds, column+" LIKE ? ESCAPE '\\'")
+		args = append(args, pattern)
+	}
+	return strings.Join(conds, " OR "), args
 }

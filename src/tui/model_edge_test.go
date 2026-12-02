@@ -22,6 +22,9 @@ func TestResizeTinyTerminal(t *testing.T) {
 		updated, _ := m.Update(size)
 		m = updated.(Model)
 		view := m.View()
+		if h := lipgloss.Height(view); h != size.Height {
+			t.Fatalf("view height = %d, want %d at %dx%d", h, size.Height, size.Width, size.Height)
+		}
 		if strings.Contains(view, "panic") {
 			t.Fatalf("view contains panic at %dx%d", size.Width, size.Height)
 		}
