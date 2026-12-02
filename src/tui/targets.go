@@ -84,12 +84,36 @@ func (d targetItemDelegate) Render(w io.Writer, m list.Model, index int, item li
 			PaddingRight(1).
 			Render(row)
 	}
-	fmt.Fprintln(w, truncateEllipsis(row, m.Width()))
+	fmt.Fprint(w, truncateEllipsis(row, m.Width()))
 }
 
 func (d targetItemDelegate) Height() int                             { return 1 }
 func (d targetItemDelegate) Spacing() int                            { return 0 }
 func (d targetItemDelegate) Update(_ tea.Msg, _ *list.Model) tea.Cmd { return nil }
+
+// fitLines truncates or blank-pads s to exactly n lines.
+func fitLines(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	if len(lines) > n {
+		lines = lines[:n]
+	}
+	for len(lines) < n {
+		lines = append(lines, "")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// targetsListHeader renders the list pane header: a title line plus the
+// count-badge key on a second line, so the full legend survives the 45%-wide
+// pane at 100 columns (49 cells would not fit on one line).
+func targetsListHeader(width int) string {
+	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86")).Render(" Targets")
+	legend := mutedStyle.Render(" P ports · V vulns · C creds · T tokens")
+	return truncateEllipsis(title, width) + "\n" + truncateEllipsis(legend, width)
+}
 
 // wrapHangingIndent word-wraps s to width, indenting continuation lines by
 // indent spaces so wrapped entries stay visually grouped under their marker.

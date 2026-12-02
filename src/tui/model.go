@@ -760,8 +760,17 @@ func (m Model) tabContentView() string {
 		if len(m.kgTargets) == 0 {
 			listBody = mutedStyle.Render(noTargetsEmptyState)
 		}
+		listW := max(10, (m.width*45)/100-4)
+		body := targetsListHeader(listW)
+		if listH := m.contentHeight - 2; listH > 0 {
+			body += "\n" + fitLines(listBody, listH)
+		} else {
+			// Degenerate height (contentHeight == 2): the header alone
+			// already fills the pane, matching logsPaneView's convention.
+			body = fitLines(body, m.contentHeight)
+		}
 		return lipgloss.JoinHorizontal(lipgloss.Top,
-			paneBorder(true).Padding(0, 1).Render(listBody),
+			paneBorder(true).Padding(0, 1).Render(body),
 			paneBorder(false).Padding(0, 1).Render(m.inspectorViewport.View()),
 		)
 

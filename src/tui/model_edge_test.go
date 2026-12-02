@@ -29,11 +29,42 @@ func TestResizeTinyTerminal(t *testing.T) {
 			t.Fatalf("view contains panic at %dx%d", size.Width, size.Height)
 		}
 	}
-	// All tabs render without crashing at a tiny size.
+	// All tabs render at exactly size.Height (no clamp-eaten rows) and
+	// without crashing at a tiny size.
 	for _, key := range []string{"1", "2", "3", "4", "5"} {
 		updated, _ := m.Update(keyMsg(key))
 		m = updated.(Model)
-		_ = m.View()
+		view := m.View()
+		if h := lipgloss.Height(view); h != m.height {
+			t.Fatalf("tab %q view height = %d, want %d at %dx%d:\n%s", key, h, m.height, m.width, m.height, view)
+		}
+		if strings.Contains(view, "panic") {
+			t.Fatalf("tab %q view contains panic at %dx%d", key, m.width, m.height)
+		}
+	}
+
+	// 30x8 is the smallest degenerate height (contentHeight == 2): the
+	// Targets pane must fit its budget so the clamp cannot eat the tab bar
+	// or the help line.
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 30, Height: 8})
+	m = updated.(Model)
+	updated, _ = m.Update(keyMsg("2"))
+	m = updated.(Model)
+	view := m.View()
+	for _, expected := range []string{"Report", "quit"} {
+		if !strings.Contains(view, expected) {
+			t.Fatalf("tab 2 at 30x8 lost %q:\n%s", expected, view)
+		}
+	}
+	// Both panes must close their bottom borders on the same row.
+	pairs := 0
+	for _, line := range strings.Split(view, "\n") {
+		if n := strings.Count(line, "╰"); n == 2 {
+			pairs++
+		}
+	}
+	if pairs != 1 {
+		t.Fatalf("tab 2 at 30x8: %d rows with paired bottom borders, want 1:\n%s", pairs, view)
 	}
 }
 
@@ -265,6 +296,50 @@ func kgJSONFor(targets []KGTarget) []byte {
 	}
 	b.WriteString(`}}`)
 	return []byte(b.String())
+}
+
+// TestTargetsPaneClosesWithManyTargets guards the Targets-tab height budget:
+// with more targets than fit the list pane, the view must stay exactly
+// m.height tall, keep the tab bar and help line, and close both panes'
+// bottom borders on the same row (exactly two ╰ runes on one line).
+func TestTargetsPaneClosesWithManyTargets(t *testing.T) {
+	targets := make([]KGTarget, 8)
+	for i := range targets {
+		targets[i] = KGTarget{
+			Value:        fmt.Sprintf("host-%d.example.com", i),
+			CurrentPhase: phaseOrder[i%len(phaseOrder)],
+		}
+	}
+	m := InitialModel()
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = updated.(Model)
+	updated, _ = m.Update(KGUpdateMsg{Data: kgJSONFor(targets)})
+	m = updated.(Model)
+	updated, _ = m.Update(keyMsg("2"))
+	m = updated.(Model)
+
+	view := m.View()
+	if h := lipgloss.Height(view); h != m.height {
+		t.Fatalf("targets view height = %d, want %d:\n%s", h, m.height, view)
+	}
+	for _, expected := range []string{"5 Report", "quit", "P ports"} {
+		if !strings.Contains(view, expected) {
+			t.Fatalf("targets view missing %q:\n%s", expected, view)
+		}
+	}
+
+	bottomRows := 0
+	for _, line := range strings.Split(view, "\n") {
+		switch n := strings.Count(line, "╰"); {
+		case n > 2:
+			t.Fatalf("bottom border row has %d ╰ runes, want 2: %q", n, line)
+		case n == 2:
+			bottomRows++
+		}
+	}
+	if bottomRows != 1 {
+		t.Fatalf("found %d rows with paired ╰ bottom borders, want exactly 1 (panes must close on the same row):\n%s", bottomRows, view)
+	}
 }
 
 // TestLongTokensStayWithinViewport seeds unbroken 300-character tokens into

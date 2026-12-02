@@ -92,6 +92,52 @@ func TestTargetItemAndDelegate(t *testing.T) {
 	if strings.Contains(unselected, "48;5;236") {
 		t.Fatalf("unselected render has selection background: %q", unselected)
 	}
+
+	// The delegate must not emit a trailing newline: bubbles/list writes its
+	// own inter-item separator, so an extra "\n" inflates the pane one row
+	// per target.
+	buf.Reset()
+	delegate.Render(&buf, l, 1, l.Items()[1])
+	if strings.Count(buf.String(), "\n") != 0 {
+		t.Fatalf("delegate render emitted %d newlines, want 0: %q", strings.Count(buf.String(), "\n"), buf.String())
+	}
+}
+
+func TestTargetsListHeader(t *testing.T) {
+	header := targetsListHeader(60)
+	for _, expected := range []string{"Targets", "P ports", "V vulns", "C creds", "T tokens"} {
+		if !strings.Contains(header, expected) {
+			t.Errorf("targetsListHeader missing %q: %q", expected, header)
+		}
+	}
+	if lines := strings.Split(header, "\n"); len(lines) != 2 {
+		t.Fatalf("targetsListHeader lines = %d, want 2 (title + legend):\n%s", len(lines), header)
+	}
+
+	// Narrow pane: every header line truncates to the pane width, never wraps.
+	narrow := targetsListHeader(12)
+	for i, line := range strings.Split(narrow, "\n") {
+		if w := lipgloss.Width(line); w > 12 {
+			t.Errorf("narrow header line %d width = %d, want <= 12: %q", i, w, line)
+		}
+	}
+}
+
+func TestFitLines(t *testing.T) {
+	if got := fitLines("a", 3); got != "a\n\n" {
+		t.Errorf("fitLines pad = %q, want %q", got, "a\n\n")
+	}
+	if got := fitLines("a\nb\nc", 2); got != "a\nb" {
+		t.Errorf("fitLines clip = %q, want %q", got, "a\nb")
+	}
+	for _, n := range []int{0, -1} {
+		if got := fitLines("a\nb", n); got != "" {
+			t.Errorf("fitLines(s, %d) = %q, want empty", n, got)
+		}
+	}
+	if got := fitLines("", 2); got != "\n" {
+		t.Errorf("fitLines empty pad = %q, want %q", got, "\n")
+	}
 }
 
 func TestRenderInspectorMasksSecretsByDefault(t *testing.T) {

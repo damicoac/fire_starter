@@ -212,7 +212,7 @@ func TestViewPerTabSeededContent(t *testing.T) {
 		expected []string
 	}{
 		{"1", []string{"Execution Log", "startup line"}},
-		{"2", []string{"app.example.com", "Open Ports", "80, 443", "alice:••••••"}},
+		{"2", []string{"app.example.com", "Open Ports", "80, 443", "alice:••••••", "P ports"}},
 		{"3", []string{"Sitemap — target 1/1: app.example.com", "/"}},
 		{"4", []string{"Severity", "Confirmed SQL injection"}},
 		{"5", []string{noReportEmptyState}},
