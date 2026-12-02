@@ -207,7 +207,23 @@ func restorePersistedTargets(env *agentEnv) {
 	if len(storedStates) == 0 {
 		return
 	}
+	// Sort by domain ascending so a bare-host row ("h.com" is a
+	// lexicographic prefix of "h.com/admin") restores through the faithful
+	// replay path before its legacy path-keyed variants fold into it.
+	sort.Slice(storedStates, func(i, j int) bool {
+		return storedStates[i].TargetDomain < storedStates[j].TargetDomain
+	})
 	for _, st := range storedStates {
+		if strings.TrimSpace(st.TargetDomain) == "" {
+			continue
+		}
+		if hostKey := matrix.HostScopeTarget(st.TargetDomain); hostKey != st.TargetDomain {
+			// Legacy path-keyed row (pre host-scope minting): fold its
+			// state into the host target instead of re-minting a
+			// schedulable path row.
+			restoreFoldLegacyTargetState(env, hostKey, st)
+			continue
+		}
 		if !env.kg.EnsureTarget(st.TargetDomain, st.Type) {
 			log.Warnf("Restore: could not ensure target %s (type %s), skipping replay", st.TargetDomain, st.Type)
 			continue
@@ -247,6 +263,91 @@ func restorePersistedTargets(env *agentEnv) {
 		}
 	}
 	log.Infof("Restored %d target state(s) from persistent storage. (run with -fresh to start clean)", len(storedStates))
+}
+
+// restoreFoldLegacyTargetState folds a legacy path-keyed target_state row
+// (domain "h.com/admin") into its host target ("h.com") instead of re-minting
+// a schedulable path row. EnsureTarget keeps the stored type ("url" when the
+// row has none); a single MutateTarget closure unions the persisted fields —
+// it runs under kg.mu, so it must not call any other KnowledgeGraph method.
+// Unlike the host-row replay, nothing here re-saves to SQLite: the fold
+// re-applies on every restore until a natural save persists the host row.
+func restoreFoldLegacyTargetState(env *agentEnv, hostKey string, st matrix.StoredTargetState) {
+	foldType := st.Type
+	if foldType == "" {
+		foldType = "url"
+	}
+	if !env.kg.EnsureTarget(hostKey, foldType) {
+		log.Warnf("Restore: could not ensure host target %s to fold %s, skipping", hostKey, st.TargetDomain)
+		return
+	}
+	var sm matrix.SiteMap
+	haveSitemap := false
+	if st.SiteMapJSON != "" {
+		if err := json.Unmarshal([]byte(st.SiteMapJSON), &sm); err != nil {
+			log.Warnf("Restore: could not parse site map for target %s: %v", st.TargetDomain, err)
+		} else {
+			haveSitemap = true
+		}
+	}
+	if ok := env.kg.MutateTarget(hostKey, func(t *matrix.Target) {
+		t.OpenPorts = unionSlices(t.OpenPorts, st.OpenPorts)
+		t.Tokens = unionSlices(t.Tokens, st.Tokens)
+		t.ExecutedTools = unionSlices(t.ExecutedTools, st.ExecutedTools)
+		if len(st.PortServices) > 0 {
+			if t.PortServices == nil {
+				t.PortServices = make(map[int]string, len(st.PortServices))
+			}
+			for port, service := range st.PortServices {
+				if _, exists := t.PortServices[port]; !exists {
+					t.PortServices[port] = service
+				}
+			}
+		}
+		seenCreds := make(map[matrix.CredentialInfo]bool, len(t.Credentials)+len(st.Credentials))
+		for _, cred := range t.Credentials {
+			seenCreds[cred] = true
+		}
+		for _, cred := range st.Credentials {
+			if !seenCreds[cred] {
+				seenCreds[cred] = true
+				t.Credentials = append(t.Credentials, cred)
+			}
+		}
+		if haveSitemap {
+			if t.SiteMap == nil {
+				t.SiteMap = &sm
+			} else {
+				t.SiteMap.Merge(&sm)
+			}
+		}
+		if st.Score > t.Score {
+			t.Score = st.Score
+		}
+		if st.CurrentPhase != "" && matrix.PhaseRank(matrix.Phase(st.CurrentPhase)) > matrix.PhaseRank(t.CurrentPhase) {
+			t.CurrentPhase = matrix.Phase(st.CurrentPhase)
+		}
+	}); !ok {
+		log.Warnf("Restore: could not fold %s into host target %s", st.TargetDomain, hostKey)
+		return
+	}
+	log.Infof("Restore: folded legacy path row %s into host target %s", st.TargetDomain, hostKey)
+}
+
+// unionSlices returns base followed by every add value not already present
+// (exact-value union; host values keep their order and come first).
+func unionSlices[T comparable](base, add []T) []T {
+	seen := make(map[T]bool, len(base)+len(add))
+	for _, v := range base {
+		seen[v] = true
+	}
+	for _, v := range add {
+		if !seen[v] {
+			seen[v] = true
+			base = append(base, v)
+		}
+	}
+	return base
 }
 
 // buildAllowlist seeds the IP allowlist from the configured whitelist entries,

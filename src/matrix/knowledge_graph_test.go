@@ -1,12 +1,15 @@
 package matrix
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+
+	"charm.land/fantasy"
 )
 
 func TestKnowledgeGraph_Scoring(t *testing.T) {
@@ -267,25 +270,54 @@ func TestAddVulnerabilityAttachesToHostTarget(t *testing.T) {
 	}
 }
 
+// siteMapHasSegment reports whether any node below the sitemap root carries
+// the given path segment.
+func siteMapHasSegment(sm *SiteMap, segment string) bool {
+	if sm == nil || sm.Root == nil {
+		return false
+	}
+	var walk func(n *SiteNode) bool
+	walk = func(n *SiteNode) bool {
+		for name, child := range n.Children {
+			if name == segment || walk(child) {
+				return true
+			}
+		}
+		return false
+	}
+	return walk(sm.Root)
+}
+
 func TestKnowledgeGraph_TargetDomainsWhitelist(t *testing.T) {
 	kg := NewKnowledgeGraph()
 	defer kg.Close()
 	kg.TargetDomains = []string{"*.example.com", "192.168.1.*"}
 
-	// URL within whitelist
+	// URL within whitelist: one host target example.com, path kept in its SiteMap.
 	kg.AddURL("http://example.com/api", "")
-	if _, ok := kg.GetTarget("example.com/api"); !ok {
-		t.Errorf("Expected example.com/api to be ingested")
+	target, ok := kg.GetTarget("example.com")
+	if !ok || target == nil {
+		t.Fatalf("Expected example.com to be ingested")
+	}
+	if !siteMapHasSegment(target.SiteMap, "api") {
+		t.Errorf("Expected example.com SiteMap to contain /api")
 	}
 
-	// Subdomain URL within whitelist
+	// Subdomain URL within whitelist.
 	kg.AddURL("https://sub.example.com/test", "")
-	if _, ok := kg.GetTarget("sub.example.com/test"); !ok {
-		t.Errorf("Expected sub.example.com/test to be ingested")
+	sub, ok := kg.GetTarget("sub.example.com")
+	if !ok || sub == nil {
+		t.Fatalf("Expected sub.example.com to be ingested")
+	}
+	if !siteMapHasSegment(sub.SiteMap, "test") {
+		t.Errorf("Expected sub.example.com SiteMap to contain /test")
 	}
 
-	// URL outside whitelist
+	// URL outside whitelist: neither the host key nor a path key may exist.
 	kg.AddURL("http://attacker.com/api", "")
+	if _, ok := kg.GetTarget("attacker.com"); ok {
+		t.Errorf("Expected attacker.com to be ignored")
+	}
 	if _, ok := kg.GetTarget("attacker.com/api"); ok {
 		t.Errorf("Expected attacker.com/api to be ignored")
 	}
@@ -317,8 +349,12 @@ func TestKnowledgeGraph_AddURLAllowsSeededSubdomainWithoutManualWildcard(t *test
 
 	kg.AddURL("https://app.example.com/login", "https://app.example.com")
 
-	if _, ok := kg.GetTarget("app.example.com/login"); !ok {
-		t.Fatalf("expected seeded subdomain target to be ingested")
+	target, ok := kg.GetTarget("app.example.com")
+	if !ok || target == nil {
+		t.Fatalf("expected seeded subdomain host target to be ingested")
+	}
+	if !siteMapHasSegment(target.SiteMap, "login") {
+		t.Fatalf("expected /login in app.example.com SiteMap, got none")
 	}
 }
 
@@ -328,14 +364,14 @@ func TestKnowledgeGraph_AddURLDoesNotRescoreDuplicateURL(t *testing.T) {
 	kg.TargetDomains = []string{"example.com", "*.example.com"}
 
 	kg.AddURL("https://example.com/login", "https://example.com")
-	target, ok := kg.GetTarget("example.com/login")
+	target, ok := kg.GetTarget("example.com")
 	if !ok || target == nil {
-		t.Fatalf("expected login target to be ingested")
+		t.Fatalf("expected host target example.com to be ingested")
 	}
 	initialScore := target.Score
 
 	kg.AddURL("https://example.com/login", "https://example.com")
-	target, _ = kg.GetTarget("example.com/login")
+	target, _ = kg.GetTarget("example.com")
 	if target.Score != initialScore {
 		t.Fatalf("expected duplicate URL discovery to keep score %d, got %d", initialScore, target.Score)
 	}
@@ -364,8 +400,12 @@ func TestKnowledgeGraph_AddURLResolvesRelativePaths(t *testing.T) {
 
 	kg.AddURL("/admin/login", "https://example.com/base")
 
-	if _, ok := kg.GetTarget("example.com/admin/login"); !ok {
-		t.Fatalf("expected relative path to resolve against base target")
+	target, ok := kg.GetTarget("example.com")
+	if !ok || target == nil {
+		t.Fatalf("expected relative path to resolve against base host target")
+	}
+	if !siteMapHasSegment(target.SiteMap, "login") {
+		t.Fatalf("expected resolved /admin/login in example.com SiteMap, got none")
 	}
 }
 
@@ -551,16 +591,27 @@ func TestKnowledgeGraph_StructuralExtractScopeEnforcement(t *testing.T) {
 
 	kg.StructuralExtract("test_tool", "https://app.example.com", nil, resultData)
 
-	if _, ok := kg.GetTarget("evil.com/leak"); ok {
+	if _, ok := kg.GetTarget("evil.com"); ok {
 		t.Errorf("expected evil.com to be excluded by scope")
 	}
-
-	if _, ok := kg.GetTarget("api.example.com/status"); !ok {
-		t.Errorf("expected api.example.com/status to be in scope")
+	if _, ok := kg.GetTarget("evil.com/leak"); ok {
+		t.Errorf("expected evil.com/leak to be excluded by scope")
 	}
 
-	if _, ok := kg.GetTarget("app.example.com/admin/dashboard"); !ok {
-		t.Errorf("expected relative path /admin/dashboard to resolve against target and be in scope")
+	api, ok := kg.GetTarget("api.example.com")
+	if !ok || api == nil {
+		t.Fatalf("expected api.example.com to be in scope")
+	}
+	if !siteMapHasSegment(api.SiteMap, "status") {
+		t.Errorf("expected /status in api.example.com SiteMap, got none")
+	}
+
+	app, ok := kg.GetTarget("app.example.com")
+	if !ok || app == nil {
+		t.Fatalf("expected relative path /admin/dashboard to resolve against target and be in scope")
+	}
+	if !siteMapHasSegment(app.SiteMap, "dashboard") {
+		t.Errorf("expected /admin/dashboard in app.example.com SiteMap, got none")
 	}
 }
 
@@ -1255,5 +1306,244 @@ func TestAddPortTypesByValue(t *testing.T) {
 	kg.AddPort("[2600::1]:8443", 8443)
 	if tV6, ok := kg.GetTarget("[2600::1]:8443"); !ok || tV6.Type != "ip" {
 		t.Errorf("IPv6-with-port target type = %q (ok=%v), want ip", tV6.Type, ok)
+	}
+}
+
+// TestAddURLHostScopesTargetMinting pins Step 1: AddURL mints exactly one
+// host-scoped target per host[:port]; repeated and sibling-path discoveries
+// fold into that host's SiteMap and score once per distinct path signal.
+func TestAddURLHostScopesTargetMinting(t *testing.T) {
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+
+	kg.AddURL("http://example.com/api", "")
+	kg.AddURL("http://example.com/api", "")
+	kg.AddURL("https://example.com/admin", "")
+
+	if keys := kg.GetTargetValues(); len(keys) != 1 || keys[0] != "example.com" {
+		t.Fatalf("target keys = %v, want [example.com]", keys)
+	}
+	host, ok := kg.GetTarget("example.com")
+	if !ok || host == nil {
+		t.Fatalf("expected host url target example.com")
+	}
+	if host.Type != "url" {
+		t.Errorf("host target type = %q, want url", host.Type)
+	}
+	if !siteMapHasSegment(host.SiteMap, "api") || !siteMapHasSegment(host.SiteMap, "admin") {
+		t.Fatalf("expected /api and /admin in example.com SiteMap")
+	}
+	// Per-signal bump is 1 (no query signal): path=/api and path=/admin are
+	// two distinct signals on the host target, the repeat of /api is deduped.
+	if host.Score != 2 {
+		t.Errorf("host score = %d, want 2 (1 per distinct path signal)", host.Score)
+	}
+	if _, ok := kg.GetTarget("example.com/api"); ok {
+		t.Errorf("per-path target example.com/api must not be created")
+	}
+	if _, ok := kg.GetTarget("example.com/admin"); ok {
+		t.Errorf("per-path target example.com/admin must not be created")
+	}
+}
+
+// TestAddURLConfigTargetScoreFollowsHostScope pins the red-team fix: the +25
+// config-target boost must land on the host-scoped target even when the
+// configured target carries a path.
+func TestAddURLConfigTargetScoreFollowsHostScope(t *testing.T) {
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+	kg.ConfigTarget = "http://example.com/app"
+
+	kg.AddURL("http://example.com/login", "")
+
+	host, ok := kg.GetTarget("example.com")
+	if !ok {
+		t.Fatalf("expected host target example.com")
+	}
+	// 25 config-target boost + 1 per distinct path signal.
+	if host.Score != 26 {
+		t.Errorf("host score = %d, want 26 (config-target boost applied to host-scoped target)", host.Score)
+	}
+}
+
+// TestAddTokenAndCredentialHostScopeTarget pins Step 1: AddToken and
+// AddCredential attach to the host-scoped target; no per-path target is
+// minted from the raw URL they were discovered on.
+func TestAddTokenAndCredentialHostScopeTarget(t *testing.T) {
+	setupTestDB(t)
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+
+	kg.AddToken("http://example.com/x", "default", "tok")
+	kg.AddCredential("http://example.com/x", "u", "p")
+
+	if _, ok := kg.GetTarget("example.com/x"); ok {
+		t.Fatalf("per-path target example.com/x must not be created")
+	}
+	host, ok := kg.GetTarget("example.com")
+	if !ok || host == nil {
+		t.Fatalf("expected tokens/credentials to land on host target example.com")
+	}
+	if len(host.Tokens) != 1 || host.Tokens[0] != "tok" {
+		t.Errorf("tokens on host = %v, want [tok]", host.Tokens)
+	}
+	found := false
+	for _, c := range host.Credentials {
+		if c.Username == "u" && c.Password == "p" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("credentials on host = %#v, want {u p}", host.Credentials)
+	}
+}
+
+// TestGetPendingTargetsSkipsPathKeyedAndEmptyTargets pins Step 2: only
+// host-scope keys are schedulable — path-bearing keys and the legacy empty
+// key are never returned (defense-in-depth for any straggler minting path).
+func TestGetPendingTargetsSkipsPathKeyedAndEmptyTargets(t *testing.T) {
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+
+	kg.getOrCreateTarget("h.com", "url")
+	kg.getOrCreateTarget("h.com/x", "url")
+	kg.mu.Lock()
+	kg.targets[""] = &Target{Value: "", Type: "url", CurrentPhase: PhaseReconnaissance}
+	kg.mu.Unlock()
+
+	pending := kg.GetPendingTargets(map[string]bool{})
+	if len(pending) != 1 || pending[0] != "h.com" {
+		t.Fatalf("GetPendingTargets = %v, want [h.com]", pending)
+	}
+}
+
+// TestAddURLEmptyValueCreatesNothing pins the getOrCreateTarget empty-value
+// guard: whitespace-only URLs and EnsureTarget("") mint no target rows.
+func TestAddURLEmptyValueCreatesNothing(t *testing.T) {
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+
+	kg.AddURL("   ", "")
+	if keys := kg.GetTargetValues(); len(keys) != 0 {
+		t.Fatalf("target keys after whitespace AddURL = %v, want none", keys)
+	}
+	if kg.EnsureTarget("", "url") {
+		t.Fatalf("EnsureTarget(\"\", \"url\") = true, want false")
+	}
+	if keys := kg.GetTargetValues(); len(keys) != 0 {
+		t.Fatalf("target keys after EnsureTarget(\"\") = %v, want none", keys)
+	}
+}
+
+// TestAddVulnerabilityCanonicalDedup pins canonical finding dedup: casing and
+// whitespace variants of the same finding attach once to the host target, and
+// removal by any spelling (any path) prunes it.
+func TestAddVulnerabilityCanonicalDedup(t *testing.T) {
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+
+	kg.AddVulnerability("h.com", "SQL injection in login")
+	kg.AddVulnerability("h.com/x", "sql   injection  in LOGIN")
+
+	if _, ok := kg.GetTarget("h.com/x"); ok {
+		t.Fatalf("path key h.com/x must not become its own target")
+	}
+	host, ok := kg.GetTarget("h.com")
+	if !ok {
+		t.Fatalf("expected host target h.com")
+	}
+	if len(host.Vulnerabilities) != 1 || host.Vulnerabilities[0] != "SQL injection in login" {
+		t.Fatalf("canonical dedup failed, vulnerabilities = %#v", host.Vulnerabilities)
+	}
+
+	kg.RemoveVulnerability("h.com/anything", "SQL INJECTION   in login")
+	host2, _ := kg.GetTarget("h.com")
+	if host2 == nil || len(host2.Vulnerabilities) != 0 {
+		t.Fatalf("canonical removal failed, vulnerabilities = %#v", host2.Vulnerabilities)
+	}
+}
+
+// TestAddTestCaseSkipsDuplicateVulnID pins the test-case duplicate guard: a
+// second AddTestCase with the same target+finding must neither append an
+// in-memory entry nor rewrite the persisted candidate row.
+func TestAddTestCaseSkipsDuplicateVulnID(t *testing.T) {
+	setupTestDB(t)
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+
+	tc := TestCase{
+		ToolName:    "decision_sql_injection",
+		Target:      "dup.example.com/login",
+		Description: "SQL injection in login form",
+		Payload:     "user=admin'--",
+	}
+	kg.AddTestCase(tc)
+	kg.AddTestCase(tc)
+
+	host, ok := kg.GetTarget("dup.example.com")
+	if !ok {
+		t.Fatalf("expected host target dup.example.com")
+	}
+	if len(host.TestCases) != 1 {
+		t.Fatalf("expected 1 in-memory test case, got %d", len(host.TestCases))
+	}
+	rows, err := GetVulnerabilitiesByTarget("dup.example.com")
+	if err != nil {
+		t.Fatalf("GetVulnerabilitiesByTarget: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("expected exactly 1 persisted row, got %d: %#v", len(rows), rows)
+	}
+}
+
+// promptCaptureModel records every prompt text sent through Generate and
+// replies with an empty ExtractedIntelligence payload.
+type promptCaptureModel struct {
+	fantasy.LanguageModel
+	prompt string
+}
+
+func (m *promptCaptureModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
+	for _, msg := range call.Prompt {
+		for _, part := range msg.Content {
+			if tp, ok := part.(fantasy.TextPart); ok {
+				m.prompt += tp.Text
+			}
+		}
+	}
+	canned := `{"discovered_ips":[],"discovered_urls":[],"open_ports":[],"harvested_tokens":[],"vulnerabilities":[],"credentials":[],"summary":"ok"}`
+	return &fantasy.Response{
+		Content: fantasy.ResponseContent{fantasy.TextContent{Text: canned}},
+	}, nil
+}
+
+// TestExtractIntelligenceSuppressesKnownFindings pins the extraction-time
+// suppression: the LLM prompt lists known findings with a do-NOT-re-report
+// instruction when any exist, and omits the block for clean targets.
+func TestExtractIntelligenceSuppressesKnownFindings(t *testing.T) {
+	setupTestDB(t)
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+
+	kg.AddVulnerability("app.example.com", "robots.txt discloses admin paths")
+
+	stub := &promptCaptureModel{}
+	if _, _, err := kg.ExtractIntelligence(context.Background(), stub, "tool", "app.example.com/somewhere", nil, "{}"); err != nil {
+		t.Fatalf("ExtractIntelligence: %v", err)
+	}
+	if !strings.Contains(stub.prompt, "robots.txt discloses admin paths") {
+		t.Fatalf("prompt missing known finding: %q", stub.prompt)
+	}
+	if !strings.Contains(stub.prompt, "do NOT re-report") {
+		t.Fatalf("prompt missing suppression instruction: %q", stub.prompt)
+	}
+
+	clean := &promptCaptureModel{}
+	if _, _, err := kg.ExtractIntelligence(context.Background(), clean, "tool", "clean.example.com/nowhere", nil, "{}"); err != nil {
+		t.Fatalf("ExtractIntelligence: %v", err)
+	}
+	if strings.Contains(clean.prompt, "Known findings already recorded") {
+		t.Fatalf("clean target prompt must not contain known-findings block: %q", clean.prompt)
 	}
 }

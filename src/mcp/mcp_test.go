@@ -107,8 +107,9 @@ func TestDualMCPClientAndServer(t *testing.T) {
 		t.Errorf("expected 'modules' array in list_modules response")
 	}
 
-	// 4. Verify fire_starter_get_target over JSON-RPC
-	targetResRaw, err := client.CallTool(ctx, "fire_starter_get_target", map[string]interface{}{"target": "example.com/login"})
+	// 4. Verify fire_starter_get_target over JSON-RPC (targets are host-keyed;
+	// the /login URL lives in the host target's SiteMap)
+	targetResRaw, err := client.CallTool(ctx, "fire_starter_get_target", map[string]interface{}{"target": "example.com"})
 	if err != nil {
 		t.Fatalf("failed to call fire_starter_get_target: %v", err)
 	}
@@ -119,9 +120,12 @@ func TestDualMCPClientAndServer(t *testing.T) {
 	if targetRes["status"] != "found" {
 		t.Errorf("expected target status 'found', got %v", targetRes["status"])
 	}
+	if targetRes["value"] != "example.com" {
+		t.Errorf("expected host-keyed target value 'example.com', got %v", targetRes["value"])
+	}
 
 	// 5. Verify fire_starter_get_sitemap over JSON-RPC
-	sitemapResRaw, err := client.CallTool(ctx, "fire_starter_get_sitemap", map[string]interface{}{"target": "example.com/login"})
+	sitemapResRaw, err := client.CallTool(ctx, "fire_starter_get_sitemap", map[string]interface{}{"target": "example.com"})
 	if err != nil {
 		t.Fatalf("failed to call fire_starter_get_sitemap: %v", err)
 	}
@@ -131,6 +135,9 @@ func TestDualMCPClientAndServer(t *testing.T) {
 	}
 	if sitemapRes["status"] != "found" {
 		t.Errorf("expected sitemap status 'found', got %v", sitemapRes["status"])
+	}
+	if nodeCount, ok := sitemapRes["node_count"].(float64); !ok || nodeCount < 1 {
+		t.Errorf("expected discovered /login URL in the host target's sitemap, node_count = %v", sitemapRes["node_count"])
 	}
 
 	// 6. Verify fire_starter_get_vulnerabilities over JSON-RPC

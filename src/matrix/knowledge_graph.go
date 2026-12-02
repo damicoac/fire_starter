@@ -71,6 +71,13 @@ func HostScopeTarget(value string) string {
 	return value
 }
 
+// CanonicalFindingText collapses a finding string to a canonical form for
+// dedup: trimmed, whitespace-squeezed, case-folded. Reworded duplicates that
+// differ only in casing/spacing compare equal.
+func CanonicalFindingText(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(s)), " "))
+}
+
 func ResolveAndNormalizeURL(u string, baseCtx string) string {
 	u = strings.TrimSpace(u)
 	baseCtx = strings.TrimSpace(baseCtx)
@@ -311,12 +318,15 @@ func IsZeroTarget(val string) bool {
 
 func (kg *KnowledgeGraph) getOrCreateTarget(value string, targetType string) *Target {
 	value = NormalizeURL(value)
+	if value == "" {
+		return nil
+	}
 	if IsZeroTarget(value) {
 		return nil
 	}
 	if kg.targets[value] == nil {
 		score := 0
-		if kg.ConfigTarget != "" && NormalizeURL(kg.ConfigTarget) == value {
+		if kg.ConfigTarget != "" && HostScopeTarget(kg.ConfigTarget) == value {
 			score = 25
 		}
 		var sm *SiteMap
@@ -416,13 +426,15 @@ func (kg *KnowledgeGraph) GetTargetValues() []string {
 
 // GetPendingTargets returns targets that have not yet been marked as
 // processed and are not finished (reporting-phase targets are complete for
-// this engagement and must not be re-scheduled on subsequent runs).
+// this engagement and must not be re-scheduled on subsequent runs). Only
+// host-scope keys are schedulable: empty, path-bearing, or otherwise
+// malformed keys are never returned.
 func (kg *KnowledgeGraph) GetPendingTargets(processed map[string]bool) []string {
 	kg.mu.RLock()
 	defer kg.mu.RUnlock()
 	var pending []string
 	for k, t := range kg.targets {
-		if processed[k] || t.CurrentPhase == PhaseReporting {
+		if processed[k] || t.CurrentPhase == PhaseReporting || strings.TrimSpace(k) == "" || HostScopeTarget(k) != k {
 			continue
 		}
 		pending = append(pending, k)
@@ -523,6 +535,24 @@ func (kg *KnowledgeGraph) ExtractIntelligence(ctx context.Context, model fantasy
 		truncatedResult = truncatedResult[:30000] + "... [TRUNCATED]"
 	}
 
+	// Read known findings without minting a target; suppresses re-reporting
+	// of already-recorded findings under new wording.
+	var knownFindings []string
+	if t, ok := kg.GetTarget(HostScopeTarget(target)); ok {
+		knownFindings = t.Vulnerabilities
+	}
+	if len(knownFindings) > 30 {
+		knownFindings = knownFindings[:30]
+	}
+
+	knownFindingsBlock := ""
+	if len(knownFindings) > 0 {
+		knownFindingsBlock = "\nKnown findings already recorded for this target (do NOT re-report these or close paraphrases of them):\n"
+		for _, f := range knownFindings {
+			knownFindingsBlock += fmt.Sprintf("- %s\n", f)
+		}
+	}
+
 	prompt := fmt.Sprintf(`You are an intelligence extraction sub-agent.
 Analyze the following tool output from '%s' against target '%s'.
 Extract structured intelligence and provide a concise summary.
@@ -537,9 +567,9 @@ Respond STRICTLY in the following JSON format:
   "credentials": [{"username": "user", "password": "pw"}],
   "summary": "A concise 1-3 sentence summary of what the tool achieved and found."
 }
-
+%s
 Output:
-%s`, toolName, target, truncatedResult)
+%s`, toolName, target, knownFindingsBlock, truncatedResult)
 
 	msg := fantasy.NewUserMessage(prompt)
 	resp, err := model.Generate(ctx, fantasy.Call{
@@ -1430,7 +1460,7 @@ func (kg *KnowledgeGraph) AddURL(u string, baseCtx string) {
 		kg.allowedIPs[ipStr] = true
 	}
 
-	t := kg.getOrCreateTarget(u, "url")
+	t := kg.getOrCreateTarget(HostScopeTarget(u), "url")
 	if t == nil {
 		return
 	}
@@ -1442,12 +1472,14 @@ func (kg *KnowledgeGraph) AddURL(u string, baseCtx string) {
 
 	if baseCtx != "" {
 		normalizedBase := NormalizeURL(baseCtx)
-		if baseTarget := kg.targets[normalizedBase]; baseTarget != nil {
-			if baseTarget.SiteMap == nil {
-				baseTarget.SiteMap = NewSiteMap(baseTarget.Value)
+		if normalizedBase != t.Value {
+			if baseTarget := kg.targets[normalizedBase]; baseTarget != nil {
+				if baseTarget.SiteMap == nil {
+					baseTarget.SiteMap = NewSiteMap(baseTarget.Value)
+				}
+				_ = baseTarget.SiteMap.AddURL(rawDiscoveredURL, "", 0, "", nil)
+				_ = baseTarget.SiteMap.AddURL(u, "", 0, "", nil)
 			}
-			_ = baseTarget.SiteMap.AddURL(rawDiscoveredURL, "", 0, "", nil)
-			_ = baseTarget.SiteMap.AddURL(u, "", 0, "", nil)
 		}
 	}
 
@@ -1473,7 +1505,7 @@ func (kg *KnowledgeGraph) AddVulnerability(targetValue string, vuln string) {
 		return
 	}
 	for _, existing := range t.Vulnerabilities {
-		if existing == vuln {
+		if CanonicalFindingText(existing) == CanonicalFindingText(vuln) {
 			return
 		}
 	}
@@ -1503,7 +1535,7 @@ func (kg *KnowledgeGraph) RemoveVulnerability(targetValue string, vuln string) {
 		return
 	}
 	for i, existing := range t.Vulnerabilities {
-		if strings.TrimSpace(existing) == vuln {
+		if CanonicalFindingText(existing) == CanonicalFindingText(vuln) {
 			t.Vulnerabilities = append(t.Vulnerabilities[:i], t.Vulnerabilities[i+1:]...)
 			log.Infof("KNOWLEDGE_GRAPH_UPDATE field=vulnerabilities_removed target=%s value=%s", targetValue, vuln)
 			return
@@ -1526,6 +1558,16 @@ func (kg *KnowledgeGraph) AddTestCase(tc TestCase) {
 
 	if tc.VulnID == "" {
 		tc.VulnID = GenerateVulnID(tc.Target, tc.Description)
+	}
+
+	// Duplicate guard: an existing entry with the same VulnID means this
+	// finding was already recorded (and its candidate row persisted) — skip
+	// the append and everything downstream, including the candidate DB write.
+	for _, existing := range t.TestCases {
+		if existing.VulnID == tc.VulnID {
+			kg.mu.Unlock()
+			return
+		}
 	}
 
 	t.TestCases = append(t.TestCases, tc)
@@ -1647,7 +1689,7 @@ func (kg *KnowledgeGraph) AddToken(targetValue string, sessionID string, token s
 		sessionID = "default"
 	}
 
-	t := kg.getOrCreateTarget(targetValue, "url")
+	t := kg.getOrCreateTarget(HostScopeTarget(targetValue), "url")
 	if t == nil {
 		return
 	}
@@ -1682,7 +1724,7 @@ func (kg *KnowledgeGraph) AddCredential(targetValue string, username string, pas
 	// Create or get the target for credential storage.
 	// If it's a completely generic credential (e.g. baseline), we could use a dummy target.
 	// But usually they belong to something.
-	t := kg.getOrCreateTarget(targetValue, "url")
+	t := kg.getOrCreateTarget(HostScopeTarget(targetValue), "url")
 	if t == nil {
 		kg.mu.Unlock()
 		return

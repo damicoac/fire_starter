@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -98,14 +99,227 @@ func saveTargetReport(kg *matrix.KnowledgeGraph, target string) {
 	}
 }
 
+// portlessHost reduces a target domain to its bare host identity for report
+// dedup: any path/query/fragment suffix is cut (h.com/admin → h.com),
+// userinfo is stripped (user:pass@h1.com → h1.com — net.SplitHostPort would
+// otherwise split at the colon inside the credentials and reduce the host to
+// the username), then the trailing :port is removed (h.com:8080 → h.com,
+// [::1]:8080 → ::1). Hosts that differ only by port or path dedupe to the
+// same report group; unparseable values pass through trimmed.
+func portlessHost(domain string) string {
+	host := strings.TrimSpace(domain)
+	if i := strings.IndexAny(host, "/?#"); i >= 0 {
+		host = host[:i]
+	}
+	if at := strings.LastIndex(host, "@"); at != -1 {
+		host = host[at+1:]
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return strings.TrimSpace(host)
+}
+
+// severityRank orders severities for dedup survivor selection, from unknown
+// (0) to critical (5). Unrecognized severities rank as unknown.
+func severityRank(severity string) int {
+	switch strings.ToLower(strings.TrimSpace(severity)) {
+	case matrix.VulnerabilitySeverityCritical:
+		return 5
+	case matrix.VulnerabilitySeverityHigh:
+		return 4
+	case matrix.VulnerabilitySeverityMedium:
+		return 3
+	case matrix.VulnerabilitySeverityLow:
+		return 2
+	case matrix.VulnerabilitySeverityInformational:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// statusRank orders statuses for dedup survivor selection: confirmed (2)
+// outranks informational (1); everything else ties at 0.
+func statusRank(status string) int {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case matrix.VulnerabilityStatusConfirmed:
+		return 2
+	case matrix.VulnerabilityStatusInformational:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// betterDedupSurvivor reports whether candidate should replace current as its
+// dedup group's survivor: highest status rank wins (a resolved duplicate must
+// outrank an unresolved one so status-filtered outputs never lose the
+// finding), then highest severity, then the earliest DateTime. Remaining ties
+// keep the current (earlier first-appearance) row.
+func betterDedupSurvivor(candidate, current matrix.VulnInfo) bool {
+	if cst, sst := statusRank(candidate.Status), statusRank(current.Status); cst != sst {
+		return cst > sst
+	}
+	if cs, ss := severityRank(candidate.Severity), severityRank(current.Severity); cs != ss {
+		return cs > ss
+	}
+	return candidate.DateTime.Before(current.DateTime)
+}
+
+// DedupVulnerabilitiesDeterministic collapses duplicate vulnerability rows for
+// reporting: rows whose pathless, portless host and canonical finding text
+// match are treated as one logical finding. Each group's survivor keeps its
+// own data unchanged — highest status rank, then severity, then earliest
+// DateTime, with ties keeping the first row in input order. Output preserves
+// group first-appearance order and the input slice is never mutated.
+func DedupVulnerabilitiesDeterministic(vulns []matrix.VulnInfo) []matrix.VulnInfo {
+	type dedupKey struct {
+		host    string
+		finding string
+	}
+	groups := make(map[dedupKey]int, len(vulns))
+	deduped := make([]matrix.VulnInfo, 0, len(vulns))
+	for _, v := range vulns {
+		key := dedupKey{portlessHost(v.TargetDomain), matrix.CanonicalFindingText(v.Finding)}
+		if gi, ok := groups[key]; ok {
+			if betterDedupSurvivor(v, deduped[gi]) {
+				deduped[gi] = v
+			}
+			continue
+		}
+		groups[key] = len(deduped)
+		deduped = append(deduped, v)
+	}
+	return deduped
+}
+
+// llmMergeOp is one merge instruction from the LLM dedup pass. Keep must be
+// present explicitly; an omitted keep fails validation.
+type llmMergeOp struct {
+	Keep *int  `json:"keep"`
+	Drop []int `json:"drop"`
+}
+
+// validateLLMMergeOps checks merge ops against the deduped rows: every index
+// in range, keep present and never kept-and-dropped, no duplicate keeps, no
+// row dropped twice. Within each declared group the survivor is chosen by the
+// deterministic betterDedupSurvivor rule — the LLM only decides WHICH rows
+// form a group, never which row is published, so a resolved row can never be
+// evicted by the model. It returns the set of dropped indexes, or nil when
+// the output is invalid (the caller then keeps the deterministic result
+// unchanged).
+func validateLLMMergeOps(ops []llmMergeOp, rows []matrix.VulnInfo) map[int]bool {
+	if len(ops) == 0 {
+		return nil
+	}
+	n := len(rows)
+	kept := make(map[int]bool, len(ops))
+	dropped := make(map[int]bool)
+	for _, op := range ops {
+		if op.Keep == nil || *op.Keep < 0 || *op.Keep >= n || kept[*op.Keep] || dropped[*op.Keep] {
+			return nil
+		}
+		keep := *op.Keep
+		kept[keep] = true
+		best := keep
+		for _, d := range op.Drop {
+			if d < 0 || d >= n || d == keep || kept[d] || dropped[d] {
+				return nil
+			}
+			if betterDedupSurvivor(rows[d], rows[best]) {
+				best = d
+			}
+		}
+		for _, d := range op.Drop {
+			if d != best {
+				dropped[d] = true
+			}
+		}
+		if best != keep {
+			dropped[keep] = true
+		}
+	}
+	return dropped
+}
+
+// dedupVulnerabilities runs the deterministic dedup pass and, only when a
+// model is available and more than one row remains, one LLM pass that may
+// additionally merge logically identical (reworded) findings. Any Generate
+// error, unparseable output, or rule violation keeps the deterministic result
+// unchanged. The merge is display-level only: dropped rows are removed from
+// the returned list and nothing is rewritten in the knowledge graph or
+// database.
+func dedupVulnerabilities(ctx context.Context, model fantasy.LanguageModel, vulns []matrix.VulnInfo) []matrix.VulnInfo {
+	deduped := DedupVulnerabilitiesDeterministic(vulns)
+	if model == nil || len(deduped) <= 1 {
+		return deduped
+	}
+
+	var prompt strings.Builder
+	prompt.WriteString("The following security findings were collected during a red team engagement. Some rows may be logically identical: the same underlying issue recorded more than once with different wording. Identify rows that are merely rewordings of the same issue.\n\n")
+	prompt.WriteString("Respond with STRICT JSON only — a single array of merge operations, exactly this shape:\n")
+	prompt.WriteString("[{\"keep\": <index of one row of the group>, \"drop\": [<indexes of the other rows describing the same issue>]}]\n\n")
+	prompt.WriteString("Rules:\n")
+	prompt.WriteString("- Merge only rows that are logically identical (pure rewordings of one issue). Do NOT merge distinct findings that merely look similar.\n")
+	prompt.WriteString("- The surviving row is chosen deterministically by the system (resolved status first, then severity); \"keep\" only names the group.\n")
+	prompt.WriteString("- Every \"drop\" index must appear in exactly one entry; a \"keep\" index must never appear in any \"drop\" list.\n")
+	prompt.WriteString("- If nothing should be merged, respond with []\n\n")
+	prompt.WriteString("Findings:\n")
+	for i, v := range deduped {
+		fmt.Fprintf(&prompt, "[%d] Target: %s | Status: %s | Severity: %s | Finding: %s\n", i, v.TargetDomain, v.Status, v.Severity, v.Finding)
+	}
+
+	resp, err := model.Generate(ctx, fantasy.Call{
+		Prompt: []fantasy.Message{
+			{Role: "system", Content: []fantasy.MessagePart{fantasy.TextPart{Text: "You deduplicate security findings. You reply with strict JSON only."}}},
+			fantasy.NewUserMessage(prompt.String()),
+		},
+	})
+	if err != nil {
+		log.Debugf("LLM finding-merge pass failed; keeping deterministic dedup: %v", err)
+		return deduped
+	}
+	var respText string
+	for _, c := range resp.Content {
+		if tc, ok := c.(fantasy.TextContent); ok {
+			respText += tc.Text
+		}
+	}
+	var ops []llmMergeOp
+	if err := json.Unmarshal([]byte(respText), &ops); err != nil {
+		log.Debugf("LLM finding-merge output is not valid JSON; keeping deterministic dedup: %v", err)
+		return deduped
+	}
+	dropped := validateLLMMergeOps(ops, deduped)
+	if dropped == nil {
+		log.Debugf("LLM finding-merge output invalid; keeping deterministic dedup")
+		return deduped
+	}
+	if len(dropped) == 0 {
+		return deduped
+	}
+	merged := make([]matrix.VulnInfo, 0, len(deduped)-len(dropped))
+	for i, v := range deduped {
+		if !dropped[i] {
+			merged = append(merged, v)
+		}
+	}
+	log.Infof("LLM finding-merge pass removed %d duplicate row(s) from the report", len(dropped))
+	return merged
+}
+
 // collectReportVulnerabilities loads the final vulnerability list for the
-// report. Query failures degrade to a placeholder summary line.
-func collectReportVulnerabilities() (string, []matrix.VulnInfo, []matrix.VulnInfo) {
+// report, collapsing duplicate rows (deterministic host+finding grouping,
+// then an optional LLM pass for reworded duplicates). Query failures degrade
+// to a placeholder summary line.
+func collectReportVulnerabilities(ctx context.Context, model fantasy.LanguageModel) (string, []matrix.VulnInfo, []matrix.VulnInfo) {
 	vulns, err := matrix.GetVulnerabilities()
 	if err != nil {
 		log.Warnf("Failed to query vulnerabilities: %v", err)
 		return "Error retrieving vulnerabilities from database.", nil, nil
 	}
+	vulns = dedupVulnerabilities(ctx, model, vulns)
 	vulnsListStr, informationalFindings := buildVulnerabilityReportInput(vulns)
 	return vulnsListStr, informationalFindings, vulns
 }
@@ -142,7 +356,7 @@ func generateNarrativeReport(ctx context.Context, model fantasy.LanguageModel, v
 // writes it to fire_starter_report.md with owner-only permissions (0600) so
 // engagement details stay private.
 func generateFinalReport(ctx context.Context, env *agentEnv) string {
-	vulnsListStr, informationalFindings, vulns := collectReportVulnerabilities()
+	vulnsListStr, informationalFindings, vulns := collectReportVulnerabilities(ctx, env.model)
 
 	reportStr := generateNarrativeReport(ctx, env.model, vulnsListStr)
 
@@ -372,8 +586,10 @@ func exportFindingsSARIF(resolved []matrix.VulnInfo) ([]byte, error) {
 // writeMachineReadableExports writes the machine-readable companions of the
 // final markdown report: fire_starter_findings.json (full finding records,
 // including unredacted PoC evidence) and fire_starter_findings.sarif (SARIF
-// 2.1.0). Both are written owner-only next to the markdown report and only
-// when at least one resolved finding exists.
+// 2.1.0). The caller passes the already-deduped report list so the markdown
+// narrative and the machine-readable exports always publish the same rows.
+// Both are written owner-only next to the markdown report and only when at
+// least one resolved finding exists.
 func writeMachineReadableExports(vulns []matrix.VulnInfo) {
 	resolved := matrix.FilterResolvedVulnerabilities(vulns)
 	if len(resolved) == 0 {

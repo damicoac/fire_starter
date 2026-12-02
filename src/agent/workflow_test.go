@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -1064,10 +1065,11 @@ func TestRestorePersistedTargetsRestoresRichState(t *testing.T) {
 	}
 }
 
-// TestRestorePersistedTargetsFaithfulForStaticAssetRows pins the D4 restore
-// behavior: a static-asset-path row (which AddURL used to skip via
-// isStaticAssetPath) is restored verbatim through EnsureTarget — same stored
-// type, no flip to "ip" via AddPort, ports and executed tools intact.
+// TestRestorePersistedTargetsFaithfulForStaticAssetRows pins the restore
+// behavior for legacy static-asset-path rows (which AddURL used to skip via
+// isStaticAssetPath): the path row is never re-minted as a schedulable
+// target — it folds into the host row, keeping the stored type (no flip to
+// "ip"), with ports and executed tools merged onto the host target.
 func TestRestorePersistedTargetsFaithfulForStaticAssetRows(t *testing.T) {
 	t.Cleanup(matrix.ResetDBForTest)
 	matrix.ResetDBForTest()
@@ -1092,28 +1094,123 @@ func TestRestorePersistedTargetsFaithfulForStaticAssetRows(t *testing.T) {
 	defer env.kg.Close()
 	restorePersistedTargets(env)
 
-	target, ok := env.kg.GetTarget("cdn.example.com/logo.png")
+	if _, ok := env.kg.GetTarget("cdn.example.com/logo.png"); ok {
+		t.Fatalf("legacy path row cdn.example.com/logo.png was re-minted as a target; want it folded into cdn.example.com")
+	}
+	snaps := env.kg.GetTargetsSnapshot()
+	if len(snaps) != 1 {
+		t.Fatalf("GetTargetsSnapshot() = %d targets, want exactly [cdn.example.com]", len(snaps))
+	}
+	// Fold semantics: EnsureTarget keeps the stored type (no flip to "ip"
+	// via AddPort), and ports/tools arrive via direct union in the fold
+	// closure — no per-field replay.
+	target, ok := env.kg.GetTarget("cdn.example.com")
 	if !ok {
-		t.Fatalf("restored static-asset target cdn.example.com/logo.png missing")
+		t.Fatalf("host target cdn.example.com missing after fold")
 	}
 	if target.Type != "url" {
-		t.Fatalf("restored Type = %q, want \"url\" (no flip to ip via AddPort)", target.Type)
+		t.Fatalf("folded Type = %q, want \"url\" (no flip to ip)", target.Type)
 	}
 	if len(target.OpenPorts) != 1 || target.OpenPorts[0] != 443 {
-		t.Fatalf("restored OpenPorts = %#v, want [443]", target.OpenPorts)
+		t.Fatalf("folded OpenPorts = %#v, want [443]", target.OpenPorts)
 	}
-	// MarkToolExecuted keys on HostScopeTarget by design (tool payloads carry
-	// paths; the already-executed penalty must fire for the scheduled host),
-	// so the replayed tool lands on the host target, not the path row.
-	host, ok := env.kg.GetTarget("cdn.example.com")
-	if !ok {
-		t.Fatalf("host target cdn.example.com missing after tool replay")
+	if len(target.ExecutedTools) != 1 || target.ExecutedTools[0] != "decision_nmap" {
+		t.Fatalf("folded ExecutedTools = %#v, want [decision_nmap]", target.ExecutedTools)
 	}
-	if len(host.ExecutedTools) != 1 || host.ExecutedTools[0] != "decision_nmap" {
-		t.Fatalf("host ExecutedTools = %#v, want [decision_nmap]", host.ExecutedTools)
+	if target.Score != 3 {
+		t.Fatalf("folded Score = %d, want 3", target.Score)
 	}
-	scored := scoreTool(matrix.ToolDefinition{Name: "decision_nmap", Phase: "reconnaissance"}, host, matrix.KnowledgeSnapshot{}, nil)
+	if target.CurrentPhase != matrix.PhaseReconnaissance {
+		t.Fatalf("folded CurrentPhase = %q, want %q", target.CurrentPhase, matrix.PhaseReconnaissance)
+	}
+	scored := scoreTool(matrix.ToolDefinition{Name: "decision_nmap", Phase: "reconnaissance"}, target, matrix.KnowledgeSnapshot{}, nil)
 	if scored.Score != -100 {
-		t.Fatalf("scoreTool for restored tool on host target = %d, want -100", scored.Score)
+		t.Fatalf("scoreTool for folded tool on host target = %d, want -100", scored.Score)
+	}
+}
+
+// TestRestorePersistedTargetsFoldsLegacyPathRowsIntoHost replays the live
+// fire_starter.db pattern that motivated the fold: a bare-host row plus
+// legacy path-keyed rows and a junk empty-domain row restore to exactly one
+// schedulable host target with the unioned state.
+func TestRestorePersistedTargetsFoldsLegacyPathRowsIntoHost(t *testing.T) {
+	t.Cleanup(matrix.ResetDBForTest)
+	matrix.ResetDBForTest()
+	dbPath := filepath.Join(t.TempDir(), "restore_fold.db")
+	if _, err := matrix.InitDB(dbPath); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+
+	hostSM := matrix.NewSiteMap("h.com")
+	if err := hostSM.AddURL("http://h.com/admin", "GET", 200, "text/html", nil); err != nil {
+		t.Fatalf("AddURL: %v", err)
+	}
+	hostSMJSON, err := json.Marshal(hostSM)
+	if err != nil {
+		t.Fatalf("marshal host sitemap: %v", err)
+	}
+
+	if err := matrix.SaveTargetState(matrix.StoredTargetState{
+		TargetDomain:  "h.com",
+		Type:          "url",
+		CurrentPhase:  "scanning-enumeration",
+		Score:         20,
+		ExecutedTools: []string{"t1"},
+	}); err != nil {
+		t.Fatalf("SaveTargetState(h.com): %v", err)
+	}
+	if err := matrix.SaveTargetState(matrix.StoredTargetState{
+		TargetDomain: "h.com/admin",
+		Type:         "url",
+		CurrentPhase: "reporting",
+		Score:        5,
+		Tokens:       []string{"tok"},
+		Credentials:  []matrix.CredentialInfo{{Username: "u", Password: "p"}},
+		SiteMapJSON:  string(hostSMJSON),
+	}); err != nil {
+		t.Fatalf("SaveTargetState(h.com/admin): %v", err)
+	}
+	if err := matrix.SaveTargetState(matrix.StoredTargetState{TargetDomain: "", Type: "url"}); err != nil {
+		t.Fatalf("SaveTargetState(empty row): %v", err)
+	}
+	matrix.CloseDB()
+
+	env := &agentEnv{cfg: Config{DBPath: dbPath}, kg: matrix.NewKnowledgeGraph()}
+	defer env.kg.Close()
+	restorePersistedTargets(env)
+
+	snaps := env.kg.GetTargetsSnapshot()
+	if len(snaps) != 1 {
+		keys := make([]string, 0, len(snaps))
+		for k := range snaps {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		t.Fatalf("GetTargetsSnapshot() = %v, want exactly [h.com]", keys)
+	}
+	target, ok := snaps["h.com"]
+	if !ok {
+		t.Fatalf("host target h.com missing after restore")
+	}
+	if target.CurrentPhase != matrix.PhaseReporting {
+		t.Fatalf("CurrentPhase = %q, want %q (fold row's later phase wins)", target.CurrentPhase, matrix.PhaseReporting)
+	}
+	if len(target.ExecutedTools) != 1 || target.ExecutedTools[0] != "t1" {
+		t.Fatalf("ExecutedTools = %#v, want [t1]", target.ExecutedTools)
+	}
+	if len(target.Credentials) != 1 || target.Credentials[0].Username != "u" || target.Credentials[0].Password != "p" {
+		t.Fatalf("Credentials = %#v, want [{u p}]", target.Credentials)
+	}
+	if len(target.Tokens) != 1 || target.Tokens[0] != "tok" {
+		t.Fatalf("Tokens = %#v, want [tok]", target.Tokens)
+	}
+	if target.Score != 20 {
+		t.Fatalf("Score = %d, want 20 (host row's higher score kept)", target.Score)
+	}
+	if target.SiteMap == nil || target.SiteMap.Root.Children["admin"] == nil {
+		t.Fatalf("SiteMap = %v, want /admin merged into the host sitemap", target.SiteMap)
+	}
+	if pending := env.kg.GetPendingTargets(map[string]bool{}); len(pending) != 0 {
+		t.Fatalf("GetPendingTargets() = %v, want [] (reporting-phase targets are complete)", pending)
 	}
 }

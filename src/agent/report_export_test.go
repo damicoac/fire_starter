@@ -1,11 +1,16 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"charm.land/fantasy"
 
 	"fire_starter/src/matrix"
 )
@@ -340,5 +345,317 @@ func TestWriteMachineReadableExportsZeroVulns(t *testing.T) {
 	}
 	if _, err := os.Stat("fire_starter_findings.sarif"); !os.IsNotExist(err) {
 		t.Errorf("fire_starter_findings.sarif should not exist with zero findings (err=%v)", err)
+	}
+}
+
+// mergeResponseModel is a stub LanguageModel whose Generate replies with a
+// canned string (or error) and records every prompt text it received.
+type mergeResponseModel struct {
+	fantasy.LanguageModel
+	response string
+	err      error
+	prompt   string
+}
+
+func (m *mergeResponseModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
+	for _, msg := range call.Prompt {
+		for _, part := range msg.Content {
+			if tp, ok := part.(fantasy.TextPart); ok {
+				m.prompt += tp.Text
+			}
+		}
+	}
+	if m.err != nil {
+		return nil, m.err
+	}
+	return &fantasy.Response{Content: fantasy.ResponseContent{fantasy.TextContent{Text: m.response}}}, nil
+}
+
+func dedupRow(target, finding, status, severity string, dt time.Time) matrix.VulnInfo {
+	return matrix.VulnInfo{TargetDomain: target, Finding: finding, Status: status, Severity: severity, DateTime: dt}
+}
+
+func TestDedupVulnerabilitiesDeterministic(t *testing.T) {
+	t1 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
+
+	input := []matrix.VulnInfo{
+		dedupRow("h.com", "Finding A", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityHigh, t1),
+		dedupRow("h.com:8080", "finding a", matrix.VulnerabilityStatusInformational, matrix.VulnerabilitySeverityUnknown, t2),
+		dedupRow("h.com/admin", "Finding  A", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityMedium, t1),
+		dedupRow("other.com", "Finding B", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityLow, t1),
+	}
+
+	got := DedupVulnerabilitiesDeterministic(input)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 deduped rows, got %d: %+v", len(got), got)
+	}
+	survivor := got[0]
+	if survivor.TargetDomain != "h.com" || survivor.Finding != "Finding A" ||
+		survivor.Status != matrix.VulnerabilityStatusConfirmed || survivor.Severity != matrix.VulnerabilitySeverityHigh {
+		t.Errorf("survivor = %+v, want confirmed/high Finding A on h.com", survivor)
+	}
+	if got[1].TargetDomain != "other.com" {
+		t.Errorf("second row = %+v, want other.com row, ordered by group first appearance", got[1])
+	}
+	if input[1].Finding != "finding a" || input[2].TargetDomain != "h.com/admin" {
+		t.Errorf("input slice was mutated: %+v", input)
+	}
+}
+
+// A resolved duplicate must outrank an unresolved one even at lower severity:
+// report/export/MCP surfaces filter to confirmed|informational AFTER dedup,
+// so a severity-first survivor would drop the whole group from publication.
+func TestDedupVulnerabilitiesSurvivorKeepsResolvedOverUnresolved(t *testing.T) {
+	dt := time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
+
+	confirmedGroup := []matrix.VulnInfo{
+		dedupRow("h.com:8080", "Finding A", matrix.VulnerabilityStatusCandidate, matrix.VulnerabilitySeverityCritical, dt),
+		dedupRow("h.com", "Finding A", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityHigh, dt.Add(time.Second)),
+	}
+	got := DedupVulnerabilitiesDeterministic(confirmedGroup)
+	if len(got) != 1 || got[0].Status != matrix.VulnerabilityStatusConfirmed || got[0].TargetDomain != "h.com" {
+		t.Fatalf("survivor = %+v, want the confirmed row on h.com", got)
+	}
+	if resolved := matrix.FilterResolvedVulnerabilities(got); len(resolved) != 1 {
+		t.Fatalf("status filter after dedup lost the confirmed finding: %+v", resolved)
+	}
+
+	informationalGroup := []matrix.VulnInfo{
+		dedupRow("h.com/admin", "finding a", matrix.VulnerabilityStatusCandidate, matrix.VulnerabilitySeverityCritical, dt),
+		dedupRow("h.com", "Finding A", matrix.VulnerabilityStatusInformational, matrix.VulnerabilitySeverityLow, dt.Add(time.Second)),
+	}
+	got = DedupVulnerabilitiesDeterministic(informationalGroup)
+	if len(got) != 1 || got[0].Status != matrix.VulnerabilityStatusInformational {
+		t.Fatalf("survivor = %+v, want the informational row", got)
+	}
+}
+
+func TestDedupVulnerabilitiesDeterministicDateTimeTieBreak(t *testing.T) {
+	early := time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
+	late := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
+	input := []matrix.VulnInfo{
+		dedupRow("h.com", "CSP allows unsafe-inline", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityMedium, late),
+		dedupRow("h.com", "CSP allows  unsafe-inline", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityMedium, early),
+	}
+
+	got := DedupVulnerabilitiesDeterministic(input)
+	if len(got) != 1 {
+		t.Fatalf("expected 1 deduped row, got %d", len(got))
+	}
+	if !got[0].DateTime.Equal(early) {
+		t.Errorf("survivor DateTime = %v, want the earlier %v", got[0].DateTime, early)
+	}
+}
+
+func TestDedupVulnerabilitiesDeterministicDistinctFindingsStay(t *testing.T) {
+	dt := time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
+	input := []matrix.VulnInfo{
+		dedupRow("h.com", "SQL injection in login form", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityHigh, dt),
+		dedupRow("h.com", "XSS in search box", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityHigh, dt),
+	}
+
+	got := DedupVulnerabilitiesDeterministic(input)
+	if len(got) != 2 {
+		t.Fatalf("distinct findings must not merge, got %d rows: %+v", len(got), got)
+	}
+}
+
+func TestDedupVulnerabilitiesLLMMerge(t *testing.T) {
+	dt := time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
+	input := []matrix.VulnInfo{
+		dedupRow("h.com", "SQL injection in login form", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityHigh, dt),
+		dedupRow("h.com", "SQLi in the login form", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityHigh, dt.Add(time.Hour)),
+	}
+
+	model := &mergeResponseModel{response: `[{"keep": 0, "drop": [1]}]`}
+	got := dedupVulnerabilities(context.Background(), model, input)
+	if len(got) != 1 {
+		t.Fatalf("expected 1 merged row, got %d: %+v", len(got), got)
+	}
+	if got[0].Finding != "SQL injection in login form" {
+		t.Errorf("survivor finding = %q, want the keep-row text unchanged", got[0].Finding)
+	}
+	for _, want := range []string{"SQL injection in login form", "SQLi in the login form", "STRICT JSON"} {
+		if !strings.Contains(model.prompt, want) {
+			t.Errorf("merge prompt missing %q", want)
+		}
+	}
+}
+
+// The LLM merge pass may decide WHICH rows form a group, but the survivor is
+// chosen by the deterministic rule — a model response naming an unresolved
+// row as "keep" can never evict a resolved row from publication.
+func TestDedupVulnerabilitiesLLMKeepsResolvedSurvivor(t *testing.T) {
+	dt := time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
+	input := []matrix.VulnInfo{
+		dedupRow("h.com", "SQL injection in login form", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityHigh, dt),
+		dedupRow("h.com", "SQLi in the login form", matrix.VulnerabilityStatusCandidate, matrix.VulnerabilitySeverityCritical, dt.Add(time.Hour)),
+	}
+
+	model := &mergeResponseModel{response: `[{"keep": 1, "drop": [0]}]`}
+	got := dedupVulnerabilities(context.Background(), model, input)
+	if len(got) != 1 || got[0].Status != matrix.VulnerabilityStatusConfirmed {
+		t.Fatalf("survivor = %+v, want the confirmed row despite the LLM naming the candidate as keep", got)
+	}
+	if resolved := matrix.FilterResolvedVulnerabilities(got); len(resolved) != 1 {
+		t.Fatalf("status filter after LLM merge lost the confirmed finding: %+v", resolved)
+	}
+}
+
+// An op missing its explicit "keep" is malformed and must not silently drop
+// rows under an implied keep of 0.
+func TestDedupVulnerabilitiesLLMMissingKeepRejected(t *testing.T) {
+	dt := time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
+	input := []matrix.VulnInfo{
+		dedupRow("h.com", "Finding A", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityHigh, dt),
+		dedupRow("h.com", "Finding B", matrix.VulnerabilityStatusInformational, matrix.VulnerabilitySeverityLow, dt),
+	}
+
+	model := &mergeResponseModel{response: `[{"drop": [1]}]`}
+	got := dedupVulnerabilities(context.Background(), model, input)
+	if len(got) != 2 {
+		t.Fatalf("missing-keep op must be rejected; got %d rows: %+v", len(got), got)
+	}
+}
+
+func TestPortlessHost(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"h.com", "h.com"},
+		{"h.com:8080", "h.com"},
+		{"[::1]:8080", "::1"},
+		{"::1", "::1"},
+		{"h.com/admin", "h.com"},
+		{"h.com/admin?x=1", "h.com"},
+		{"u@h.com", "h.com"},
+		{"u:p@h1.com", "h1.com"},
+		{"u:p@h1.com:8443", "h1.com"},
+		{"admin:x@evil.com", "evil.com"},
+		{"admin:y@victim.com", "victim.com"},
+	} {
+		if got := portlessHost(tc.in); got != tc.want {
+			t.Errorf("portlessHost(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestDedupVulnerabilitiesLLMFallbacksKeepDeterministicResult(t *testing.T) {
+	dt := time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name     string
+		response string
+		genErr   error
+	}{
+		{name: "invalid json", response: "not json at all"},
+		{name: "empty output", response: "[]"},
+		{name: "out of range drop", response: `[{"keep": 0, "drop": [5]}]`},
+		{name: "negative index", response: `[{"keep": -1, "drop": [1]}]`},
+		{name: "kept and dropped", response: `[{"keep": 0, "drop": [0]}]`},
+		{name: "drop covered twice", response: `[{"keep": 0, "drop": [1]}, {"keep": 1, "drop": [1]}]`},
+		{name: "keep dropped elsewhere", response: `[{"keep": 0, "drop": [1]}, {"keep": 1, "drop": [0]}]`},
+		{name: "generate error", genErr: errors.New("boom")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := []matrix.VulnInfo{
+				dedupRow("h.com", "Finding A", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityHigh, dt),
+				dedupRow("h.com", "Finding B", matrix.VulnerabilityStatusInformational, matrix.VulnerabilitySeverityLow, dt),
+			}
+			model := &mergeResponseModel{response: tc.response, err: tc.genErr}
+			got := dedupVulnerabilities(context.Background(), model, rows)
+			if len(got) != 2 {
+				t.Fatalf("expected deterministic result unchanged (2 rows), got %d", len(got))
+			}
+		})
+	}
+}
+
+func TestDedupVulnerabilitiesNilModelAndSingleRowSkipLLM(t *testing.T) {
+	dt := time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
+	reworded := []matrix.VulnInfo{
+		dedupRow("h.com", "Finding A", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityHigh, dt),
+		dedupRow("h.com", "finding a reworded", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityHigh, dt),
+	}
+	if got := dedupVulnerabilities(context.Background(), nil, reworded); len(got) != 2 {
+		t.Fatalf("nil model must skip the LLM pass, got %d rows", len(got))
+	}
+
+	single := reworded[:1]
+	model := &mergeResponseModel{response: `[{"keep": 0, "drop": [0]}]`}
+	if got := dedupVulnerabilities(context.Background(), model, single); len(got) != 1 {
+		t.Fatalf("expected single row unchanged, got %d", len(got))
+	}
+	if model.prompt != "" {
+		t.Errorf("single-row input must not call the LLM, prompt = %q", model.prompt)
+	}
+}
+
+func TestExportsEmitOneRecordPerDedupedRow(t *testing.T) {
+	seedExportFixtures(t)
+	// Two more rows describing the SAME logical finding as VULN-TEST-0001 on
+	// port/path variants of app.example.com.
+	for _, dup := range []struct {
+		vulnID, target, finding string
+	}{
+		{"VULN-TEST-0005", "app.example.com:8443", "SQL injection in login form"},
+		{"VULN-TEST-0006", "app.example.com/admin", "SQL Injection in Login Form"},
+	} {
+		if err := matrix.LogVulnerabilityWithStatus(
+			dup.vulnID, dup.target, dup.finding,
+			"probe", "yes", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityCritical,
+			matrix.VulnEvidence{},
+		); err != nil {
+			t.Fatalf("failed to log duplicate finding: %v", err)
+		}
+	}
+
+	vulns, err := matrix.GetVulnerabilities()
+	if err != nil {
+		t.Fatalf("GetVulnerabilities failed: %v", err)
+	}
+	deduped := matrix.FilterResolvedVulnerabilities(dedupVulnerabilities(context.Background(), nil, vulns))
+	if len(deduped) != 2 {
+		t.Fatalf("expected 2 deduped resolved rows, got %d: %+v", len(deduped), deduped)
+	}
+	if deduped[0].VulnID != "VULN-TEST-0001" {
+		t.Errorf("survivor vuln_id = %q, want VULN-TEST-0001 (earliest DateTime)", deduped[0].VulnID)
+	}
+
+	sarifData, err := exportFindingsSARIF(deduped)
+	if err != nil {
+		t.Fatalf("exportFindingsSARIF failed: %v", err)
+	}
+	var report sarifReport
+	if err := json.Unmarshal(sarifData, &report); err != nil {
+		t.Fatalf("failed to unmarshal SARIF: %v", err)
+	}
+	results := report.Runs[0].Results
+	if len(results) != 2 {
+		t.Fatalf("expected exactly one SARIF result per deduped row (2), got %d", len(results))
+	}
+	fingerprints := make(map[string]bool, len(results))
+	for _, r := range results {
+		if fingerprints[r.Fingerprints.VulnID] {
+			t.Errorf("duplicate fingerprint %q in SARIF results", r.Fingerprints.VulnID)
+		}
+		fingerprints[r.Fingerprints.VulnID] = true
+	}
+	if !fingerprints["VULN-TEST-0001"] || !fingerprints["VULN-TEST-0002"] {
+		t.Errorf("missing expected fingerprints: %+v", fingerprints)
+	}
+	if fingerprints["VULN-TEST-0005"] || fingerprints["VULN-TEST-0006"] {
+		t.Errorf("dropped duplicate rows leaked into SARIF: %+v", fingerprints)
+	}
+
+	jsonData, err := exportFindingsJSON(deduped)
+	if err != nil {
+		t.Fatalf("exportFindingsJSON failed: %v", err)
+	}
+	var findings []exportFinding
+	if err := json.Unmarshal(jsonData, &findings); err != nil {
+		t.Fatalf("failed to unmarshal findings JSON: %v", err)
+	}
+	if len(findings) != 2 {
+		t.Errorf("expected exactly one JSON record per deduped row (2), got %d", len(findings))
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"fire_starter/src/agent"
 	"fire_starter/src/matrix"
 
 	"github.com/charmbracelet/log"
@@ -175,7 +176,7 @@ func (s *MCPServer) registerBuiltinTools() {
 				}
 				return map[string]interface{}{"vulnerabilities": []interface{}{}}, nil
 			}
-			return map[string]interface{}{"vulnerabilities": matrix.FilterResolvedVulnerabilities(vulns)}, nil
+			return map[string]interface{}{"vulnerabilities": matrix.FilterResolvedVulnerabilities(agent.DedupVulnerabilitiesDeterministic(vulns))}, nil
 		}
 
 		vulns, err := matrix.GetVulnerabilities()
@@ -193,7 +194,7 @@ func (s *MCPServer) registerBuiltinTools() {
 			}
 			return map[string]interface{}{"vulnerabilities": []interface{}{}}, nil
 		}
-		return map[string]interface{}{"vulnerabilities": matrix.FilterResolvedVulnerabilities(vulns)}, nil
+		return map[string]interface{}{"vulnerabilities": matrix.FilterResolvedVulnerabilities(agent.DedupVulnerabilitiesDeterministic(vulns))}, nil
 	})
 
 	// 4. fire_starter_execute_module and fire_starter_execute_tool
