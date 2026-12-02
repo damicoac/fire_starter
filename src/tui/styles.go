@@ -1,0 +1,126 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+)
+
+var (
+	statusStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("240"))
+
+	phaseColors = map[string]lipgloss.Color{
+		"pre-engagement":         lipgloss.Color("245"),
+		"reconnaissance":         lipgloss.Color("33"),
+		"scanning-enumeration":   lipgloss.Color("214"),
+		"vulnerability-analysis": lipgloss.Color("196"),
+		"exploitation":           lipgloss.Color("129"),
+		"post-exploitation":      lipgloss.Color("201"),
+		"reporting":              lipgloss.Color("46"),
+	}
+
+	sectionTitleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("86")).Bold(true)
+	mutedStyle          = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
+	footerStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("248")).Padding(0, 1)
+	activeFilterStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("205")).Bold(true).Padding(0, 1)
+	inactiveFilterStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("248")).Background(lipgloss.Color("237")).Padding(0, 1)
+)
+
+func phaseShortName(phase string) string {
+	switch phase {
+	case "pre-engagement":
+		return "Pre"
+	case "reconnaissance":
+		return "Recon"
+	case "scanning-enumeration":
+		return "Scan"
+	case "vulnerability-analysis":
+		return "Vuln"
+	case "exploitation":
+		return "Exploit"
+	case "post-exploitation":
+		return "Post"
+	case "reporting":
+		return "Report"
+	default:
+		return phase
+	}
+}
+
+func phaseBadge(phase string) string {
+	color := lipgloss.Color("214")
+	if c, ok := phaseColors[phase]; ok {
+		color = c
+	}
+	return lipgloss.NewStyle().Foreground(lipgloss.Color("255")).Background(color).Bold(true).Padding(0, 1).Render(phaseShortName(phase))
+}
+
+func countBadge(label string, count int, color lipgloss.Color) string {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color("255")).Background(color).Padding(0, 1).Render(fmt.Sprintf("%s %d", label, count))
+}
+
+// severityColors is the shared severity palette used by badges, table cells,
+// inspector rows, and top-bar counters.
+var severityColors = map[string]lipgloss.Color{
+	"critical":      lipgloss.Color("196"),
+	"high":          lipgloss.Color("202"),
+	"medium":        lipgloss.Color("226"),
+	"low":           lipgloss.Color("46"),
+	"informational": lipgloss.Color("245"),
+}
+
+func severityColor(sev string) lipgloss.Color {
+	if c, ok := severityColors[severityLabel(sev)]; ok {
+		return c
+	}
+	return lipgloss.Color("240")
+}
+
+func severityBadge(sev string) string {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color("255")).Background(severityColor(sev)).Bold(true).Padding(0, 1).Render(severityLabel(sev))
+}
+
+// severityLabel normalizes a severity string for palette lookup and display.
+func severityLabel(sev string) string {
+	return strings.ToLower(strings.TrimSpace(sev))
+}
+
+// paneBorder returns the shared pane chrome: rounded border, pink when the
+// pane hosts the tab's focused component, dim gray otherwise.
+func paneBorder(active bool) lipgloss.Style {
+	color := lipgloss.Color("238")
+	if active {
+		color = lipgloss.Color("205")
+	}
+	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(color)
+}
+
+// truncateEllipsis truncates s to w visible cells, appending "…" when the
+// string had to be cut. ANSI escape sequences are preserved and never counted
+// toward the width.
+func truncateEllipsis(s string, w int) string {
+	if w <= 0 {
+		return ""
+	}
+	return ansi.Truncate(s, w, "…")
+}
+
+// statusColors is the palette for finding-status badges.
+var statusColors = map[string]lipgloss.Color{
+	"confirmed":     lipgloss.Color("46"),
+	"candidate":     lipgloss.Color("226"),
+	"informational": lipgloss.Color("245"),
+	"disproven":     lipgloss.Color("240"),
+}
+
+func statusBadge(status string) string {
+	label := strings.ToLower(strings.TrimSpace(status))
+	color := lipgloss.Color("240")
+	if c, ok := statusColors[label]; ok {
+		color = c
+	}
+	return lipgloss.NewStyle().Foreground(lipgloss.Color("255")).Background(color).Padding(0, 1).Render(label)
+}

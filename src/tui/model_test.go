@@ -5,8 +5,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
-
-	"fire_starter/src/matrix"
+	"github.com/charmbracelet/lipgloss"
 )
 
 func TestFilterLogsByCategory(t *testing.T) {
@@ -72,104 +71,267 @@ func TestParseKGIncludesVulnerabilityStatuses(t *testing.T) {
 	}
 }
 
-func TestStatusBarShowsCurrentMode(t *testing.T) {
+func seededModel(t *testing.T) Model {
+	t.Helper()
 	m := InitialModel()
-	m.width = 80
-	m.activePane = 1
-	m.activeLogFilter = LogCategoryErrors
-	m.kgTargets = []KGTarget{{Value: "example.com"}}
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = updated.(Model)
 
-	view := m.statusBarView()
-	for _, expected := range []string{"View: 1 Execution Logs", "Focus: Right Pane", "Filter: Errors", "Targets: 1"} {
-		if !strings.Contains(view, expected) {
-			t.Fatalf("statusBarView missing %q in %q", expected, view)
+	updated, _ = m.Update(LogMsg{Entry: LogEntry{Category: LogCategoryGeneral, Text: "startup line"}})
+	m = updated.(Model)
+
+	updated, _ = m.Update(KGUpdateMsg{Data: []byte(`{
+		"targets": {
+			"app.example.com": {
+				"value": "app.example.com",
+				"type": "url",
+				"score": 3,
+				"current_phase": "exploitation",
+				"open_ports": [80, 443],
+				"tokens": ["tok_abc"],
+				"credentials": [{"username": "alice", "password": "s3cr3t"}]
+			}
+		},
+		"vulnerability_records": [
+			{"TargetDomain": "app.example.com", "Finding": "Confirmed SQL injection", "Status": "confirmed", "Severity": "critical"}
+		]
+	}`)})
+	return updated.(Model)
+}
+
+func keyMsg(s string) tea.KeyMsg {
+	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
+}
+
+func TestNumberKeysSwitchTabs(t *testing.T) {
+	m := seededModel(t)
+
+	for i, key := range []string{"1", "2", "3", "4", "5"} {
+		updated, _ := m.Update(keyMsg(key))
+		m = updated.(Model)
+		if m.activeTab != tab(i) {
+			t.Fatalf("press %q: activeTab = %d, want %d", key, m.activeTab, i)
+		}
+		if view := m.View(); !strings.Contains(view, tabLabels[i]) {
+			t.Fatalf("view after %q missing tab label %q", key, tabLabels[i])
 		}
 	}
 }
 
-func TestTabTogglesFocus(t *testing.T) {
-	m := InitialModel()
-	if m.activePane != 0 || m.activeTab != 0 {
-		t.Fatalf("initial state: activePane=%d, activeTab=%d, expected 0, 0", m.activePane, m.activeTab)
-	}
+func TestTabKeyCyclesTabs(t *testing.T) {
+	m := seededModel(t)
 
-	// Press Tab -> activePane=1 (Right Pane), activeTab stays 0
 	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
 	m = updated.(Model)
-	if m.activePane != 1 || m.activeTab != 0 {
-		t.Fatalf("after 1st tab: activePane=%d, activeTab=%d, expected 1, 0", m.activePane, m.activeTab)
+	if m.activeTab != tabTargets {
+		t.Fatalf("tab: activeTab = %d, want %d", m.activeTab, tabTargets)
 	}
 
-	// Press Tab again -> activePane=0 (Left Pane), activeTab stays 0
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	// Four more tabs wrap back to Logs.
+	for i := 0; i < 4; i++ {
+		updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+		m = updated.(Model)
+	}
+	if m.activeTab != tabLogs {
+		t.Fatalf("tab cycle: activeTab = %d, want %d", m.activeTab, tabLogs)
+	}
+
+	// shift+tab wraps backwards to Report.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
 	m = updated.(Model)
-	if m.activePane != 0 || m.activeTab != 0 {
-		t.Fatalf("after 2nd tab: activePane=%d, activeTab=%d, expected 0, 0", m.activePane, m.activeTab)
+	if m.activeTab != tabReport {
+		t.Fatalf("shift+tab: activeTab = %d, want %d", m.activeTab, tabReport)
 	}
 }
 
-func TestNumberKeysSwitchViews(t *testing.T) {
-	m := InitialModel()
+func TestHelpOverlayToggle(t *testing.T) {
+	m := seededModel(t)
 
-	// Press '2' -> View 2 (Site Map)
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	updated, _ := m.Update(keyMsg("?"))
 	m = updated.(Model)
-	if m.activeTab != 1 {
-		t.Fatalf("press '2': activeTab=%d, expected 1", m.activeTab)
+	if !m.showHelp {
+		t.Fatalf("'?' did not open the overlay")
+	}
+	view := m.View()
+	if !strings.Contains(view, "switch tab") || !strings.Contains(view, "reveal secrets") {
+		t.Fatalf("overlay missing full help:\n%s", view)
 	}
 
-	// Press '3' -> View 3 (Knowledge Base & Findings)
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	// The overlay captures keys: 'q' dismisses instead of quitting.
+	updated, cmd := m.Update(keyMsg("q"))
 	m = updated.(Model)
-	if m.activeTab != 2 {
-		t.Fatalf("press '3': activeTab=%d, expected 2", m.activeTab)
+	if m.showHelp {
+		t.Fatalf("'q' did not dismiss the overlay")
 	}
-
-	// Press '1' -> View 1 (Execution Logs)
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
-	m = updated.(Model)
-	if m.activeTab != 0 {
-		t.Fatalf("press '1': activeTab=%d, expected 0", m.activeTab)
+	if cmd != nil {
+		t.Fatalf("'q' under the overlay returned a cmd (would quit)")
 	}
 }
 
-func TestBuildSiteMapView_HierarchicalTree(t *testing.T) {
-	sm := matrix.NewSiteMap("example.com")
-	for _, u := range []string{
-		"http://example.com/api/v1/users",
-		"http://example.com/api/v1/posts",
-		"http://example.com/auth/login?redirect=dash",
+func TestQuitKeyQuits(t *testing.T) {
+	m := seededModel(t)
+	updated, cmd := m.Update(keyMsg("q"))
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatalf("'q' returned no cmd")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatalf("'q' cmd is not tea.Quit")
+	}
+	_ = m
+}
+
+func TestTopBarShowsCounters(t *testing.T) {
+	m := seededModel(t)
+	view := m.topBarView()
+
+	for _, expected := range []string{
+		"🔥 Fire Starter",
+		"Targets 1",
+		"critical 1",
+		"Exploit", // phase breakdown badge (padded, count follows)
 	} {
-		_ = sm.AddURL(u, "", 0, "", nil)
-	}
-
-	targets := []KGTarget{
-		{
-			Value:        "example.com",
-			Score:        10,
-			CurrentPhase: "reconnaissance",
-			SiteMap:      sm,
-		},
-	}
-
-	view := buildSiteMapView(targets, 80)
-
-	expectedSubstrings := []string{
-		"Target Site Map & Topology",
-		"▼ 🌐 example.com",
-		"📁 / (root surface)",
-		"📁 api",
-		"📁 v1",
-		"📄 users",
-		"📄 posts",
-		"📁 auth",
-		"📄 login",
-		"?redirect",
-	}
-
-	for _, exp := range expectedSubstrings {
-		if !strings.Contains(view, exp) {
-			t.Errorf("expected site map view to contain %q, but got:\n%s", exp, view)
+		if !strings.Contains(view, expected) {
+			t.Errorf("top bar missing %q in:\n%s", expected, view)
 		}
+	}
+
+	empty := InitialModel()
+	updated, _ := empty.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	empty = updated.(Model)
+	if view := empty.topBarView(); !strings.Contains(view, "Targets 0") || !strings.Contains(view, "Vulns 0") {
+		t.Fatalf("empty top bar missing zero counters: %q", view)
+	}
+}
+
+func TestViewPerTabSeededContent(t *testing.T) {
+	m := seededModel(t)
+
+	cases := []struct {
+		key      string
+		expected []string
+	}{
+		{"1", []string{"Execution Log", "startup line"}},
+		{"2", []string{"app.example.com", "Open Ports", "80, 443", "alice:••••••"}},
+		{"3", []string{"Sitemap — target 1/1: app.example.com", "/"}},
+		{"4", []string{"Severity", "Confirmed SQL injection"}},
+		{"5", []string{noReportEmptyState}},
+	}
+	for _, tc := range cases {
+		updated, _ := m.Update(keyMsg(tc.key))
+		m = updated.(Model)
+		view := m.View()
+		for _, exp := range tc.expected {
+			if !strings.Contains(view, exp) {
+				t.Errorf("tab %q view missing %q", tc.key, exp)
+			}
+		}
+	}
+
+	// Secrets stay masked until 'm' toggles reveal on the Targets tab.
+	updated, _ := m.Update(keyMsg("2"))
+	m = updated.(Model)
+	updated, _ = m.Update(keyMsg("m"))
+	m = updated.(Model)
+	if view := m.View(); !strings.Contains(view, "alice:s3cr3t") {
+		t.Fatalf("reveal toggle did not expose credentials:\n%s", view)
+	}
+}
+
+func TestViewPerTabEmptyStates(t *testing.T) {
+	m := InitialModel()
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = updated.(Model)
+
+	cases := []struct {
+		key  string
+		want string
+	}{
+		{"2", noTargetsEmptyState},
+		{"3", noSitemapEmptyState},
+		{"4", noFindingsEmptyState},
+		{"5", noReportEmptyState},
+	}
+	for _, tc := range cases {
+		updated, _ := m.Update(keyMsg(tc.key))
+		m = updated.(Model)
+		if view := m.View(); !strings.Contains(view, tc.want) {
+			t.Errorf("tab %q missing empty state %q", tc.key, tc.want)
+		}
+	}
+}
+
+func TestAgentFinishedRendersReport(t *testing.T) {
+	m := seededModel(t)
+	updated, _ := m.Update(AgentFinishedMsg{Report: "# Engagement Done\n\nsummary text"})
+	m = updated.(Model)
+
+	updated, _ = m.Update(keyMsg("5"))
+	m = updated.(Model)
+	view := m.View()
+	if !strings.Contains(view, "Engagement Done") {
+		t.Fatalf("report tab missing rendered report:\n%s", view)
+	}
+
+	// The final report is also appended to the logs.
+	updated, _ = m.Update(keyMsg("1"))
+	m = updated.(Model)
+	if view := m.View(); !strings.Contains(view, "Final Report") {
+		t.Fatalf("logs tab missing final report entry:\n%s", view)
+	}
+	if !m.finished {
+		t.Fatalf("finished flag not set")
+	}
+}
+
+func TestTabBarClickSwitchesTabs(t *testing.T) {
+	m := seededModel(t)
+
+	// Click on the row of the tab bar, at the start of the second segment.
+	x := lipgloss.Width(m.tabBarSegments()[0]) + 3
+	updated, _ := m.Update(tea.MouseMsg(tea.MouseEvent{
+		Type:   tea.MouseLeft,
+		Button: tea.MouseButtonLeft,
+		Action: tea.MouseActionPress,
+		X:      x,
+		Y:      m.height - 2,
+	}))
+	m = updated.(Model)
+	if m.activeTab != tabTargets {
+		t.Fatalf("tab bar click: activeTab = %d, want %d", m.activeTab, tabTargets)
+	}
+}
+
+func TestKGUpdatePreservesSelections(t *testing.T) {
+	m := seededModel(t)
+
+	// Move the targets list to the (only) item and the site cursor to /api.
+	updated, _ := m.Update(keyMsg("2"))
+	m = updated.(Model)
+	updated, _ = m.Update(keyMsg("j"))
+	m = updated.(Model)
+	listIdx := m.targetsList.Index()
+
+	updated, _ = m.Update(keyMsg("3"))
+	m = updated.(Model)
+	m.site.cursor = 0 // root
+	siteCursor := m.site.cursor
+
+	// Second KG update with the same target keeps selections stable.
+	updated, _ = m.Update(KGUpdateMsg{Data: []byte(`{
+		"targets": {
+			"app.example.com": {"value": "app.example.com", "type": "url", "score": 9, "current_phase": "reporting"}
+		}
+	}`)})
+	m = updated.(Model)
+
+	if m.targetsList.Index() != listIdx {
+		t.Fatalf("list index drifted: %d -> %d", listIdx, m.targetsList.Index())
+	}
+	if m.site.cursor != siteCursor {
+		t.Fatalf("site cursor drifted: %d -> %d", siteCursor, m.site.cursor)
+	}
+	if len(m.findingsTable.Rows()) != 0 {
+		t.Fatalf("findings rows not refreshed on KG update")
 	}
 }

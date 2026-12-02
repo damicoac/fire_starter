@@ -96,15 +96,15 @@ go build -o fire_starter ./cmd/fire_starter
 
 ## TUI navigation
 
-- `1` / `F1`: `Execution Logs` view
-- `2` / `F2`: `Site Map` attack surface view
-- `3` / `F3`: `Knowledge Base & Target Inspector` evidence view
-- `Tab` / `Shift+Tab` or `h` / `l` / `←` / `→`: switch focus between Left Pane and Right Pane
-- `Up` / `Down` or `k` / `j`: scroll viewports or move target selection
-- `f`: cycle log category filters (`All`, `Modules`, `Agent`, `Errors`)
-- `g`: toggle collapsing tool execution summaries
-- `Enter` or `Space`: inspect details for the selected target
-- `Esc` or `Backspace`: return focus to left pane
+The workbench has five full-screen tabs — **Logs | Targets | Sitemap | Findings | Report** — with a persistent top bar (elapsed time, target and severity counters, phase badges) and one consistent keymap. The mouse wheel scrolls the focused pane and clicking the tab bar switches tabs.
+
+- `1`–`5` or `Tab` / `Shift+Tab`: switch tabs
+- `Up` / `Down` or `k` / `j`: scroll the focused pane or move the selection
+- `?`: toggle the full help overlay (any key dismisses it)
+- Logs: `f` cycles log category filters (`All`, `Modules`, `Agent`, `Errors`); `g` toggles collapsing tool execution summaries
+- Targets: `m` reveals masked secrets in the inspector; `/` filters the target list
+- Sitemap: `Space` / `l` expands, `h` collapses or jumps to the parent, `x` cycles status filters (`All`, `No 3xx`, `No 4xx+`), `t` cycles targets
+- Findings: `s` cycles finding status filters
 - `q` or `Ctrl+C`: quit
 
 ## Configuration file

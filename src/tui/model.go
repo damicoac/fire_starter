@@ -5,56 +5,19 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"fire_starter/src/matrix"
 
+	"github.com/charmbracelet/bubbles/help"
+	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/reflow/wordwrap"
-)
-
-var (
-	titleStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("205")).
-			Bold(true).
-			Padding(0, 1).
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("62"))
-
-	statusStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("240"))
-
-	phaseColors = map[string]lipgloss.Color{
-		"pre-engagement":         lipgloss.Color("245"),
-		"reconnaissance":         lipgloss.Color("33"),
-		"scanning-enumeration":   lipgloss.Color("214"),
-		"vulnerability-analysis": lipgloss.Color("196"),
-		"exploitation":           lipgloss.Color("129"),
-		"post-exploitation":      lipgloss.Color("201"),
-		"reporting":              lipgloss.Color("46"),
-	}
-
-	cardBaseStyle = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("238")).
-			Padding(0, 1)
-
-	cardSelectedStyle = cardBaseStyle.
-				BorderForeground(lipgloss.Color("205")).
-				Background(lipgloss.Color("236"))
-
-	cardTitleStyle    = lipgloss.NewStyle().Bold(true)
-	sectionTitleStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("86")).Bold(true)
-	mutedStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
-	footerStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("248")).Padding(0, 1)
-	statusBarStyle    = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("255")).
-				Background(lipgloss.Color("62")).
-				Padding(0, 1)
-	activeFilterStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("205")).Bold(true).Padding(0, 1)
-	inactiveFilterStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("248")).Background(lipgloss.Color("237")).Padding(0, 1)
 )
 
 type LogMsg struct {
@@ -91,23 +54,49 @@ type KGTarget struct {
 	SiteMap *matrix.SiteMap `json:"site_map,omitempty"`
 }
 
+// tab identifies one of the five full-screen workbench tabs.
+type tab int
+
+const (
+	tabLogs tab = iota
+	tabTargets
+	tabSitemap
+	tabFindings
+	tabReport
+)
+
+var tabLabels = [...]string{"1 Logs", "2 Targets", "3 Sitemap", "4 Findings", "5 Report"}
+
 type Model struct {
-	logsViewport       viewport.Model
-	kgViewport         viewport.Model
-	spinner            spinner.Model
-	allLogs            []LogEntry
-	visibleLogs        []string
-	kgTargets          []KGTarget
-	dashboardCursor    int
-	ready              bool
-	finished           bool
-	finalReport        string
-	width              int
-	height             int
-	activePane         int
-	activeTab          int
-	activeLogFilter    LogCategory
-	collapsedSummaries bool
+	logsViewport         viewport.Model
+	inspectorViewport    viewport.Model
+	nodeDetailViewport   viewport.Model
+	findingsDetail       viewport.Model
+	reportViewport       viewport.Model
+	targetsList          list.Model
+	findingsTable        table.Model
+	site                 siteTree
+	help                 help.Model
+	keys                 keyMap
+	spinner              spinner.Model
+	activeTab            tab
+	showHelp             bool
+	revealSecrets        bool
+	findingsStatusFilter string
+	reportRenderer       *glamour.TermRenderer
+	reportWidth          int
+	start                time.Time
+	allLogs              []LogEntry
+	visibleLogs          []string
+	kgTargets            []KGTarget
+	contentHeight        int
+	ready                bool
+	finished             bool
+	finalReport          string
+	width                int
+	height               int
+	activeLogFilter      LogCategory
+	collapsedSummaries   bool
 }
 
 func InitialModel() Model {
@@ -115,8 +104,20 @@ func InitialModel() Model {
 	s.Spinner = spinner.Dot
 	s.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
 
+	l := list.New(nil, targetItemDelegate{}, 20, 10)
+	l.SetShowStatusBar(false)  // counts live in the top bar
+	l.SetShowPagination(false) // the +1 pagination row breaks the height budget
+	l.SetShowTitle(false)
+	l.SetShowHelp(false)
+
 	return Model{
 		spinner:            s,
+		targetsList:        l,
+		findingsTable:      newFindingsTable(80),
+		site:               newSiteTree(nil, 0),
+		help:               help.New(),
+		keys:               defaultKeys(),
+		start:              time.Now(),
 		allLogs:            make([]LogEntry, 0),
 		visibleLogs:        make([]string, 0),
 		activeLogFilter:    LogCategoryGeneral,
@@ -190,87 +191,6 @@ func parseKG(data []byte, existingTargets []KGTarget) []KGTarget {
 	return newTargets
 }
 
-func (m *Model) rebuildLogsViewport(stickBottom bool) {
-	if !m.ready {
-		return
-	}
-	switch m.activeTab {
-	case 1:
-		m.logsViewport.SetContent(buildSiteMapView(m.kgTargets, m.logsViewport.Width))
-	case 2:
-		m.logsViewport.SetContent(buildTargetCardsView(m.kgTargets, m.dashboardCursor, m.activePane == 0, m.logsViewport.Width))
-	default:
-		raw := filterLogs(m.allLogs, m.activeLogFilter, m.collapsedSummaries)
-		if len(raw) == 0 {
-			m.visibleLogs = []string{mutedStyle.Render("No log entries for the current filter yet.")}
-		} else {
-			m.visibleLogs = make([]string, len(raw))
-			for i, line := range raw {
-				m.visibleLogs[i] = wordwrap.String(line, m.logsViewport.Width)
-			}
-		}
-		m.logsViewport.SetContent(strings.Join(m.visibleLogs, "\n"))
-		if stickBottom {
-			m.logsViewport.GotoBottom()
-		}
-	}
-}
-
-func formatLogText(entry LogEntry, collapsed bool) string {
-	text := entry.Text
-	if collapsed && entry.Category == LogCategoryTools && strings.Contains(text, "TOOL_EXECUTION_SUMMARY") {
-		lines := strings.Split(text, "\n")
-		if len(lines) > 1 {
-			text = lines[0]
-		}
-	}
-	return text
-}
-
-func filterLogs(entries []LogEntry, filter LogCategory, collapsed bool) []string {
-	filtered := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if filter != LogCategoryGeneral && entry.Category != filter {
-			continue
-		}
-		filtered = append(filtered, formatLogText(entry, collapsed))
-	}
-	return filtered
-}
-
-func phaseShortName(phase string) string {
-	switch phase {
-	case "pre-engagement":
-		return "Pre"
-	case "reconnaissance":
-		return "Recon"
-	case "scanning-enumeration":
-		return "Scan"
-	case "vulnerability-analysis":
-		return "Vuln"
-	case "exploitation":
-		return "Exploit"
-	case "post-exploitation":
-		return "Post"
-	case "reporting":
-		return "Report"
-	default:
-		return phase
-	}
-}
-
-func phaseBadge(phase string) string {
-	color := lipgloss.Color("214")
-	if c, ok := phaseColors[phase]; ok {
-		color = c
-	}
-	return lipgloss.NewStyle().Foreground(lipgloss.Color("255")).Background(color).Bold(true).Padding(0, 1).Render(phaseShortName(phase))
-}
-
-func countBadge(label string, count int, color lipgloss.Color) string {
-	return lipgloss.NewStyle().Foreground(lipgloss.Color("255")).Background(color).Padding(0, 1).Render(fmt.Sprintf("%s %d", label, count))
-}
-
 func joinNonEmpty(parts []string, sep string) string {
 	filtered := make([]string, 0, len(parts))
 	for _, part := range parts {
@@ -282,13 +202,12 @@ func joinNonEmpty(parts []string, sep string) string {
 }
 
 func phaseBreakdown(targets []KGTarget) string {
-	phases := []string{"pre-engagement", "reconnaissance", "scanning-enumeration", "vulnerability-analysis", "exploitation", "post-exploitation", "reporting"}
-	parts := make([]string, 0, len(phases))
+	parts := make([]string, 0, len(phaseOrder))
 	counts := make(map[string]int)
 	for _, target := range targets {
 		counts[target.CurrentPhase]++
 	}
-	for _, phase := range phases {
+	for _, phase := range phaseOrder {
 		if counts[phase] == 0 {
 			continue
 		}
@@ -300,296 +219,211 @@ func phaseBreakdown(targets []KGTarget) string {
 	return strings.Join(parts, " ")
 }
 
-func buildSiteMapView(targets []KGTarget, width int) string {
-	if len(targets) == 0 {
-		return mutedStyle.Render("No site map data discovered yet.")
+// severityCounts tallies vulnerability records by normalized severity.
+func severityCounts(targets []KGTarget) map[string]int {
+	counts := make(map[string]int)
+	for _, f := range collectFindings(targets) {
+		counts[severityLabel(f.Severity)]++
 	}
-
-	var sb strings.Builder
-	titleStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("86")).Bold(true)
-	header := titleStyle.Render("🌐 Target Site Map & Topology")
-	sb.WriteString(header + "\n\n")
-
-	totalNodes := 0
-	siteMaps := make([]*matrix.SiteMap, len(targets))
-
-	for i, t := range targets {
-		sm := t.SiteMap
-		if sm == nil {
-			// No harvested sitemap yet: render the root surface only.
-			sm = matrix.NewSiteMap(t.Value)
-		}
-		totalNodes += sm.NodeCount()
-		siteMaps[i] = sm
-	}
-
-	summary := mutedStyle.Render(fmt.Sprintf("Targets: %d   Tree Nodes: %d", len(targets), totalNodes))
-	sb.WriteString(summary + "\n\n")
-
-	for i, t := range targets {
-		sm := siteMaps[i]
-		targetHeader := lipgloss.NewStyle().Foreground(lipgloss.Color("33")).Bold(true).Render("▼ 🌐 " + t.Value)
-		scoreBadge := mutedStyle.Render(fmt.Sprintf(" (score %d)", t.Score))
-		sb.WriteString(targetHeader + scoreBadge + " " + phaseBadge(t.CurrentPhase) + "\n")
-
-		children := sm.Root.SortedChildren()
-		if len(children) == 0 {
-			sb.WriteString(mutedStyle.Render("  └── 📁 / (root surface only)\n\n"))
-			continue
-		}
-
-		sb.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("86")).Render("  ├── 📁 / (root surface)\n"))
-		for idx, child := range children {
-			isLast := (idx == len(children)-1)
-			renderSiteNode(&sb, child, "  ", isLast, width)
-		}
-		sb.WriteString("\n")
-	}
-
-	return clipViewLines(sb.String(), width)
+	return counts
 }
 
-func renderSiteNode(sb *strings.Builder, node *matrix.SiteNode, prefix string, isLast bool, width int) {
-	connector := "├── "
-	if isLast {
-		connector = "└── "
-	}
-
-	children := node.SortedChildren()
-	hasChildren := len(children) > 0
-
-	icon := "📄 "
-	nodeStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
-	if hasChildren {
-		icon = "📁 "
-		nodeStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("86")).Bold(true)
-	}
-
-	lineText := prefix + connector + icon + nodeStyle.Render(node.Path)
-
-	if node.Method != "" {
-		methodStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("214")).Bold(true)
-		lineText += " " + methodStyle.Render("["+node.Method+"]")
-	}
-	if node.StatusCode > 0 {
-		statusColor := lipgloss.Color("46")
-		if node.StatusCode >= 400 {
-			statusColor = lipgloss.Color("196")
-		} else if node.StatusCode >= 300 {
-			statusColor = lipgloss.Color("220")
+// severityBadgesSummary renders severity count badges, or a muted zero
+// placeholder when there are no findings.
+func severityBadgesSummary(targets []KGTarget) string {
+	counts := severityCounts(targets)
+	parts := make([]string, 0, len(severityRank))
+	total := 0
+	for _, sev := range []string{"critical", "high", "medium", "low", "informational"} {
+		total += counts[sev]
+		if counts[sev] > 0 {
+			parts = append(parts, countBadge(sev, counts[sev], severityColor(sev)))
 		}
-		statusStyle := lipgloss.NewStyle().Foreground(statusColor)
-		lineText += " " + statusStyle.Render(fmt.Sprintf("[%d]", node.StatusCode))
 	}
-	if len(node.Parameters) > 0 {
-		paramStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("220"))
-		lineText += " " + paramStyle.Render("?"+strings.Join(node.Parameters, ","))
+	if total == 0 {
+		return mutedStyle.Render("Vulns 0")
 	}
+	return strings.Join(parts, " ")
+}
 
-	sb.WriteString(lineText + "\n")
-
-	childPrefix := prefix + "│   "
-	if isLast {
-		childPrefix = prefix + "    "
+func formatDuration(d time.Duration) string {
+	s := int(d.Round(time.Second).Seconds())
+	if s < 60 {
+		return fmt.Sprintf("%ds", s)
 	}
+	m := s / 60
+	if m < 60 {
+		return fmt.Sprintf("%dm%02ds", m, s%60)
+	}
+	return fmt.Sprintf("%dh%02dm", m/60, m%60)
+}
 
-	for i, child := range children {
-		childIsLast := (i == len(children)-1)
-		renderSiteNode(sb, child, childPrefix, childIsLast, width)
+func (m Model) logFilterLabel() string {
+	switch m.activeLogFilter {
+	case LogCategoryTools:
+		return "Tools"
+	case LogCategoryChat:
+		return "Chat"
+	case LogCategoryErrors:
+		return "Errors"
+	default:
+		return "All"
 	}
 }
 
-func clipViewLines(s string, maxWidth int) string {
-	if maxWidth <= 0 {
-		return s
-	}
-	lines := strings.Split(s, "\n")
-	for i, line := range lines {
-		if lipgloss.Width(line) > maxWidth {
-			lines[i] = lipgloss.NewStyle().MaxWidth(maxWidth).Render(line)
-		}
-	}
-	return strings.Join(lines, "\n")
+// setTab activates a tab and refreshes its content.
+func (m *Model) setTab(t tab) {
+	m.activeTab = t
+	m.refreshTab()
 }
 
-func buildTargetCardsView(targets []KGTarget, cursor int, isPaneActive bool, width int) string {
-	if len(targets) == 0 {
-		return mutedStyle.Render("No targets discovered yet.")
-	}
-
-	var contentBuilder strings.Builder
-	totalPorts, totalVulns, totalTokens, totalCreds := 0, 0, 0, 0
-	for _, t := range targets {
-		totalPorts += len(t.OpenPorts)
-		totalVulns += len(t.Vulnerabilities)
-		totalTokens += len(t.Tokens)
-		totalCreds += len(t.Credentials)
-	}
-
-	summaryTop := joinNonEmpty([]string{
-		countBadge("Targets", len(targets), lipgloss.Color("62")),
-		countBadge("Vulns", totalVulns, lipgloss.Color("196")),
-		countBadge("Creds", totalCreds, lipgloss.Color("220")),
-		countBadge("Tokens", totalTokens, lipgloss.Color("99")),
-		countBadge("Ports", totalPorts, lipgloss.Color("33")),
-	}, " ")
-	contentBuilder.WriteString(summaryTop + "\n")
-	contentBuilder.WriteString(phaseBreakdown(targets) + "\n\n")
-
-	for i, t := range targets {
-		cardStyle := cardBaseStyle
-		if i == cursor && isPaneActive {
-			cardStyle = cardSelectedStyle
-		}
-
-		icon := "Host"
-		nameColor := lipgloss.Color("33")
-		if t.Type == "ip" {
-			icon = "IP"
-			nameColor = lipgloss.Color("46")
-		}
-
-		headerLeft := lipgloss.NewStyle().Foreground(nameColor).Bold(true).Render(icon + "  " + t.Value)
-		headerRight := mutedStyle.Render(fmt.Sprintf("score %d", t.Score))
-		headerWidth := max(0, width-8-lipgloss.Width(headerRight))
-		header := lipgloss.JoinHorizontal(lipgloss.Top, lipgloss.NewStyle().Width(headerWidth).Render(headerLeft), headerRight)
-
-		badges := joinNonEmpty([]string{
-			phaseBadge(t.CurrentPhase),
-			countBadge("Ports", len(t.OpenPorts), lipgloss.Color("33")),
-			countBadge("Vulns", len(t.Vulnerabilities), lipgloss.Color("196")),
-			countBadge("Creds", len(t.Credentials), lipgloss.Color("220")),
-			countBadge("Tokens", len(t.Tokens), lipgloss.Color("99")),
-		}, " ")
-
-		previewItems := []string{}
-		if len(t.VulnerabilityDetails) > 0 {
-			previewItems = append(previewItems, fmt.Sprintf("[%s/%s] %s", t.VulnerabilityDetails[0].Status, t.VulnerabilityDetails[0].Severity, t.VulnerabilityDetails[0].Finding))
-		} else if len(t.Vulnerabilities) > 0 {
-			previewItems = append(previewItems, "[candidate] "+t.Vulnerabilities[0])
-		}
-		if len(t.Credentials) > 0 {
-			previewItems = append(previewItems, fmt.Sprintf("%s:%s", t.Credentials[0].Username, t.Credentials[0].Password))
-		}
-		if len(t.Tokens) > 0 {
-			previewItems = append(previewItems, t.Tokens[0])
-		}
-		preview := mutedStyle.Render("Select to inspect details")
-		if len(previewItems) > 0 {
-			preview = mutedStyle.Render(strings.Join(previewItems, "  •  "))
-		}
-
-		card := lipgloss.JoinVertical(lipgloss.Left, header, badges, preview)
-		contentBuilder.WriteString(cardStyle.Width(max(0, width-2)).Render(card) + "\n")
-	}
-
-	return wordwrap.String(contentBuilder.String(), width)
-}
-
-func buildInspectorView(t KGTarget, width int) string {
-	var contentBuilder strings.Builder
-
-	titleRow := lipgloss.JoinHorizontal(lipgloss.Left, cardTitleStyle.Foreground(lipgloss.Color("205")).Render(t.Value), " ", phaseBadge(t.CurrentPhase))
-	metaRow := mutedStyle.Render(fmt.Sprintf("Type: %s   Score: %d", t.Type, t.Score))
-	contentBuilder.WriteString(titleRow + "\n" + metaRow + "\n\n")
-
-	if len(t.OpenPorts) > 0 {
-		contentBuilder.WriteString(sectionTitleStyle.Foreground(lipgloss.Color("99")).Render("Open Ports") + "\n")
-		for _, p := range t.OpenPorts {
-			contentBuilder.WriteString(fmt.Sprintf("  • %d\n", p))
-		}
-		contentBuilder.WriteString("\n")
-	}
-
-	if len(t.VulnerabilityDetails) > 0 {
-		contentBuilder.WriteString(sectionTitleStyle.Foreground(lipgloss.Color("196")).Render("Vulnerabilities") + "\n")
-		for _, v := range t.VulnerabilityDetails {
-			contentBuilder.WriteString(fmt.Sprintf("  • [%s/%s] %s\n", v.Status, v.Severity, v.Finding))
-		}
-		contentBuilder.WriteString("\n")
-	} else if len(t.Vulnerabilities) > 0 {
-		contentBuilder.WriteString(sectionTitleStyle.Foreground(lipgloss.Color("196")).Render("Vulnerabilities") + "\n")
-		for _, v := range t.Vulnerabilities {
-			contentBuilder.WriteString(fmt.Sprintf("  • [candidate] %s\n", v))
-		}
-		contentBuilder.WriteString("\n")
-	}
-
-	if len(t.Tokens) > 0 {
-		contentBuilder.WriteString(sectionTitleStyle.Foreground(lipgloss.Color("220")).Render("Tokens / Cookies") + "\n")
-		for _, token := range t.Tokens {
-			contentBuilder.WriteString(fmt.Sprintf("  • %s\n", token))
-		}
-		contentBuilder.WriteString("\n")
-	}
-
-	if len(t.Credentials) > 0 {
-		contentBuilder.WriteString(sectionTitleStyle.Foreground(lipgloss.Color("250")).Render("Credentials") + "\n")
-		for _, cred := range t.Credentials {
-			contentBuilder.WriteString(fmt.Sprintf("  • %s:%s\n", cred.Username, cred.Password))
-		}
-		contentBuilder.WriteString("\n")
-	}
-
-	return wordwrap.String(contentBuilder.String(), width)
-}
-
-func (m *Model) updateKGViewport() {
+// refreshTab rebuilds the active tab's content pane.
+func (m *Model) refreshTab() {
 	if !m.ready {
 		return
 	}
-
-	if m.activeTab == 2 {
-		if len(m.kgTargets) > 0 && m.dashboardCursor < len(m.kgTargets) {
-			t := m.kgTargets[m.dashboardCursor]
-			m.kgViewport.SetContent(buildInspectorView(t, m.kgViewport.Width))
-		} else {
-			m.kgViewport.SetContent(mutedStyle.Render("No target selected."))
-		}
-		return
+	switch m.activeTab {
+	case tabLogs:
+		m.refreshLogs(false)
+	case tabTargets:
+		m.syncInspector()
+	case tabSitemap:
+		m.syncNodeDetail()
+	case tabFindings:
+		m.syncFindingsDetail()
+	case tabReport:
+		m.reportViewport.SetContent(m.reportText())
 	}
-
-	m.kgViewport.SetContent(buildTargetCardsView(m.kgTargets, m.dashboardCursor, m.activePane == 1, m.kgViewport.Width))
 }
 
-func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	var (
-		cmd  tea.Cmd
-		cmds []tea.Cmd
-	)
+// syncInspector renders the selected target into the inspector viewport.
+func (m *Model) syncInspector() {
+	item, ok := m.targetsList.SelectedItem().(targetItem)
+	if !ok {
+		m.inspectorViewport.SetContent(mutedStyle.Render(noTargetsEmptyState))
+		return
+	}
+	m.inspectorViewport.SetContent(renderInspector(item.target, m.revealSecrets, m.inspectorViewport.Width))
+}
 
-	switch msg := msg.(type) {
-	case tea.KeyMsg:
+// syncNodeDetail renders the selected site row into the detail viewport.
+func (m *Model) syncNodeDetail() {
+	row, ok := m.site.selectedRow()
+	if !ok {
+		m.nodeDetailViewport.SetContent(mutedStyle.Render(noSitemapEmptyState))
+		return
+	}
+	m.nodeDetailViewport.SetContent(renderNodeDetail(row, m.nodeDetailViewport.Width))
+}
+
+// syncFindingsDetail renders the selected finding into the detail viewport.
+func (m *Model) syncFindingsDetail() {
+	rows := m.filteredFindings()
+	if len(rows) == 0 {
+		m.findingsDetail.SetContent(mutedStyle.Render(noFindingsEmptyState))
+		return
+	}
+	cur := max(0, min(m.findingsTable.Cursor(), len(rows)-1))
+	m.findingsDetail.SetContent(renderFindingDetail(rows[cur], m.findingsDetail.Width))
+}
+
+// resize sizes every component for the new terminal geometry.
+func (m *Model) resize(width, height int) {
+	m.width = width
+	m.height = height
+	m.contentHeight = max(3, height-5) // top bar, tab bar, help line, pane borders
+	innerW := max(20, width-4)         // pane border (2) + padding (2)
+
+	if !m.ready {
+		m.logsViewport = viewport.New(innerW, max(1, m.contentHeight-2))
+		m.inspectorViewport = viewport.New(10, m.contentHeight)
+		m.nodeDetailViewport = viewport.New(10, m.contentHeight)
+		m.findingsDetail = viewport.New(innerW, 1)
+		m.reportViewport = viewport.New(innerW, m.contentHeight)
+		m.ready = true
+	}
+
+	m.logsViewport.Width = innerW
+	m.logsViewport.Height = max(1, m.contentHeight-2)
+	m.refreshLogs(true)
+
+	// Targets: list 45% / inspector 55%.
+	listW := max(10, (width*45)/100-4)
+	inspW := max(10, width-(width*45)/100-4)
+	// bubbles/list renders one line more than its set height (trailing
+	// newline in populatedView), so budget one line less.
+	m.targetsList.SetSize(listW, m.contentHeight-1)
+	m.inspectorViewport.Width = inspW
+	m.inspectorViewport.Height = m.contentHeight
+	m.syncInspector()
+
+	// Sitemap: tree 60% / node detail 40%.
+	treeW := max(10, (width*60)/100-4)
+	detailW := max(10, width-(width*60)/100-4)
+	m.site.width = treeW
+	m.nodeDetailViewport.Width = detailW
+	m.nodeDetailViewport.Height = m.contentHeight
+	m.syncNodeDetail()
+
+	// Findings: table on top / detail below. The budget subtracts 3 for the
+	// header line inside the table pane plus the pane borders, keeping the
+	// tab's total height identical to the other tabs.
+	tableH := max(3, ((m.contentHeight-3)*2)/5)
+	detailH := max(1, m.contentHeight-3-tableH)
+	cursor := m.findingsTable.Cursor()
+	m.findingsTable = newFindingsTable(innerW)
+	m.findingsTable.SetRows(m.findingsRows())
+	m.findingsTable.SetCursor(cursor)
+	m.findingsTable.SetWidth(innerW)
+	m.findingsTable.SetHeight(tableH)
+	m.findingsDetail.Width = innerW
+	m.findingsDetail.Height = detailH
+	m.syncFindingsDetail()
+
+	// Report: full width, re-rendered only when the width changed.
+	m.reportViewport.Width = innerW
+	m.reportViewport.Height = m.contentHeight
+	m.reportViewport.SetContent(m.reportText())
+}
+
+// handleKey routes a key press: global keys first, then per-tab delegation.
+func (m *Model) handleKey(msg tea.KeyMsg) []tea.Cmd {
+	if m.showHelp {
+		// The overlay captures every key until dismissed.
+		m.showHelp = false
+		return nil
+	}
+
+	// While the targets filter is capturing input, keys type into the filter.
+	if m.activeTab == tabTargets && m.targetsList.FilterState() == list.Filtering {
+		var cmd tea.Cmd
+		m.targetsList, cmd = m.targetsList.Update(msg)
+		m.syncInspector()
+		return []tea.Cmd{cmd}
+	}
+
+	switch msg.String() {
+	case "ctrl+c", "q":
+		return []tea.Cmd{tea.Quit}
+	case "1", "2", "3", "4", "5":
+		m.setTab(tab(msg.String()[0] - '1'))
+		return nil
+	case "tab":
+		m.setTab((m.activeTab + 1) % tab(len(tabLabels)))
+		return nil
+	case "shift+tab":
+		m.setTab((m.activeTab + tab(len(tabLabels)) - 1) % tab(len(tabLabels)))
+		return nil
+	case "?":
+		m.showHelp = true
+		return nil
+	}
+
+	var cmds []tea.Cmd
+	var cmd tea.Cmd
+	switch m.activeTab {
+	case tabLogs:
 		switch msg.String() {
-		case "ctrl+c", "q":
-			return m, tea.Quit
-		case "tab", "shift+tab":
-			m.activePane = 1 - m.activePane
-			m.rebuildLogsViewport(false)
-			m.updateKGViewport()
-		case "left", "h":
-			m.activePane = 0
-			m.rebuildLogsViewport(false)
-			m.updateKGViewport()
-		case "right", "l":
-			m.activePane = 1
-			m.rebuildLogsViewport(false)
-			m.updateKGViewport()
-		case "1", "f1":
-			m.activeTab = 0
-			m.rebuildLogsViewport(false)
-			m.updateKGViewport()
-		case "2", "f2":
-			m.activeTab = 1
-			m.rebuildLogsViewport(false)
-			m.updateKGViewport()
-		case "3", "f3":
-			m.activeTab = 2
-			m.rebuildLogsViewport(false)
-			m.updateKGViewport()
-		case "g":
-			m.collapsedSummaries = !m.collapsedSummaries
-			m.rebuildLogsViewport(false)
 		case "f":
 			switch m.activeLogFilter {
 			case LogCategoryGeneral:
@@ -601,99 +435,79 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			default:
 				m.activeLogFilter = LogCategoryGeneral
 			}
-			m.rebuildLogsViewport(false)
+			m.refreshLogs(false)
+		case "g":
+			m.collapsedSummaries = !m.collapsedSummaries
+			m.refreshLogs(false)
 		case "up", "k":
-			if m.activePane == 0 {
-				if m.activeTab == 2 {
-					if m.dashboardCursor > 0 {
-						m.dashboardCursor--
-						m.rebuildLogsViewport(false)
-						m.updateKGViewport()
-					}
-				} else {
-					m.logsViewport.ScrollUp(1)
-				}
-			} else {
-				if m.activeTab != 2 {
-					if m.dashboardCursor > 0 {
-						m.dashboardCursor--
-						m.rebuildLogsViewport(false)
-						m.updateKGViewport()
-					}
-				} else {
-					m.kgViewport.ScrollUp(1)
-				}
-			}
+			m.logsViewport.LineUp(1)
 		case "down", "j":
-			if m.activePane == 0 {
-				if m.activeTab == 2 {
-					if m.dashboardCursor < len(m.kgTargets)-1 {
-						m.dashboardCursor++
-						m.rebuildLogsViewport(false)
-						m.updateKGViewport()
-					}
-				} else {
-					m.logsViewport.ScrollDown(1)
-				}
-			} else {
-				if m.activeTab != 2 {
-					if m.dashboardCursor < len(m.kgTargets)-1 {
-						m.dashboardCursor++
-						m.rebuildLogsViewport(false)
-						m.updateKGViewport()
-					}
-				} else {
-					m.kgViewport.ScrollDown(1)
-				}
-			}
-		case "enter", " ":
-			if m.activeTab == 2 && m.activePane == 0 {
-				m.activePane = 1
-				m.rebuildLogsViewport(false)
-				m.updateKGViewport()
-			}
-		case "esc", "backspace":
-			if m.activePane == 1 {
-				m.activePane = 0
-				m.rebuildLogsViewport(false)
-				m.updateKGViewport()
-			}
+			m.logsViewport.LineDown(1)
 		}
+
+	case tabTargets:
+		if msg.String() == "m" {
+			m.revealSecrets = !m.revealSecrets
+			m.syncInspector()
+			return nil
+		}
+		m.targetsList, cmd = m.targetsList.Update(msg)
+		cmds = append(cmds, cmd)
+		m.syncInspector()
+
+	case tabSitemap:
+		switch msg.String() {
+		case "up", "k":
+			m.site.move(-1)
+		case "down", "j":
+			m.site.move(1)
+		case "space", "l", "right", "enter":
+			m.site.toggleExpand()
+		case "h", "left":
+			m.site.collapseOrParent()
+		case "t":
+			m.site.cycleTarget()
+		case "x":
+			m.site.cycleFilter()
+		default:
+			return cmds
+		}
+		m.syncNodeDetail()
+
+	case tabFindings:
+		if msg.String() == "s" {
+			m.findingsStatusFilter = nextStatusFilter(m.findingsStatusFilter)
+			m.findingsTable.SetRows(m.findingsRows())
+			m.syncFindingsDetail()
+			return nil
+		}
+		m.findingsTable, cmd = m.findingsTable.Update(msg)
+		cmds = append(cmds, cmd)
+		m.syncFindingsDetail()
+
+	case tabReport:
+		switch msg.String() {
+		case "up", "k":
+			m.reportViewport.LineUp(1)
+		case "down", "j":
+			m.reportViewport.LineDown(1)
+		}
+	}
+	return cmds
+}
+
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmds []tea.Cmd
+
+	switch msg := msg.(type) {
+	case tea.KeyMsg:
+		cmds = append(cmds, m.handleKey(msg)...)
+
+	case tea.MouseMsg:
+		cmds = append(cmds, m.handleMouse(msg)...)
 
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
-
-		headerHeight := lipgloss.Height(m.headerView())
-		footerHeight := lipgloss.Height(m.footerView())
-		statusHeight := lipgloss.Height(m.statusBarView())
-		verticalMarginHeight := headerHeight + footerHeight + statusHeight + 4
-
-		logsWidth := ((msg.Width * 2) / 3) - 4
-		kgWidth := msg.Width - ((msg.Width * 2) / 3) - 4
-
-		if logsWidth < 0 {
-			logsWidth = 0
-		}
-		if kgWidth < 0 {
-			kgWidth = 0
-		}
-
-		kgHeight := max(0, msg.Height-verticalMarginHeight)
-
-		if !m.ready {
-			m.logsViewport = viewport.New(logsWidth, max(0, msg.Height-verticalMarginHeight))
-			m.kgViewport = viewport.New(kgWidth, kgHeight)
-			m.ready = true
-		} else {
-			m.logsViewport.Width = logsWidth
-			m.logsViewport.Height = max(0, msg.Height-verticalMarginHeight)
-			m.kgViewport.Width = kgWidth
-			m.kgViewport.Height = max(0, kgHeight)
-		}
-
-		m.rebuildLogsViewport(true)
-		m.updateKGViewport()
+		m.resize(msg.Width, msg.Height)
 
 	case LogMsg:
 		const maxLogs = 2000
@@ -704,19 +518,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.allLogs = append(m.allLogs, msg.Entry)
 		}
 
-		if m.activeTab != 0 {
-			// Do not re-render site map or target cards on incoming log entries
+		if m.activeTab != tabLogs {
 			return m, nil
 		}
 		if m.activeLogFilter != LogCategoryGeneral && msg.Entry.Category != m.activeLogFilter {
-			// Do not re-render if the new log doesn't match active filter
 			return m, nil
 		}
 		if !m.ready {
 			return m, nil
 		}
 
-		// Incremental append: wrap only the new entry rather than re-wrapping all historical logs
+		// Incremental append: wrap only the new entry rather than re-wrapping
+		// all historical logs.
 		if len(m.visibleLogs) == 1 && m.visibleLogs[0] == mutedStyle.Render("No log entries for the current filter yet.") {
 			m.visibleLogs = nil
 		}
@@ -733,13 +546,40 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case KGUpdateMsg:
 		m.kgTargets = parseKG(msg.Data, m.kgTargets)
-		if m.dashboardCursor >= len(m.kgTargets) {
-			m.dashboardCursor = max(0, len(m.kgTargets)-1)
+
+		// Preserve the list selection across item replacement.
+		idx := m.targetsList.Index()
+		items := make([]list.Item, len(m.kgTargets))
+		for i, t := range m.kgTargets {
+			items[i] = targetItem{target: t}
 		}
-		if m.activeTab != 0 {
-			m.rebuildLogsViewport(false)
+		m.targetsList.SetItems(items)
+		if len(items) > 0 {
+			m.targetsList.Select(min(idx, len(items)-1))
 		}
-		m.updateKGViewport()
+
+		// Refresh the site tree, preserving the cursor by full path.
+		prevPath := ""
+		if row, ok := m.site.selectedRow(); ok {
+			prevPath = row.fullPath
+		}
+		m.site.targets = m.kgTargets
+		if m.site.targetIdx >= len(m.kgTargets) {
+			m.site.targetIdx = 0
+		}
+		m.site.cursor = 0
+		for i, r := range m.site.flatten() {
+			if r.fullPath == prevPath {
+				m.site.cursor = i
+				break
+			}
+		}
+
+		m.findingsTable.SetRows(m.findingsRows())
+		m.syncInspector()
+		m.syncNodeDetail()
+		m.syncFindingsDetail()
+		m.refreshTab()
 
 	case AgentFinishedMsg:
 		m.finished = true
@@ -747,8 +587,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.finalReport != "" {
 			reportText := "\n" + lipgloss.NewStyle().Foreground(lipgloss.Color("86")).Render("--- Final Report ---\n"+m.finalReport)
 			m.allLogs = append(m.allLogs, LogEntry{Category: LogCategoryGeneral, Text: reportText})
-			m.rebuildLogsViewport(true)
+			if m.activeTab == tabLogs && m.ready {
+				m.refreshLogs(true)
+			}
 		}
+		m.reportViewport.SetContent(m.reportText())
+		m.reportViewport.GotoTop()
 
 	case spinner.TickMsg:
 		if !m.finished {
@@ -758,167 +602,197 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if m.ready {
-		switch msg := msg.(type) {
-		case tea.KeyMsg:
-			switch msg.String() {
-			case "up", "down", "k", "j", "1", "2", "3", "g", "tab", "shift+tab", "f1", "f2", "f3", "left", "right", "h", "l", "enter", " ", "esc", "backspace":
-			default:
-				if m.activePane == 0 {
-					m.logsViewport, cmd = m.logsViewport.Update(msg)
-					cmds = append(cmds, cmd)
-				}
-				if m.activePane == 1 {
-					m.kgViewport, cmd = m.kgViewport.Update(msg)
-					cmds = append(cmds, cmd)
-				}
-			}
-		default:
-			m.logsViewport, cmd = m.logsViewport.Update(msg)
-			cmds = append(cmds, cmd)
-			m.kgViewport, cmd = m.kgViewport.Update(msg)
-			cmds = append(cmds, cmd)
-		}
-	}
-
 	return m, tea.Batch(cmds...)
 }
 
-func (m Model) headerView() string {
-	title := titleStyle.Render("Fire Starter")
-
-	var headerStatus string
-	if m.finished {
-		headerStatus = statusStyle.Render("Agent finished.")
-	} else {
-		spin := m.spinner.View()
-		headerStatus = spin + statusStyle.Render(" Agent is working...")
+// handleMouse routes mouse input: tab-bar clicks, then wheel scrolling for
+// the active tab's component.
+func (m *Model) handleMouse(msg tea.MouseMsg) []tea.Cmd {
+	if m.showHelp {
+		m.showHelp = false
+		return nil
 	}
 
-	headerStatus = "  " + headerStatus + "  "
-	availableWidth := m.width - lipgloss.Width(title) - lipgloss.Width(headerStatus) - 2
-	line := strings.Repeat("─", max(0, availableWidth))
+	if t, ok := m.tabAt(msg.X, msg.Y); ok && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+		m.setTab(t)
+		return nil
+	}
 
-	return lipgloss.JoinHorizontal(lipgloss.Center, title, headerStatus, lipgloss.NewStyle().Foreground(lipgloss.Color("62")).Render(line))
-}
-
-func (m Model) statusBarView() string {
-	tabName := "1 Execution Logs"
+	var cmd tea.Cmd
 	switch m.activeTab {
-	case 1:
-		tabName = "2 Site Map"
-	case 2:
-		tabName = "3 Knowledge Base & Findings"
+	case tabLogs:
+		m.logsViewport, cmd = m.logsViewport.Update(msg)
+	case tabTargets:
+		switch msg.Button {
+		case tea.MouseButtonWheelUp:
+			m.targetsList.CursorUp()
+		case tea.MouseButtonWheelDown:
+			m.targetsList.CursorDown()
+		}
+		m.syncInspector()
+	case tabSitemap:
+		switch msg.Button {
+		case tea.MouseButtonWheelUp:
+			m.site.move(-3)
+		case tea.MouseButtonWheelDown:
+			m.site.move(3)
+		}
+		m.syncNodeDetail()
+	case tabFindings:
+		switch msg.Button {
+		case tea.MouseButtonWheelUp:
+			m.findingsTable.MoveUp(3)
+		case tea.MouseButtonWheelDown:
+			m.findingsTable.MoveDown(3)
+		}
+		m.syncFindingsDetail()
+	case tabReport:
+		m.reportViewport, cmd = m.reportViewport.Update(msg)
 	}
-	paneName := "Left Pane"
-	if m.activePane == 1 {
-		paneName = "Right Pane"
+	if cmd != nil {
+		return []tea.Cmd{cmd}
 	}
-	filterLabel := "All"
-	switch m.activeLogFilter {
-	case LogCategoryTools:
-		filterLabel = "Tools"
-	case LogCategoryChat:
-		filterLabel = "Chat"
-	case LogCategoryErrors:
-		filterLabel = "Errors"
-	}
-	content := fmt.Sprintf("View: %s   Focus: %s   Filter: %s   Targets: %d", tabName, paneName, filterLabel, len(m.kgTargets))
-	return statusBarStyle.Width(max(lipgloss.Width(content), m.width)).Render(content)
+	return nil
 }
 
-func (m Model) footerView() string {
-	tabs := []string{"1 Execution Logs", "2 Site Map", "3 Knowledge Base & Findings"}
-	var tabViews []string
-	for i, t := range tabs {
-		style := inactiveFilterStyle
-		if m.activeTab == i {
-			style = activeFilterStyle
+func (m Model) topBarView() string {
+	title := lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true).Render("🔥 Fire Starter")
+
+	var status string
+	if m.finished {
+		status = statusStyle.Render("Finished")
+	} else {
+		status = m.spinner.View() + statusStyle.Render(" Working…")
+	}
+	elapsed := statusStyle.Render("⏱ " + formatDuration(time.Since(m.start)))
+	targets := statusStyle.Render(fmt.Sprintf("Targets %d", len(m.kgTargets)))
+
+	sep := mutedStyle.Render("│")
+	parts := joinNonEmpty([]string{
+		title,
+		status,
+		elapsed,
+		targets,
+		severityBadgesSummary(m.kgTargets),
+		phaseBreakdown(m.kgTargets),
+	}, " "+sep+" ")
+	// width-2: footerStyle adds one cell of padding on each side.
+	return footerStyle.Render(truncateEllipsis(parts, max(1, m.width-2)))
+}
+
+func (m Model) tabBarSegments() []string {
+	// Below ~60 cells the padded segments plus separators no longer fit;
+	// drop the "N " prefixes so hit-testing (tabAt) and rendering stay
+	// consistent on narrow terminals.
+	compact := m.width > 0 && m.width < 60
+	segs := make([]string, len(tabLabels))
+	for i, label := range tabLabels {
+		if compact {
+			label = label[2:]
 		}
-		tabViews = append(tabViews, style.Render(t))
+		if tab(i) == m.activeTab {
+			segs[i] = activeFilterStyle.Render(label)
+		} else {
+			segs[i] = inactiveFilterStyle.Render(label)
+		}
 	}
+	return segs
+}
 
-	filterLabel := "All"
-	switch m.activeLogFilter {
-	case LogCategoryTools:
-		filterLabel = "Tools"
-	case LogCategoryChat:
-		filterLabel = "Chat"
-	case LogCategoryErrors:
-		filterLabel = "Errors"
+func (m Model) tabBarView() string {
+	return strings.Join(m.tabBarSegments(), mutedStyle.Render(" │ "))
+}
+
+// tabAt maps a mouse position to a tab when it lands on the tab bar row.
+func (m Model) tabAt(x, y int) (tab, bool) {
+	if y != m.height-2 {
+		return 0, false
 	}
-	filterTag := activeFilterStyle.Render("f Filter: " + filterLabel)
-
-	groupingLabel := inactiveFilterStyle.Render("g Expanded")
-	if m.collapsedSummaries {
-		groupingLabel = activeFilterStyle.Render("g Grouped")
+	start := 0
+	for i, seg := range m.tabBarSegments() {
+		w := lipgloss.Width(seg)
+		if x >= start && x < start+w {
+			return tab(i), true
+		}
+		start += w + 3 // " │ " separator
 	}
+	return 0, false
+}
 
-	keys := footerStyle.Render("1-3 switch view  Tab/←→ switch focus  j/k move  f filter  g collapse  q quit")
-	controls := lipgloss.JoinHorizontal(lipgloss.Left, strings.Join(tabViews, " "), " | ", filterTag, " ", groupingLabel)
-	return lipgloss.JoinVertical(lipgloss.Left, controls, keys)
+func (m Model) logsPaneView() string {
+	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86")).Render(
+		fmt.Sprintf(" Execution Log — filter: %s", m.logFilterLabel()))
+	scrollStr := fmt.Sprintf(" %3.0f%% ", m.logsViewport.ScrollPercent()*100)
+	if m.logsViewport.TotalLineCount() <= m.logsViewport.Height {
+		scrollStr = " 100% "
+	}
+	status := lipgloss.NewStyle().Width(m.logsViewport.Width).Align(lipgloss.Right).Foreground(lipgloss.Color("240")).Render(scrollStr)
+	body := lipgloss.JoinVertical(lipgloss.Left,
+		title,
+		lipgloss.NewStyle().Height(m.logsViewport.Height).Render(m.logsViewport.View()),
+		status,
+	)
+	return paneBorder(true).Padding(0, 1).Render(body)
+}
+
+func (m Model) tabContentView() string {
+	switch m.activeTab {
+	case tabLogs:
+		return m.logsPaneView()
+
+	case tabTargets:
+		listBody := m.targetsList.View()
+		if len(m.kgTargets) == 0 {
+			listBody = mutedStyle.Render(noTargetsEmptyState)
+		}
+		return lipgloss.JoinHorizontal(lipgloss.Top,
+			paneBorder(true).Padding(0, 1).Render(listBody),
+			paneBorder(false).Padding(0, 1).Render(m.inspectorViewport.View()),
+		)
+
+	case tabSitemap:
+		return lipgloss.JoinHorizontal(lipgloss.Top,
+			paneBorder(true).Padding(0, 1).Render(m.site.render(m.contentHeight)),
+			paneBorder(false).Padding(0, 1).Render(m.nodeDetailViewport.View()),
+		)
+
+	case tabFindings:
+		tableBody := lipgloss.JoinVertical(lipgloss.Left,
+			findingsHeader(m.kgTargets, m.findingsStatusFilter),
+			m.findingsTable.View(),
+		)
+		return lipgloss.JoinVertical(lipgloss.Left,
+			paneBorder(true).Padding(0, 1).Render(tableBody),
+			paneBorder(false).Padding(0, 1).Render(m.findingsDetail.View()),
+		)
+
+	case tabReport:
+		return paneBorder(true).Padding(0, 1).Render(m.reportViewport.View())
+	}
+	return ""
+}
+
+func (m Model) helpOverlay(base string) string {
+	box := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color("205")).
+		Padding(1, 2).
+		Render(m.help.FullHelpView(m.keys.FullHelp()))
+	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, box)
 }
 
 func (m Model) View() string {
 	if !m.ready {
 		return "\n  Initializing..."
 	}
-
-	logsContent := m.logsViewport.View()
-	activeColor := lipgloss.Color("205")
-	inactiveColor := lipgloss.Color("62")
-
-	logsBorderColor := inactiveColor
-	kgBorderColor := inactiveColor
-	if m.activePane == 0 {
-		logsBorderColor = activeColor
-	} else {
-		kgBorderColor = activeColor
+	view := lipgloss.JoinVertical(lipgloss.Left,
+		m.topBarView(),
+		m.tabContentView(),
+		m.tabBarView(),
+		footerStyle.Render(m.help.View(m.keys)),
+	)
+	if m.showHelp {
+		view = m.helpOverlay(view)
 	}
-
-	logsTitleStr := " Execution Log"
-	if m.activeTab == 1 {
-		logsTitleStr = " 🌐 Target Site Map"
-	} else if m.activeTab == 2 {
-		logsTitleStr = " Target Domains & Hosts"
-	}
-	logsTitle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86")).Render(logsTitleStr)
-
-	logsScrollStr := fmt.Sprintf(" %3.0f%% ", m.logsViewport.ScrollPercent()*100)
-	if m.logsViewport.TotalLineCount() <= m.logsViewport.Height {
-		logsScrollStr = " 100% "
-	}
-	logsStatus := lipgloss.NewStyle().Width(m.logsViewport.Width).Align(lipgloss.Right).Foreground(lipgloss.Color("240")).Render(logsScrollStr)
-	paddedLogs := lipgloss.NewStyle().Height(m.logsViewport.Height).Render(logsContent)
-	logsContentWithStatus := lipgloss.JoinVertical(lipgloss.Left, logsTitle, paddedLogs, logsStatus)
-
-	titleStr := " Knowledge Base Overview"
-	if m.activeTab == 2 {
-		titleStr = " Target Inspector & Evidence"
-	}
-	kgTitle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86")).Render(titleStr)
-
-	var kgScrollStr string
-	if m.activeTab == 2 {
-		kgScrollStr = fmt.Sprintf(" %3.0f%% ", m.kgViewport.ScrollPercent()*100)
-		if m.kgViewport.TotalLineCount() <= m.kgViewport.Height {
-			kgScrollStr = " 100% "
-		}
-	} else {
-		if len(m.kgTargets) <= 1 {
-			kgScrollStr = " 100% "
-		} else {
-			percent := float64(m.dashboardCursor) / float64(len(m.kgTargets)-1) * 100
-			kgScrollStr = fmt.Sprintf(" %3.0f%% ", percent)
-		}
-	}
-	kgStatus := lipgloss.NewStyle().Width(m.kgViewport.Width).Align(lipgloss.Right).Foreground(lipgloss.Color("240")).Render(kgScrollStr)
-	paddedKg := lipgloss.NewStyle().Height(m.kgViewport.Height).Render(m.kgViewport.View())
-	kgCombined := lipgloss.JoinVertical(lipgloss.Left, kgTitle, paddedKg, kgStatus)
-
-	logsStyle := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(logsBorderColor).Padding(0, 1)
-	kgStyle := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(kgBorderColor).Padding(0, 1)
-
-	split := lipgloss.JoinHorizontal(lipgloss.Top, logsStyle.Render(logsContentWithStatus), kgStyle.Render(kgCombined))
-	return lipgloss.JoinVertical(lipgloss.Left, m.headerView(), m.statusBarView(), split, m.footerView())
+	return view
 }

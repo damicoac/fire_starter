@@ -152,7 +152,7 @@ func main() {
 	}
 
 	m := tui.InitialModel()
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 
 	log.SetOutput(tui.NewProgramWriter(p))
 	stdlog.SetOutput(tui.NewProgramWriter(p))
