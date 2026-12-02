@@ -11,20 +11,26 @@ import (
 	"time"
 )
 
-type GraphQLAdvancedResult struct {
+// GraphQLSecurityTestingResult holds one finding row of the
+// graphql_security_testing module execution.
+type GraphQLSecurityTestingResult struct {
 	Target string `json:"target"`
 	Status string `json:"status"`
 	Detail string `json:"detail,omitempty"`
 }
 
-type GraphQLAdvanced struct {
+// GraphQLSecurityTesting probes GraphQL endpoints for enabled introspection
+// (confirmed vulnerability) and for batching / alias-depth abuse potential
+// (informational findings).
+type GraphQLSecurityTesting struct {
 	BaseModule
 	Target  string
-	results []GraphQLAdvancedResult
+	results []GraphQLSecurityTestingResult
 }
 
-func NewGraphQLAdvanced(target string) *GraphQLAdvanced {
-	return &GraphQLAdvanced{
+// NewGraphQLSecurityTesting creates a new instance of GraphQLSecurityTesting.
+func NewGraphQLSecurityTesting(target string) *GraphQLSecurityTesting {
+	return &GraphQLSecurityTesting{
 		BaseModule: BaseModule{
 			Client:     NewHTTPClient(10 * time.Second),
 			MaxThreads: 1, // Don't want to actually DoS the target
@@ -33,8 +39,8 @@ func NewGraphQLAdvanced(target string) *GraphQLAdvanced {
 	}
 }
 
-func (m *GraphQLAdvanced) Execute(ctx context.Context) ([]GraphQLAdvancedResult, error) {
-	m.results = make([]GraphQLAdvancedResult, 0)
+func (m *GraphQLSecurityTesting) Execute(ctx context.Context) ([]GraphQLSecurityTestingResult, error) {
+	m.results = make([]GraphQLSecurityTestingResult, 0)
 
 	endpoints := []string{
 		m.Target,
@@ -43,9 +49,65 @@ func (m *GraphQLAdvanced) Execute(ctx context.Context) ([]GraphQLAdvancedResult,
 		strings.TrimRight(m.Target, "/") + "/v1/graphql",
 	}
 
+	query := map[string]string{
+		"query": "\n    query IntrospectionQuery {\n      __schema {\n        queryType { name }\n        mutationType { name }\n        subscriptionType { name }\n        types { name }\n      }\n    }\n  ",
+	}
+	payload, _ := json.Marshal(query)
+
+	probed := false
+
+	// Introspection probe first: the first endpoint exposing a real schema
+	// is a confirmed finding and ends the run.
+	for _, endpoint := range endpoints {
+		select {
+		case <-ctx.Done():
+			return m.results, ctx.Err()
+		default:
+			req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(payload))
+			if err != nil {
+				continue
+			}
+			req.Header.Set("Content-Type", "application/json")
+
+			resp, err := m.Client.Do(req)
+			if err != nil {
+				continue
+			}
+			bodyBytes, readErr := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
+			resp.Body.Close()
+			if readErr != nil {
+				continue
+			}
+			probed = true
+
+			if resp.StatusCode == http.StatusOK {
+				var parsed struct {
+					Data struct {
+						Schema struct {
+							Types []json.RawMessage `json:"types"`
+						} `json:"__schema"`
+					} `json:"data"`
+				}
+				// Require real introspection data: a hardened server echoing the
+				// blocked field name in its error body must not count.
+				if err := json.Unmarshal(bodyBytes, &parsed); err == nil && len(parsed.Data.Schema.Types) > 0 {
+					m.Mu.Lock()
+					m.RecordPoC(req, nil, "GraphQL Introspection enabled at "+endpoint)
+					m.results = append(m.results, GraphQLSecurityTestingResult{
+						Target: m.Target,
+						Status: "vulnerable",
+						Detail: "GraphQL Introspection enabled at " + endpoint,
+					})
+					m.Mu.Unlock()
+					return m.results, nil // found one, can stop
+				}
+			}
+		}
+	}
+
+	// Advanced technique probes: batching + alias batching / deep query,
+	// deduped per host so mirror-path findings collapse to one row each.
 	probes := 0
-	// Dedupe findings across the candidate endpoints by (host, finding-kind):
-	// the same host serving /graphql and /api/graphql is one observation, not four.
 	seen := make(map[string]bool)
 	for _, ep := range endpoints {
 		select {
@@ -53,24 +115,24 @@ func (m *GraphQLAdvanced) Execute(ctx context.Context) ([]GraphQLAdvancedResult,
 			return m.results, ctx.Err()
 		default:
 			probes += m.testBatching(ctx, ep, seen)
-			probes += m.testDeepQuery(ctx, ep, seen)
+			probes += m.testAliases(ctx, ep, seen)
 		}
 	}
 
-	if probes == 0 {
-		m.results = append(m.results, GraphQLAdvancedResult{
+	if !probed && probes == 0 {
+		m.results = append(m.results, GraphQLSecurityTestingResult{
 			Target: m.Target,
 			Status: "inconclusive",
-			Detail: "No GraphQL endpoint responded to advanced technique probes.",
+			Detail: "No GraphQL endpoint produced a readable response; introspection and advanced technique status unknown.",
 		})
 	}
 
 	return m.results, nil
 }
 
-// graphqlAdvancedFindingKey builds the (host, finding-kind) dedupe key for a
+// graphqlSecurityFindingKey builds the (host, finding-kind) dedupe key for a
 // probe endpoint, so mirror-path findings on the same host collapse to one.
-func graphqlAdvancedFindingKey(endpoint, kind string) string {
+func graphqlSecurityFindingKey(endpoint, kind string) string {
 	host := endpoint
 	if u, err := url.Parse(endpoint); err == nil && u.Host != "" {
 		host = u.Host
@@ -92,7 +154,7 @@ func graphqlRawMessageIsEmptyArray(raw json.RawMessage) bool {
 	return bytes.Equal(trimmed, []byte("[]"))
 }
 
-func (m *GraphQLAdvanced) testBatching(ctx context.Context, endpoint string, seen map[string]bool) int {
+func (m *GraphQLSecurityTesting) testBatching(ctx context.Context, endpoint string, seen map[string]bool) int {
 	testURL := endpoint
 
 	// Test array batching payload
@@ -145,12 +207,12 @@ func (m *GraphQLAdvanced) testBatching(ctx context.Context, endpoint string, see
 				}
 			}
 			if allData && !anyErrors {
-				key := graphqlAdvancedFindingKey(testURL, "batching")
+				key := graphqlSecurityFindingKey(testURL, "batching")
 				m.Mu.Lock()
 				if !seen[key] {
 					seen[key] = true
 					m.RecordPoC(req, []byte(payload), fmt.Sprintf("GraphQL Query Batching Enabled at: %s", testURL))
-					m.results = append(m.results, GraphQLAdvancedResult{
+					m.results = append(m.results, GraphQLSecurityTestingResult{
 						Target: m.Target,
 						// Query batching is a spec feature; its abuse potential is
 						// configuration-dependent, so report it as informational.
@@ -165,7 +227,7 @@ func (m *GraphQLAdvanced) testBatching(ctx context.Context, endpoint string, see
 	return 1
 }
 
-func (m *GraphQLAdvanced) testDeepQuery(ctx context.Context, endpoint string, seen map[string]bool) int {
+func (m *GraphQLSecurityTesting) testAliases(ctx context.Context, endpoint string, seen map[string]bool) int {
 	testURL := endpoint
 
 	// Test alias batching / deep query using aliases
@@ -204,12 +266,12 @@ func (m *GraphQLAdvanced) testDeepQuery(ctx context.Context, endpoint string, se
 				}
 			}
 			if allAliases {
-				key := graphqlAdvancedFindingKey(testURL, "aliases")
+				key := graphqlSecurityFindingKey(testURL, "aliases")
 				m.Mu.Lock()
 				if !seen[key] {
 					seen[key] = true
 					m.RecordPoC(req, []byte(payload), fmt.Sprintf("GraphQL Alias Batching / Deep Query Allowed at: %s", testURL))
-					m.results = append(m.results, GraphQLAdvancedResult{
+					m.results = append(m.results, GraphQLSecurityTestingResult{
 						Target: m.Target,
 						// Serving multiple aliases is spec behavior; missing
 						// complexity limits are a hardening gap, not a confirmed
@@ -226,10 +288,12 @@ func (m *GraphQLAdvanced) testDeepQuery(ctx context.Context, endpoint string, se
 }
 
 func init() {
-	RegisterModule("graphql_advanced_attacks", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
+	RegisterModule("graphql_security_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
 		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting GraphQLAdvanced on: %s", target))
-		tester := NewGraphQLAdvanced(target)
+		onLog(fmt.Sprintf("Starting GraphQLSecurityTesting on: %s", target))
+
+		tester := NewGraphQLSecurityTesting(target)
+
 		return ModuleWrapper{
 			Module: tester,
 			ExecuteFunc: func(ctx context.Context) (any, error) {

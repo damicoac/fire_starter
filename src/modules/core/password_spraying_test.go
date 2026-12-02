@@ -3,9 +3,12 @@ package core
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -44,7 +47,7 @@ func TestPasswordSpraying_Execute_SuccessfulLogin(t *testing.T) {
 				body, _ := io.ReadAll(req.Body)
 				reqBody = string(body)
 			}
-			if reqBody == "username=admin&password=Password1!" {
+			if u, p := sprayFormUserPass(reqBody); u == "admin" && p == "Password1!" {
 				hdr.Set("Set-Cookie", "session=abc123")
 				return &http.Response{
 					StatusCode: http.StatusOK,
@@ -90,7 +93,7 @@ func TestPasswordSpraying_Execute_RedirectSuccess(t *testing.T) {
 				body, _ := io.ReadAll(req.Body)
 				reqBody = string(body)
 			}
-			if reqBody == "username=admin&password=Password1!" {
+			if u, p := sprayFormUserPass(reqBody); u == "admin" && p == "Password1!" {
 				hdr.Set("Location", "/dashboard")
 				return &http.Response{
 					StatusCode: http.StatusFound,
@@ -138,7 +141,7 @@ func TestPasswordSpraying_Execute_RedirectTrailingSlashNotSuccess(t *testing.T) 
 				body, _ := io.ReadAll(req.Body)
 				reqBody = string(body)
 			}
-			if reqBody == "username=admin&password=Password1!" {
+			if u, p := sprayFormUserPass(reqBody); u == "admin" && p == "Password1!" {
 				hdr.Set("Location", "/login/")
 				return &http.Response{
 					StatusCode: http.StatusFound,
@@ -179,7 +182,7 @@ func TestPasswordSpraying_Execute_AttemptWordAloneDoesNotAbort(t *testing.T) {
 				body, _ := io.ReadAll(req.Body)
 				reqBody = string(body)
 			}
-			if reqBody == "username=admin&password=Password1!" {
+			if u, p := sprayFormUserPass(reqBody); u == "admin" && p == "Password1!" {
 				hdr.Set("Set-Cookie", "session=abc123")
 				return &http.Response{
 					StatusCode: http.StatusOK,
@@ -217,7 +220,7 @@ func TestPasswordSpraying_Execute_LockoutAborts(t *testing.T) {
 				body, _ := io.ReadAll(req.Body)
 				reqBody = string(body)
 			}
-			if reqBody == "username=admin&password=Password1!" {
+			if u, p := sprayFormUserPass(reqBody); u == "admin" && p == "Password1!" {
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Body:       io.NopCloser(bytes.NewBufferString("Your account has been temporarily locked due to too many failed attempts")),
@@ -319,10 +322,7 @@ func TestPasswordSpraying_Execute_EchoedUsernameErrorPageNotSuccess(t *testing.T
 					Header:     hdr,
 				}
 			}
-			username := reqBody
-			if i := strings.Index(reqBody, "&"); i >= 0 {
-				username = reqBody[len("username="):i]
-			}
+			username, _ := sprayFormUserPass(reqBody)
 			echo := "Account lookup for user " + username + ": no matching directory entry. " +
 				strings.Repeat("The profile page, recovery options and preferences are listed below. ", 30)
 			return &http.Response{
@@ -390,4 +390,179 @@ func TestSprayLocationIndicatesLockout_TokenMatching(t *testing.T) {
 			t.Errorf("sprayLocationIndicatesLockout(%q) = true, want false", loc)
 		}
 	}
+}
+
+// sprayNewModule builds a module with payload-supplied lists through the
+// registered factory, exercising the same payload parsing path the agent uses.
+func sprayNewModule(t *testing.T, payload map[string]any) *PasswordSpraying {
+	t.Helper()
+	factory, ok := GetModuleFactory("password_spraying")
+	if !ok {
+		t.Fatalf("password_spraying is not registered")
+	}
+	module, err := factory(payload, func(string) {})
+	if err != nil {
+		t.Fatalf("factory failed: %v", err)
+	}
+	mod, ok := module.GetUnderlying().(*PasswordSpraying)
+	if !ok {
+		t.Fatalf("expected *PasswordSpraying, got %T", module.GetUnderlying())
+	}
+	return mod
+}
+
+// A payload-supplied username+password pair that the planted login accepts
+// must yield exactly one vulnerable row naming the supplied pair.
+func TestPasswordSpraying_Execute_CustomListSuppliedPair(t *testing.T) {
+	// The planted login accepts exactly svcacct / Sup3rSecret9! (form-decoded).
+	mockTransport := &MockTransport{
+		RoundTripFunc: func(req *http.Request) *http.Response {
+			hdr := make(http.Header)
+			reqBody := ""
+			if req.Body != nil {
+				body, _ := io.ReadAll(req.Body)
+				reqBody = string(body)
+			}
+			if u, p := sprayFormUserPass(reqBody); u == "svcacct" && p == "Sup3rSecret9!" {
+				hdr.Set("Set-Cookie", "session=abc123")
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(bytes.NewBufferString(strings.Repeat("welcome to the ops dashboard. ", 40))),
+					Header:     hdr,
+				}
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewBufferString("invalid credentials")),
+				Header:     hdr,
+			}
+		},
+	}
+	cleanup := SetMockTransport(mockTransport)
+	defer cleanup()
+
+	module := sprayNewModule(t, map[string]any{
+		"url":       "http://example.com",
+		"usernames": []any{"svcacct", "opsbot"},
+		"passwords": []string{"Sup3rSecret9!"},
+	})
+
+	results, err := module.Execute(context.Background())
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+
+	if len(results) != 1 {
+		t.Fatalf("Expected exactly 1 vulnerable result for the supplied pair, got %d: %+v", len(results), results)
+	}
+	if results[0].Status != "vulnerable" {
+		t.Errorf("Expected vulnerable status, got %q", results[0].Status)
+	}
+	for _, want := range []string{"svcacct", "Sup3rSecret9!"} {
+		if !strings.Contains(results[0].Detail, want) {
+			t.Errorf("Expected detail to name supplied %q, got %q", want, results[0].Detail)
+		}
+	}
+}
+
+// Lists over the caps must be truncated: at most 50 usernames and 20
+// passwords are sprayed (the cross product), and nothing beyond the caps.
+func TestPasswordSpraying_Execute_ListTruncation(t *testing.T) {
+	var mu sync.Mutex
+	seenUsernames := map[string]bool{}
+	seenPasswords := map[string]bool{}
+	mockTransport := &MockTransport{
+		RoundTripFunc: func(req *http.Request) *http.Response {
+			hdr := make(http.Header)
+			reqBody := ""
+			if req.Body != nil {
+				body, _ := io.ReadAll(req.Body)
+				reqBody = string(body)
+			}
+			if u, p := sprayFormUserPass(reqBody); u == "invalid_user_12345" && p == "invalid_password_12345" {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(bytes.NewBufferString("invalid credentials")),
+					Header:     hdr,
+				}
+			}
+			for _, kv := range strings.Split(reqBody, "&") {
+				parts := strings.SplitN(kv, "=", 2)
+				if len(parts) != 2 {
+					continue
+				}
+				mu.Lock()
+				switch parts[0] {
+				case "username":
+					seenUsernames[parts[1]] = true
+				case "password":
+					seenPasswords[parts[1]] = true
+				}
+				mu.Unlock()
+			}
+			hdr.Set("Set-Cookie", "session=abc123")
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewBufferString(strings.Repeat("welcome to the dashboard. ", 40))),
+				Header:     hdr,
+			}
+		},
+	}
+	cleanup := SetMockTransport(mockTransport)
+	defer cleanup()
+
+	// 51 usernames (one over the cap) and 21 passwords (one over the cap),
+	// supplied as comma-strings to also pin that parsing shape.
+	usernames := make([]string, 51)
+	for i := range usernames {
+		usernames[i] = fmt.Sprintf("user%02d", i)
+	}
+	passwords := make([]string, 21)
+	for i := range passwords {
+		passwords[i] = fmt.Sprintf("pw%02d", i)
+	}
+
+	module := sprayNewModule(t, map[string]any{
+		"url":       "http://example.com",
+		"usernames": strings.Join(usernames, ","),
+		"passwords": strings.Join(passwords, ","),
+	})
+
+	results, err := module.Execute(context.Background())
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+
+	// Every truncated pair succeeds against the mock, so one vulnerable row
+	// per attempted pair: exactly 50 × 20.
+	if len(results) != 50*20 {
+		t.Fatalf("Expected %d vulnerable rows after truncation, got %d", 50*20, len(results))
+	}
+	if len(seenUsernames) != 50 {
+		t.Errorf("Expected 50 distinct usernames attempted, got %d", len(seenUsernames))
+	}
+	if len(seenPasswords) != 20 {
+		t.Errorf("Expected 20 distinct passwords attempted, got %d", len(seenPasswords))
+	}
+	if seenUsernames["user50"] {
+		t.Errorf("Username beyond the cap (user50) was attempted")
+	}
+	if seenPasswords["pw20"] {
+		t.Errorf("Password beyond the cap (pw20) was attempted")
+	}
+	for _, r := range results {
+		if !strings.Contains(r.Detail, " / ") {
+			t.Errorf("Expected detail to name username / password, got %q", r.Detail)
+		}
+	}
+}
+
+// sprayFormUserPass decodes an application/x-www-form-urlencoded request
+// body into its username and password fields.
+func sprayFormUserPass(body string) (string, string) {
+	form, err := url.ParseQuery(body)
+	if err != nil {
+		return "", ""
+	}
+	return form.Get("username"), form.Get("password")
 }

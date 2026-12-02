@@ -42,13 +42,7 @@ func NewSensitiveDataExposureAnalysis(targetURL string, maxDepth int, extraURLs 
 	}
 }
 
-var (
-	awsAccessKeyPattern  = regexp.MustCompile(`AKIA[0-9A-Z]{16}`)
-	pemPrivateKeyPattern = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
-	jwtPattern           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.`)
-	apiKeyAssignPattern  = regexp.MustCompile(`(?i)api[_-]?key["']?\s*[:=]\s*["'][A-Za-z0-9_-]{16,}`)
-	emailPattern         = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
-)
+var emailPattern = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 
 // maxSensitiveScanPages bounds how many crawled pages are fetched and scanned.
 const maxSensitiveScanPages = 50
@@ -64,20 +58,6 @@ type sensitiveResult struct {
 	Detail     string `json:"detail,omitempty"`
 	SecretType string `json:"secret_type,omitempty"`
 	Evidence   string `json:"evidence,omitempty"`
-}
-
-// secretKind describes one secret class and its finding wording.
-type secretKind struct {
-	name    string
-	pattern *regexp.Regexp
-	label   string
-}
-
-var secretKinds = []secretKind{
-	{"aws_access_key", awsAccessKeyPattern, "AWS access key exposed"},
-	{"pem_private_key", pemPrivateKeyPattern, "PEM private-key block exposed"},
-	{"jwt_token", jwtPattern, "JWT token exposed"},
-	{"api_key_assignment", apiKeyAssignPattern, "API key assignment exposed"},
 }
 
 // previewSecret renders a bounded match preview for finding text: enough to
@@ -140,17 +120,13 @@ func (s *SensitiveDataExposureAnalysis) Execute(ctx context.Context) ([]sensitiv
 			continue
 		}
 
-		for _, kind := range secretKinds {
-			match := kind.pattern.FindString(body)
-			if match == "" {
-				continue
-			}
+		for _, sm := range ScanSecrets(body) {
 			request := ""
 			if req := s.buildGet(pageURL, cookies); req != nil {
 				request = GenerateCurlCommand(req, nil)
 			}
 			s.RecordFullPoC(
-				fmt.Sprintf("%s at %s", kind.label, pageURL),
+				fmt.Sprintf("%s at %s", sm.Label, pageURL),
 				request,
 				body,
 				statusCode,
@@ -158,9 +134,9 @@ func (s *SensitiveDataExposureAnalysis) Execute(ctx context.Context) ([]sensitiv
 			results = append(results, sensitiveResult{
 				URL:        pageURL,
 				Status:     "vulnerable",
-				Finding:    fmt.Sprintf("%s at %s (match: %s)", kind.label, pageURL, previewSecret(match)),
-				SecretType: kind.name,
-				Evidence:   fmt.Sprintf("response body of GET %s (HTTP %d) contains %s", pageURL, statusCode, kind.name),
+				Finding:    fmt.Sprintf("%s at %s (match: %s)", sm.Label, pageURL, previewSecret(sm.Value)),
+				SecretType: sm.Kind,
+				Evidence:   fmt.Sprintf("response body of GET %s (HTTP %d) contains %s", pageURL, statusCode, sm.Kind),
 			})
 			if len(results) >= maxSensitiveFindings {
 				break
@@ -190,16 +166,12 @@ func (s *SensitiveDataExposureAnalysis) Execute(ctx context.Context) ([]sensitiv
 		if data == "" || len(results) >= maxSensitiveFindings {
 			break
 		}
-		for _, kind := range secretKinds {
-			match := kind.pattern.FindString(data)
-			if match == "" {
-				continue
-			}
+		for _, sm := range ScanSecrets(data) {
 			results = append(results, sensitiveResult{
 				Status:     "informational",
-				Finding:    fmt.Sprintf("%s pattern in stored test-case result #%d (unverified: re-test to confirm)", kind.label, i+1),
-				SecretType: kind.name,
-				Evidence:   previewSecret(match),
+				Finding:    fmt.Sprintf("%s pattern in stored test-case result #%d (unverified: re-test to confirm)", sm.Label, i+1),
+				SecretType: sm.Kind,
+				Evidence:   previewSecret(sm.Value),
 			})
 			break
 		}

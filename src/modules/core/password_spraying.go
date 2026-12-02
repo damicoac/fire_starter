@@ -21,6 +21,8 @@ type PasswordSprayingResult struct {
 type PasswordSpraying struct {
 	BaseModule
 	Target          string
+	usernames       []string // payload-supplied; falls back to sprayUsernames
+	passwords       []string // payload-supplied; falls back to sprayPassword
 	results         []PasswordSprayingResult
 	lockoutDetected bool
 	aborted         bool
@@ -49,9 +51,59 @@ var sprayUsernames = []string{
 
 const sprayPassword = "Password1!"
 
+// Payload list caps: the spray is usernames × passwords, so the total
+// attempt budget is bounded by these truncation limits.
+const (
+	maxSprayUsernames = 50
+	maxSprayPasswords = 20
+)
+
+// sprayPair is one username/password combination attempted against the target.
+type sprayPair struct {
+	username string
+	password string
+}
+
+// sprayListPayload extracts a string list from a payload key, accepting a
+// comma-separated string, a []string, or a []any of strings (the shape used
+// by cross_target_credential_testing's targets parsing). Entries are trimmed,
+// empties dropped, and the list truncated to max entries.
+func sprayListPayload(payload map[string]any, key string, max int) []string {
+	var out []string
+	add := func(s string) {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	switch v := payload[key].(type) {
+	case string:
+		for _, part := range strings.Split(v, ",") {
+			add(part)
+		}
+	case []string:
+		for _, s := range v {
+			add(s)
+		}
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				add(s)
+			}
+		}
+	}
+	if len(out) > max {
+		out = out[:max]
+	}
+	return out
+}
+
 // spraySuccessMarkers are positive-login markers; the baseline probe uses
 // invalid credentials, so a baseline response carrying one of them indicates
 // the endpoint accepts anything and spraying findings are meaningless.
+//
+// Kept for the verdict-preservation branch of sprayBaselineLooksAuthed: the
+// shared loginCookieSuccessMarkers vocabulary differs, and swapping would
+// change which baselines are judged auth-bypassed.
 var spraySuccessMarkers = []string{"welcome", "dashboard", "logged in", "sign-on complete", "authenticated", "session established"}
 
 // sprayLockoutLocationTokens are whole path tokens (the Location split on
@@ -87,7 +139,7 @@ type sprayBaseline struct {
 
 func (m *PasswordSpraying) getBaselineAuthBypass(ctx context.Context) (sprayBaseline, error) {
 	baseline := sprayBaseline{cookieNames: map[string]bool{}}
-	body := "username=invalid_user_12345&password=invalid_password_12345"
+	body := url.Values{"username": {"invalid_user_12345"}, "password": {"invalid_password_12345"}}.Encode()
 	req, err := http.NewRequestWithContext(ctx, "POST", m.Target, strings.NewReader(body))
 	if err != nil {
 		return baseline, err
@@ -112,37 +164,56 @@ func (m *PasswordSpraying) getBaselineAuthBypass(ctx context.Context) (sprayBase
 		baseline.cookieNames[c.Name] = true
 	}
 
-	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusSeeOther {
-		locationLower := strings.ToLower(baseline.location)
-
-		isLikelyError := false
-		if baseline.location != "" && (strings.Contains(locationLower, "error") || strings.Contains(locationLower, "login") || strings.Contains(locationLower, "retry")) {
-			isLikelyError = true
-		}
-
-		bodyStr := strings.ToLower(baseline.body)
-
-		if resp.StatusCode == http.StatusOK && (strings.Contains(bodyStr, "invalid") || strings.Contains(bodyStr, "incorrect") || strings.Contains(bodyStr, "wrong") || strings.Contains(bodyStr, "failed")) {
-			isLikelyError = true
-		}
-
-		// The baseline failure response itself carries a success marker only
-		// when it positively looks like a logged-in page (2xx) or redirects to
-		// a non-auth target (3xx) — never merely because it sets a cookie or
-		// redirects anywhere.
-		successMarker := false
-		if resp.StatusCode == http.StatusOK && containsAnyToken(bodyStr, spraySuccessMarkers) {
-			successMarker = true
-		}
-		if (resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusSeeOther) && baseline.location != "" && !isLikelyError {
-			successMarker = true
-		}
-
-		if successMarker && !isLikelyError {
-			baseline.authBypass = true
-		}
-	}
+	baseline.authBypass = sprayBaselineLooksAuthed(resp.StatusCode, baseline.body, baseline.location, baseline.cookieNames)
 	return baseline, nil
+}
+
+// sprayBaselineLooksAuthed reports whether the invalid-credential baseline
+// response itself looks like a successful login (an accept-anywhere oracle),
+// which suppresses spray findings for the endpoint. Primary oracle: the
+// shared loginCookiePostSucceeded, with the baseline's own cookie names as
+// postCookieNames and an empty pre-auth set (nothing was sent before this
+// probe). The module's original acceptance condition is preserved verbatim as
+// an additional branch: the shared oracle is stricter than the legacy 3xx
+// rule (it requires a newly issued cookie name and a success-marked or empty
+// body) and the success vocabularies differ, so the legacy condition stays to
+// avoid verdict churn.
+func sprayBaselineLooksAuthed(statusCode int, body, location string, cookieNames map[string]bool) bool {
+	postCookieNames := make([]string, 0, len(cookieNames))
+	for name := range cookieNames {
+		postCookieNames = append(postCookieNames, name)
+	}
+	if ok, _ := loginCookiePostSucceeded(statusCode, body, location, map[string]bool{}, postCookieNames, ""); ok {
+		return true
+	}
+
+	if statusCode != http.StatusOK && statusCode != http.StatusFound && statusCode != http.StatusSeeOther {
+		return false
+	}
+	locationLower := strings.ToLower(location)
+	isLikelyError := false
+	if location != "" && (strings.Contains(locationLower, "error") || strings.Contains(locationLower, "login") || strings.Contains(locationLower, "retry")) {
+		isLikelyError = true
+	}
+
+	bodyStr := strings.ToLower(body)
+	if statusCode == http.StatusOK && (strings.Contains(bodyStr, "invalid") || strings.Contains(bodyStr, "incorrect") || strings.Contains(bodyStr, "wrong") || strings.Contains(bodyStr, "failed")) {
+		isLikelyError = true
+	}
+
+	// The baseline failure response itself carries a success marker only
+	// when it positively looks like a logged-in page (2xx) or redirects to
+	// a non-auth target (3xx) — never merely because it sets a cookie or
+	// redirects anywhere.
+	successMarker := false
+	if statusCode == http.StatusOK && containsAnyToken(bodyStr, spraySuccessMarkers) {
+		successMarker = true
+	}
+	if (statusCode == http.StatusFound || statusCode == http.StatusSeeOther) && location != "" && !isLikelyError {
+		successMarker = true
+	}
+
+	return successMarker && !isLikelyError
 }
 
 func (m *PasswordSpraying) Execute(ctx context.Context) ([]PasswordSprayingResult, error) {
@@ -170,9 +241,27 @@ func (m *PasswordSpraying) Execute(ctx context.Context) ([]PasswordSprayingResul
 		return m.results, nil
 	}
 
-	jobs := make(chan string, len(sprayUsernames))
-	for _, u := range sprayUsernames {
-		jobs <- u
+	// Spraying covers the username × password cross product, capped by the
+	// list truncation limits (50 × 20 at most).
+	usernames := m.usernames
+	if len(usernames) == 0 {
+		usernames = sprayUsernames
+	}
+	passwords := m.passwords
+	if len(passwords) == 0 {
+		passwords = []string{sprayPassword}
+	}
+
+	pairs := make([]sprayPair, 0, len(usernames)*len(passwords))
+	for _, u := range usernames {
+		for _, p := range passwords {
+			pairs = append(pairs, sprayPair{username: u, password: p})
+		}
+	}
+
+	jobs := make(chan sprayPair, len(pairs))
+	for _, pair := range pairs {
+		jobs <- pair
 	}
 	close(jobs)
 
@@ -182,7 +271,7 @@ func (m *PasswordSpraying) Execute(ctx context.Context) ([]PasswordSprayingResul
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for username := range jobs {
+			for pair := range jobs {
 				m.Mu.Lock()
 				aborted := m.aborted
 				m.Mu.Unlock()
@@ -193,7 +282,7 @@ func (m *PasswordSpraying) Execute(ctx context.Context) ([]PasswordSprayingResul
 				case <-ctx.Done():
 					return
 				default:
-					m.testUsername(ctx, username, baseline)
+					m.testCredentials(ctx, pair, baseline)
 				}
 			}
 		}()
@@ -244,8 +333,8 @@ func sameRedirectPath(a, b string) bool {
 	return "/"+strings.Trim(pa.Path, "/") == "/"+strings.Trim(pb.Path, "/")
 }
 
-func (m *PasswordSpraying) testUsername(ctx context.Context, username string, baseline sprayBaseline) {
-	body := "username=" + username + "&password=" + sprayPassword
+func (m *PasswordSpraying) testCredentials(ctx context.Context, pair sprayPair, baseline sprayBaseline) {
+	body := url.Values{"username": {pair.username}, "password": {pair.password}}.Encode()
 	req, err := http.NewRequestWithContext(ctx, "POST", m.Target, strings.NewReader(body))
 	if err != nil {
 		return
@@ -269,85 +358,84 @@ func (m *PasswordSpraying) testUsername(ctx context.Context, username string, ba
 	}
 
 	// 200 OK or 302 Redirect might indicate a successful login
-	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusSeeOther {
-		location := resp.Header.Get("Location")
-		locationLower := strings.ToLower(location)
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusFound && resp.StatusCode != http.StatusSeeOther {
+		return
+	}
 
-		isLikelyError := false
-		if location != "" && (strings.Contains(locationLower, "error") || strings.Contains(locationLower, "login") || strings.Contains(locationLower, "retry")) {
-			isLikelyError = true
-		}
+	location := resp.Header.Get("Location")
+	locationLower := strings.ToLower(location)
 
-		bodyBytes, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
-		if err != nil {
-			return
-		}
-		bodyStr := strings.ToLower(string(bodyBytes))
+	bodyBytes, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
+	if err != nil {
+		return
+	}
+	bodyStr := strings.ToLower(string(bodyBytes))
 
-		// Lockout / rate-limit pages must never be judged as successful logins;
-		// abort the remaining spray jobs once detected. The bare word "attempt"
-		// also appears on ordinary failure pages, so it only counts as a lockout
-		// signal alongside the stronger lockout/throttling markers.
-		isLockout := strings.Contains(bodyStr, "locked") ||
-			strings.Contains(bodyStr, "throttl") ||
-			strings.Contains(bodyStr, "too many")
-		if !isLockout && strings.Contains(bodyStr, "attempt") &&
-			(strings.Contains(bodyStr, "too many") || strings.Contains(bodyStr, "maximum") ||
-				strings.Contains(bodyStr, "locked") || strings.Contains(bodyStr, "throttl")) {
-			isLockout = true
-		}
-		if isLockout {
-			m.Mu.Lock()
-			m.lockoutDetected = true
-			m.aborted = true
-			m.Mu.Unlock()
-			return
-		}
+	// Lockout / rate-limit pages must never be judged as successful logins;
+	// abort the remaining spray jobs once detected. The bare word "attempt"
+	// also appears on ordinary failure pages, so it only counts as a lockout
+	// signal alongside the stronger lockout/throttling markers.
+	isLockout := strings.Contains(bodyStr, "locked") ||
+		strings.Contains(bodyStr, "throttl") ||
+		strings.Contains(bodyStr, "too many")
+	if !isLockout && strings.Contains(bodyStr, "attempt") &&
+		(strings.Contains(bodyStr, "too many") || strings.Contains(bodyStr, "maximum") ||
+			strings.Contains(bodyStr, "locked") || strings.Contains(bodyStr, "throttl")) {
+		isLockout = true
+	}
+	if isLockout {
+		m.Mu.Lock()
+		m.lockoutDetected = true
+		m.aborted = true
+		m.Mu.Unlock()
+		return
+	}
 
-		// A 3xx redirect to a lockout/throttling target is a lockout signal too.
-		if resp.StatusCode != http.StatusOK && sprayLocationIndicatesLockout(location) {
-			m.Mu.Lock()
-			m.lockoutDetected = true
-			m.aborted = true
-			m.Mu.Unlock()
-			return
-		}
+	// A 3xx redirect to a lockout/throttling target is a lockout signal too.
+	if resp.StatusCode != http.StatusOK && sprayLocationIndicatesLockout(location) {
+		m.Mu.Lock()
+		m.lockoutDetected = true
+		m.aborted = true
+		m.Mu.Unlock()
+		return
+	}
 
+	// Success judgment: the shared loginCookiePostSucceeded oracle first
+	// (pre-auth cookie names = the baseline's, post-cookie names = this
+	// response's). The module-local acceptance conditions are preserved as an
+	// additional branch: the shared oracle is stricter than the legacy
+	// redirect rule (it requires a newly issued cookie name, while the pinned
+	// divergent-redirect fixture sets none), and its 2xx branch has no cookie
+	// requirement at all (an echoed-username failure page carries success
+	// vocabulary but must not be a finding), so the 2xx shared verdict is
+	// additionally gated behind the module's new-cookie + normalized-body
+	// differential.
+	postCookieNames := make([]string, 0, 2)
+	for _, c := range resp.Cookies() {
+		postCookieNames = append(postCookieNames, c.Name)
+	}
+	success, _ := loginCookiePostSucceeded(resp.StatusCode, string(bodyBytes), location, baseline.cookieNames, postCookieNames, "")
+
+	if resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusSeeOther {
 		// A redirect counts as a successful login only when it goes somewhere
 		// other than the baseline's (failed-login) redirect target. Paths are
 		// compared normalized so "/login" vs "/login/" and absolute-vs-relative
 		// forms of the same path compare equal.
+		isLikelyError := location != "" && (strings.Contains(locationLower, "error") || strings.Contains(locationLower, "login") || strings.Contains(locationLower, "retry"))
 		if location != "" && sameRedirectPath(location, baseline.location) {
 			isLikelyError = true
 		}
-
-		if resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusSeeOther {
-			// Success via redirect requires a Location that is not the failed
-			// login target and carries no error markers.
-			if location != "" && !isLikelyError {
-				if !baseline.authBypass {
-					m.Mu.Lock()
-					m.RecordPoC(req, nil, "Successful login found via spraying: "+username+" / "+sprayPassword)
-					m.results = append(m.results, PasswordSprayingResult{
-						Target: m.Target,
-						Status: "vulnerable",
-						Detail: "Successful login found via spraying: " + username + " / " + sprayPassword,
-					})
-					m.Mu.Unlock()
-				}
-			}
-			return
+		if location != "" && !isLikelyError {
+			success = true
 		}
-
+	} else {
 		// 200 OK: failure-marker pages can never be successful logins.
-		if strings.Contains(bodyStr, "invalid") || strings.Contains(bodyStr, "incorrect") || strings.Contains(bodyStr, "wrong") || strings.Contains(bodyStr, "failed") {
-			return
-		}
-
-		// Success oracle: the response must set at least one cookie name the
+		// Otherwise the response must set at least one cookie name the
 		// baseline response did not set AND its normalized body must differ
 		// from the baseline body. Length differences and any-cookie heuristics
-		// are not evidence of a session.
+		// are not evidence of a session. The differential also gates the
+		// shared verdict (load-bearing: an echoed-username failure page
+		// carries success vocabulary but sets no new cookie name).
 		newCookie := false
 		for _, c := range resp.Cookies() {
 			if !baseline.cookieNames[c.Name] {
@@ -355,20 +443,25 @@ func (m *PasswordSpraying) testUsername(ctx context.Context, username string, ba
 				break
 			}
 		}
-		if !newCookie || normalizedCompactLower(string(bodyBytes)) == normalizedCompactLower(baseline.body) {
-			return
+		gated := newCookie && normalizedCompactLower(string(bodyBytes)) != normalizedCompactLower(baseline.body)
+		if !gated {
+			success = false
+		} else if !strings.Contains(bodyStr, "invalid") && !strings.Contains(bodyStr, "incorrect") && !strings.Contains(bodyStr, "wrong") && !strings.Contains(bodyStr, "failed") {
+			success = true
 		}
+		// else: the failure-marker veto governs the legacy branch only; a
+		// positive shared verdict stands when the differential holds.
+	}
 
-		if !baseline.authBypass {
-			m.Mu.Lock()
-			m.RecordPoC(req, nil, "Successful login found via spraying: "+username+" / "+sprayPassword)
-			m.results = append(m.results, PasswordSprayingResult{
-				Target: m.Target,
-				Status: "vulnerable",
-				Detail: "Successful login found via spraying: " + username + " / " + sprayPassword,
-			})
-			m.Mu.Unlock()
-		}
+	if success && !baseline.authBypass {
+		m.Mu.Lock()
+		m.RecordPoC(req, nil, "Successful login found via spraying: "+pair.username+" / "+pair.password)
+		m.results = append(m.results, PasswordSprayingResult{
+			Target: m.Target,
+			Status: "vulnerable",
+			Detail: "Successful login found via spraying: " + pair.username + " / " + pair.password,
+		})
+		m.Mu.Unlock()
 	}
 }
 
@@ -379,6 +472,8 @@ func init() {
 		onLog(fmt.Sprintf("Starting PasswordSpraying on: %s", target))
 
 		tester := NewPasswordSpraying(target)
+		tester.usernames = sprayListPayload(payload, "usernames", maxSprayUsernames)
+		tester.passwords = sprayListPayload(payload, "passwords", maxSprayPasswords)
 
 		return ModuleWrapper{
 			Module: tester,

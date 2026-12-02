@@ -3,12 +3,9 @@ package core
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -24,9 +21,6 @@ type SsiInjectionTesting struct {
 	BaseModule
 	Target  string
 	results []SsiInjectionTestingResult
-
-	attemptedProbes int64
-	failedProbes    int64
 }
 
 // NewSsiInjectionTesting creates a new instance.
@@ -50,6 +44,24 @@ var ssiPayloads = []string{
 // far apart on the same line does not match.
 var idRegex = regexp.MustCompile(`uid=\d+\([^)\r\n]{0,64}\)\s+gid=\d+\([^)\r\n]{0,64}\)`)
 
+// ssiBaselineMarkerPresent reports whether a payload-free baseline body
+// already carries an SSI execution marker: a page quoting `id` output or the
+// canary value cannot be claimed via payload reflection.
+func ssiBaselineMarkerPresent(body string) bool {
+	return idRegex.MatchString(body) || strings.Contains(body, "ssi_vuln_1337")
+}
+
+// ssiMarkerPresent reports whether body proves server-side execution of the
+// payload. An HTML-escaped (or otherwise encoded) echo of the marker is
+// inert: escaping also transforms `testvar`, so both must be absent for the
+// marker to prove server-side execution.
+func ssiMarkerPresent(body, payload string) bool {
+	return idRegex.MatchString(body) ||
+		(strings.Contains(body, "ssi_vuln_1337") &&
+			!strings.Contains(body, "testvar") &&
+			!strings.Contains(body, payload))
+}
+
 func (m *SsiInjectionTesting) Execute(ctx context.Context) ([]SsiInjectionTestingResult, error) {
 	m.Mu.Lock()
 	m.results = make([]SsiInjectionTestingResult, 0)
@@ -60,155 +72,39 @@ func (m *SsiInjectionTesting) Execute(ctx context.Context) ([]SsiInjectionTestin
 		return m.results, err
 	}
 
-	jobs := make(chan string, len(ssiPayloads))
-	for _, p := range ssiPayloads {
-		jobs <- p
-	}
-	close(jobs)
+	stats, runErr := runMarkerInjection(ctx, m.Client, m.MaxThreads, parsedURL, markerInjectionSpec{
+		name:                "SSI injection testing",
+		payloads:            ssiPayloads,
+		isMarker:            ssiMarkerPresent,
+		baselineMarker:      ssiBaselineMarkerPresent,
+		paramFallbacks:      []string{"page", "name"},
+		httpErrorFailsProbe: true,
+	})
 
-	var wg sync.WaitGroup
-
-	for range m.MaxThreads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for payload := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testPayload(ctx, parsedURL, payload)
-				}
-			}
-		}()
-	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		m.appendInconclusiveIfAllProbesFailed()
-		return m.results, nil
-	case <-ctx.Done():
-		<-done
-		m.appendInconclusiveIfAllProbesFailed()
-		return m.results, ctx.Err()
-	}
-}
-
-// appendInconclusiveIfAllProbesFailed emits an inconclusive summary row when
-// every probe ended in a transport failure, so an unreachable target is never
-// reported as a clean scan.
-func (m *SsiInjectionTesting) appendInconclusiveIfAllProbesFailed() {
 	m.Mu.Lock()
-	defer m.Mu.Unlock()
-	if len(m.results) > 0 {
-		return
+	for _, hit := range stats.Hits {
+		summary := "SSI Injection detected. Command executed successfully with payload: " + hit.Payload
+		detail := formatEvidenceDetail(EvidenceConfirmed, summary)
+		m.RecordPoC(hit.Request, nil, detail)
+		m.results = append(m.results, SsiInjectionTestingResult{
+			Target: m.Target,
+			Status: statusFromEvidence(EvidenceConfirmed, false),
+			Detail: detail,
+		})
 	}
-	attempted := atomic.LoadInt64(&m.attemptedProbes)
-	if attempted > 0 && atomic.LoadInt64(&m.failedProbes) >= attempted {
+	// A failed baseline fetch means no probe ran, so by definition every probe
+	// is unusable and the run cannot look clean; a completed run where every
+	// probe failed gets the same summary.
+	if len(m.results) == 0 && (!stats.BaselineOK || (stats.Attempted > 0 && stats.Failed >= stats.Attempted)) {
 		m.results = append(m.results, SsiInjectionTestingResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, "All SSI probes failed with transport errors or HTTP error responses; target reachability could not be established."),
 		})
 	}
-}
+	m.Mu.Unlock()
 
-func (m *SsiInjectionTesting) testPayload(ctx context.Context, u *url.URL, payload string) {
-	atomic.AddInt64(&m.attemptedProbes, 1)
-
-	query := u.Query()
-	hasParams := len(query) > 0
-
-	testURL := *u
-	if hasParams {
-		for key, vals := range query {
-			for i, val := range vals {
-				query[key][i] = val + payload
-			}
-		}
-		testURL.RawQuery = query.Encode()
-	} else {
-		query.Add("page", payload)
-		query.Add("name", payload)
-		testURL.RawQuery = query.Encode()
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "GET", testURL.String(), nil)
-	if err != nil {
-		atomic.AddInt64(&m.failedProbes, 1)
-		return
-	}
-
-	resp, err := m.Client.Do(req)
-	if err != nil {
-		atomic.AddInt64(&m.failedProbes, 1)
-		return
-	}
-	defer resp.Body.Close()
-
-	// A 4xx/5xx response means the server rejected the document outright, so it
-	// counts as an unusable probe; judging still proceeds in case the error body
-	// leaks marker content (results short-circuit the summary below).
-	if resp.StatusCode >= http.StatusBadRequest {
-		atomic.AddInt64(&m.failedProbes, 1)
-	}
-
-	bodyBytes, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
-	if err != nil {
-		atomic.AddInt64(&m.failedProbes, 1)
-		return
-	}
-
-	bodyStr := string(bodyBytes)
-
-	// Payload-free fetch of the same URL serves as a baseline: a page that
-	// already carries the markers (docs quoting `id` output, code samples)
-	// cannot be claimed via payload reflection.
-	baseReq, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
-	if err != nil {
-		atomic.AddInt64(&m.failedProbes, 1)
-		return
-	}
-	baseResp, err := m.Client.Do(baseReq)
-	if err != nil {
-		atomic.AddInt64(&m.failedProbes, 1)
-		return
-	}
-	baseBytes, err := ReadBoundedBody(baseResp.Body, MaxResponseBodyBytes)
-	baseResp.Body.Close()
-	if err != nil {
-		atomic.AddInt64(&m.failedProbes, 1)
-		return
-	}
-	baseStr := string(baseBytes)
-	if idRegex.MatchString(baseStr) || strings.Contains(baseStr, "ssi_vuln_1337") {
-		return
-	}
-
-	// Signatures for SSI execution. An HTML-escaped (or otherwise encoded)
-	// echo of the marker is inert: escaping also transforms `testvar`, so both
-	// must be absent for the marker to prove server-side execution.
-	if idRegex.MatchString(bodyStr) ||
-		(strings.Contains(bodyStr, "ssi_vuln_1337") &&
-			!strings.Contains(bodyStr, "testvar") &&
-			!strings.Contains(bodyStr, payload)) {
-		m.Mu.Lock()
-		summary := "SSI Injection detected. Command executed successfully with payload: " + payload
-		detail := formatEvidenceDetail(EvidenceConfirmed, summary)
-		m.RecordPoC(req, nil, detail)
-		m.results = append(m.results, SsiInjectionTestingResult{
-			Target: m.Target,
-			Status: statusFromEvidence(EvidenceConfirmed, false),
-			Detail: detail,
-		})
-		m.Mu.Unlock()
-	}
+	return m.results, runErr
 }
 
 func init() {

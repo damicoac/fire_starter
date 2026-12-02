@@ -193,6 +193,39 @@ func oobHitDescription(id string, h OOBHit) string {
 	return fmt.Sprintf("OOB callback (id %s) from %s path %q user-agent %q", id, h.SourceIP, h.Path, h.UserAgent)
 }
 
+// oobPollInterval and oobPollWindow define the shared out-of-band callback
+// polling cadence: check the OOB manager every interval and give up after
+// window without a hit.
+const (
+	oobPollInterval = 500 * time.Millisecond
+	oobPollWindow   = 5 * time.Second
+)
+
+// PollOOBHits waits up to window for out-of-band callbacks belonging to the
+// given interaction id, polling mgr every interval. It returns nil on context
+// cancellation or window expiry without a hit, so callers keep treating
+// silence as the inconclusive no-callback control.
+func (b *BaseModule) PollOOBHits(ctx context.Context, mgr *OOBManager, id string, interval, window time.Duration) []OOBHit {
+	if mgr == nil {
+		return nil
+	}
+	timeout := time.After(window)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-timeout:
+			return nil
+		case <-ticker.C:
+			if hits := mgr.Hits(id); len(hits) > 0 {
+				return hits
+			}
+		}
+	}
+}
+
 type OOBManager struct {
 	PublicHost   string
 	Listener     net.Listener

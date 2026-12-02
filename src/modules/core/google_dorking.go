@@ -46,10 +46,7 @@ var dorks = []string{
 func (m *GoogleDorking) Execute(ctx context.Context) ([]GoogleDorkingResult, error) {
 	m.results = make([]GoogleDorkingResult, 0)
 
-	targetDomain := strings.TrimPrefix(m.Target, "http://")
-	targetDomain = strings.TrimPrefix(targetDomain, "https://")
-	targetDomain = strings.Split(targetDomain, "/")[0]
-	targetDomain = strings.Split(targetDomain, ":")[0]
+	targetDomain := ExtractTargetHost(m.Target)
 
 	jobs := make(chan string, len(dorks))
 	for _, d := range dorks {

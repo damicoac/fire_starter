@@ -3,10 +3,24 @@ package core
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 )
+
+// maxRaceCandidates bounds how many crawl-discovered state-changing endpoints
+// are probed in a single run so a wide site map cannot flood the target with
+// synchronized volleys.
+const maxRaceCandidates = 3
+
+// raceKeywordRe matches URL paths of single-use, state-changing endpoints
+// whose enforcement is classically prone to race conditions (coupon
+// redemption, voting, funds transfer, withdrawals, likes, redemption).
+var raceKeywordRe = regexp.MustCompile(`(?i)coupon|vote|transfer|withdraw|like|redeem`)
 
 // RaceConditionTestingResult holds the result of the RaceConditionTesting module execution.
 type RaceConditionTestingResult struct {
@@ -18,7 +32,17 @@ type RaceConditionTestingResult struct {
 // RaceConditionTesting executes the race_condition_testing security technique.
 type RaceConditionTesting struct {
 	BaseModule
-	Target  string
+	Target string
+	// Endpoint is the agent-supplied single-use endpoint raced directly when
+	// the url payload key is present. When empty, the module discovers
+	// state-changing candidates from the Target's crawl surface instead.
+	Endpoint string
+	// Method, Body and Param carry the payload-supplied request shape for the
+	// explicit endpoint (method defaults to POST; body is sent as-is; param
+	// names the single-use token field when the agent supplies no body).
+	Method  string
+	Body    string
+	Param   string
 	results []RaceConditionTestingResult
 }
 
@@ -33,11 +57,101 @@ func NewRaceConditionTesting(target string) *RaceConditionTesting {
 	}
 }
 
+// resolveRaceTargets picks the endpoints this run races: the explicit
+// payload-supplied single-use endpoint when present, otherwise
+// crawl-discovered state-changing candidates, falling back to the plain
+// target when discovery surfaces nothing.
+func (m *RaceConditionTesting) resolveRaceTargets(ctx context.Context) []string {
+	if m.Endpoint != "" {
+		return []string{m.Endpoint}
+	}
+	targets := m.discoverRaceTargets(ctx)
+	if len(targets) == 0 {
+		return []string{m.Target}
+	}
+	return targets
+}
+
+// discoverRaceTargets crawls the target and keeps URLs whose path names a
+// state-changing single-use endpoint (form actions and pages alike, both are
+// reachable via the crawler).
+func (m *RaceConditionTesting) discoverRaceTargets(ctx context.Context) []string {
+	crawler := NewWebCrawler(m.Target, nil, 2)
+	crawler.MaxThreads = m.MaxThreads
+	crawler.SetCookies(m.BaseModule.GetCookies())
+	urls, err := crawler.Crawl(ctx)
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]bool, len(urls))
+	candidates := make([]string, 0, len(urls))
+	for _, u := range urls {
+		if len(candidates) >= maxRaceCandidates {
+			break
+		}
+		parsed, err := url.Parse(u)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			continue
+		}
+		if !raceKeywordRe.MatchString(parsed.Path) {
+			continue
+		}
+		if !seen[u] {
+			seen[u] = true
+			candidates = append(candidates, u)
+		}
+	}
+	return candidates
+}
+
+// raceRequestBody renders the volley's request body and content type. The
+// supplied body is sent as-is: when the agent names a single-use param that
+// the body already carries (JSON or form), value handling is left untouched —
+// identical requests are the point of the volley. When no body is supplied
+// but a param is named, a minimal form body carrying that param is built so
+// the single-use token still reaches the endpoint.
+func (m *RaceConditionTesting) raceRequestBody() (body, contentType string) {
+	body = m.Body
+	if body == "" && m.Param != "" {
+		body = m.Param + "=1"
+	}
+	if body == "" {
+		return "", ""
+	}
+	contentType = "application/x-www-form-urlencoded"
+	trimmed := strings.TrimSpace(body)
+	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+		contentType = "application/json"
+	}
+	return body, contentType
+}
+
 func (m *RaceConditionTesting) Execute(ctx context.Context) ([]RaceConditionTestingResult, error) {
 	m.results = make([]RaceConditionTestingResult, 0)
 
+	for _, raceURL := range m.resolveRaceTargets(ctx) {
+		m.runRace(ctx, raceURL)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return m.results, err
+	}
+	return m.results, nil
+}
+
+// runRace sends the synchronized volleys against a single endpoint and
+// appends the resulting evidence row. The barrier, repro and status
+// semantics are unchanged: two consecutive 20-request volleys with a
+// reproducing mixed 2xx/4xx outcome are required for confirmation.
+func (m *RaceConditionTesting) runRace(ctx context.Context, raceURL string) {
 	// We will attempt to send 20 requests in synchronized volleys to see if responses differ.
 	numRequests := 20
+
+	requestMethod := m.Method
+	if requestMethod == "" {
+		requestMethod = http.MethodPost
+	}
+	requestBody, requestContentType := m.raceRequestBody()
 
 	// fireVolley sends count identical state-changing requests in synchronized
 	// volleys and returns the observed status-code counts (excluding uniform
@@ -74,15 +188,20 @@ func (m *RaceConditionTesting) Execute(ctx context.Context) ([]RaceConditionTest
 					case <-ctx.Done():
 						return
 					default:
-						req, err := http.NewRequestWithContext(ctx, "POST", m.Target, nil)
+						var body io.Reader
+						if requestBody != "" {
+							// Fresh reader per request: every probe sends the
+							// identical body.
+							body = strings.NewReader(requestBody)
+						}
+						req, err := http.NewRequestWithContext(ctx, requestMethod, raceURL, body)
 						if err != nil {
 							respMu.Lock()
 							probeErrors++
 							respMu.Unlock()
 							return
 						}
-						// Dummy form to simulate a state-changing action
-						req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+						req.Header.Set("Content-Type", requestContentType)
 
 						resp, err := m.Client.Do(req)
 						if err != nil {
@@ -147,7 +266,7 @@ func (m *RaceConditionTesting) Execute(ctx context.Context) ([]RaceConditionTest
 			detail = fmt.Sprintf("All %d race-condition probes failed with build/transport errors; race condition could not be assessed.", probeErrors)
 		}
 		m.results = append(m.results, RaceConditionTestingResult{
-			Target: m.Target,
+			Target: raceURL,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: detail,
 		})
@@ -160,14 +279,14 @@ func (m *RaceConditionTesting) Execute(ctx context.Context) ([]RaceConditionTest
 		if secondSuccess > 1 && secondRejection > 0 {
 			detail := fmt.Sprintf("Race condition: two consecutive concurrent volleys yielded inconsistent enforcement (first: %v, second: %v).", responses, secondResponses)
 			m.results = append(m.results, RaceConditionTestingResult{
-				Target: m.Target,
+				Target: raceURL,
 				Status: statusFromEvidence(EvidenceConfirmed, false),
 				Detail: detail,
 			})
 		} else {
 			detail := fmt.Sprintf("Mixed enforcement (%v) was not reproduced on a second volley (mix: %v); race condition unconfirmed.", responses, secondResponses)
 			m.results = append(m.results, RaceConditionTestingResult{
-				Target: m.Target,
+				Target: raceURL,
 				Status: statusFromEvidence(EvidenceWeak, false),
 				Detail: detail,
 			})
@@ -178,25 +297,34 @@ func (m *RaceConditionTesting) Execute(ctx context.Context) ([]RaceConditionTest
 			detail += fmt.Sprintf(" %d probe(s) failed with build/transport errors.", probeErrors)
 		}
 		m.results = append(m.results, RaceConditionTestingResult{
-			Target: m.Target,
+			Target: raceURL,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: detail,
 		})
 	}
-
-	if err := ctx.Err(); err != nil {
-		return m.results, err
-	}
-	return m.results, nil
 }
 
 func init() {
 	RegisterModule("race_condition_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
 
-		target := PayloadString(payload, "url", "")
+		target := PayloadString(payload, "url", PayloadString(payload, "target", ""))
 		onLog(fmt.Sprintf("Starting RaceConditionTesting on: %s", target))
 
 		tester := NewRaceConditionTesting(target)
+
+		// The executor always injects payload["url"] from url/target/ip, so
+		// the mere presence of a URL cannot distinguish an agent-supplied
+		// single-use endpoint from a bare target: only an explicit request
+		// shape (param, body, or a non-POST method) selects direct racing;
+		// otherwise the module discovers state-changing candidates from the
+		// crawl surface.
+		if PayloadString(payload, "param", "") != "" || PayloadString(payload, "body", "") != "" ||
+			strings.ToUpper(PayloadString(payload, "method", http.MethodPost)) != http.MethodPost {
+			tester.Endpoint = target
+		}
+		tester.Method = strings.ToUpper(PayloadString(payload, "method", http.MethodPost))
+		tester.Body = PayloadString(payload, "body", "")
+		tester.Param = PayloadString(payload, "param", "")
 
 		return ModuleWrapper{
 			Module: tester,

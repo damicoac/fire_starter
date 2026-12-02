@@ -106,4 +106,3 @@ go test ./...
 - Prefer structured result objects over large free-form strings.
 - Reuse shared helpers from `BaseModule` and `registry.go` instead of re-implementing parsing logic.
 - Consider utilizing `assessment_confidence.go` helpers for scoring confidence to eliminate false positives before recording findings.
-- Do not add modules under `src/modules/community/` unless the runtime is updated to load them; the current executor imports factories from `src/modules/core`.

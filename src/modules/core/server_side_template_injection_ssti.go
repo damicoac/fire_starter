@@ -281,7 +281,7 @@ func (m *ServerSideTemplateInjectionSsti) testVector(ctx context.Context, u *url
 
 	var oobHits []OOBHit
 	if payload.Type == SSTIOOB && m.OOB != nil && payload.OOBID != "" {
-		oobHits = m.pollOOBHits(ctx, payload.OOBID)
+		oobHits = m.PollOOBHits(ctx, m.OOB, payload.OOBID, oobPollInterval, oobPollWindow)
 		for _, h := range oobHits {
 			m.RecordFullPoC(oobHitDescription(payload.OOBID, h), GenerateCurlCommand(req, nil), bodyStr, resp.StatusCode)
 		}
@@ -310,26 +310,6 @@ func (m *ServerSideTemplateInjectionSsti) testVector(ctx context.Context, u *url
 			Detail: detail,
 		})
 		m.Mu.Unlock()
-	}
-}
-
-// pollOOBHits waits up to 5 seconds for out-of-band callbacks belonging to
-// the given interaction id.
-func (m *ServerSideTemplateInjectionSsti) pollOOBHits(ctx context.Context, id string) []OOBHit {
-	timeout := time.After(5 * time.Second)
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-timeout:
-			return nil
-		case <-ticker.C:
-			if hits := m.OOB.Hits(id); len(hits) > 0 {
-				return hits
-			}
-		}
 	}
 }
 

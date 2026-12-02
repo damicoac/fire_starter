@@ -65,25 +65,6 @@ func xxeBodyContainsMarker(body string) bool {
 		strings.Contains(body, "ami-id") // AWS metadata indicator
 }
 
-// pollOOBHits waits up to 5s for an OOB callback with the given id.
-func (m *XMLExternalEntityInjectionXxe) pollOOBHits(ctx context.Context, id string) []OOBHit {
-	timeout := time.After(5 * time.Second)
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-timeout:
-			return nil
-		case <-ticker.C:
-			if hits := m.OOB.Hits(id); len(hits) > 0 {
-				return hits
-			}
-		}
-	}
-}
-
 func (m *XMLExternalEntityInjectionXxe) Execute(ctx context.Context) ([]XMLExternalEntityInjectionXxeResult, error) {
 	m.Mu.Lock()
 	m.results = make([]XMLExternalEntityInjectionXxeResult, 0)
@@ -228,7 +209,7 @@ func (m *XMLExternalEntityInjectionXxe) testPayload(ctx context.Context, payload
 	baseStr := string(baseBytes)
 
 	if oobID != "" && m.OOB != nil {
-		if hits := m.pollOOBHits(ctx, oobID); len(hits) > 0 {
+		if hits := m.PollOOBHits(ctx, m.OOB, oobID, oobPollInterval, oobPollWindow); len(hits) > 0 {
 			for _, h := range hits {
 				m.RecordFullPoC(oobHitDescription(oobID, h), GenerateCurlCommand(req, nil), bodyStr, resp.StatusCode)
 			}

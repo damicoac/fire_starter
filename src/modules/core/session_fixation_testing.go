@@ -5,12 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/net/html"
 )
 
 // SessionFixationTestingResult holds the result of the SessionFixationTesting module execution.
@@ -42,15 +39,17 @@ func NewSessionFixationTesting(target string) *SessionFixationTesting {
 	}
 }
 
-// sessionFixationPasswordPattern matches quoted and unquoted password inputs
-// (type=password, type="password", type='password').
-var sessionFixationPasswordPattern = regexp.MustCompile(`(?i)type\s*=\s*["']?password`)
-
 // sessionFixationLoginSuccessSignals are markers that a POST with test/test
 // produced an authenticated context. Failed-login pages must not trigger the
 // judge. Navigation vocabulary (dashboard / my account / logout) is
 // deliberately excluded: site templates render those links on failed-login
 // pages too.
+//
+// These module-local lists back the verdict-preservation branch of
+// sessionFixationLoginSucceeded below. They are NOT the shared
+// loginCookieSuccessMarkers/loginCookieFailureMarkers: the shared failure
+// list lacks the bare "failed" veto and the success vocabularies differ, so
+// swapping them would churn pinned verdicts.
 var sessionFixationLoginSuccessSignals = []string{"logged in", "logged_in", "loginsuccess", "signon success", "sign-on complete", "welcome back", "authenticated"}
 
 // sessionFixationLoginFailureSignals are markers that the login POST was
@@ -81,7 +80,7 @@ func (m *SessionFixationTesting) Execute(ctx context.Context) ([]SessionFixation
 	getBodyBytes, _ := ReadBoundedBody(getResp.Body, MaxResponseBodyBytes)
 	getBodyStr := string(getBodyBytes)
 
-	if !sessionFixationPasswordPattern.MatchString(getBodyStr) {
+	if !loginCookiePasswordPattern.MatchString(getBodyStr) {
 		// Not a login endpoint, skip blind POST to reduce false positives.
 		m.results = append(m.results, SessionFixationTestingResult{
 			Target: m.Target,
@@ -98,7 +97,7 @@ func (m *SessionFixationTesting) Execute(ctx context.Context) ([]SessionFixation
 	// POST credentials to the discovered login form's action URL rather than
 	// the page URL: forms frequently submit to a dedicated handler route.
 	postTarget := m.Target
-	if action := sessionFixationFormAction(getBodyStr); action != "" {
+	if action := loginCookieFormAction(getBodyBytes); action != "" {
 		if base, err := url.Parse(m.Target); err == nil {
 			if aURL, err := url.Parse(action); err == nil {
 				if resolved := base.ResolveReference(aURL); resolved != nil {
@@ -167,7 +166,21 @@ func (m *SessionFixationTesting) Execute(ctx context.Context) ([]SessionFixation
 // never be judged as a fixation finding. A Set-Cookie on the POST response is
 // strong evidence of an established session, but a body carrying failure
 // markers is a failed login even when success words appear elsewhere.
-func sessionFixationLoginSucceeded(statusCode int, body string, setCookies []string) bool {
+//
+// Primary oracle: the shared loginCookiePostSucceeded (location = the
+// non-followed POST's Location, pre-auth cookie names = the fake session
+// cookie attached to the POST, post-cookie names = resp.Cookies(),
+// redirectBody empty — the rotation cookie lives on the 302 hop, which a
+// redirect-following client never sees, and today's behavior does not fetch
+// the redirect target body). The module's original acceptance condition is
+// preserved verbatim as an additional branch: the shared oracle is stricter
+// (it vetoes any 2xx body containing a password input, i.e. fixtures whose
+// success page still embeds the login form) while the legacy condition is the
+// only one that fixes the acceptance vocabulary for the no-cookie 2xx case.
+func sessionFixationLoginSucceeded(statusCode int, body, location string, preAuthCookieNames map[string]bool, postCookieNames, setCookies []string) bool {
+	if ok, _ := loginCookiePostSucceeded(statusCode, body, location, preAuthCookieNames, postCookieNames, ""); ok {
+		return true
+	}
 	bodyLower := strings.ToLower(body)
 	failed := containsAnyToken(bodyLower, sessionFixationLoginFailureSignals)
 
@@ -185,16 +198,12 @@ func sessionFixationLoginSucceeded(statusCode int, body string, setCookies []str
 	return !failed && containsAnyToken(bodyLower, sessionFixationLoginSuccessSignals)
 }
 
-// sessionFixationHopCookies extracts the Set-Cookie values from a raw
-// (non-followed) response so cookies issued on intermediate 302 hops are visible.
-func sessionFixationHopCookies(resp *http.Response) []string {
-	return resp.Header.Values("Set-Cookie")
-}
-
 // sessionFixationFollowupAuthed sends a follow-up request carrying the fake
 // session cookie and reports whether the response is auth-indicating: a 2xx
 // whose body carries an explicit authentication-success marker without
-// failure markers.
+// failure markers. The shared loginCookiePostSucceeded 2xx branch is tried
+// first; the module's original condition is preserved as the fallback branch
+// (the shared oracle additionally vetoes bodies containing a password input).
 func (m *SessionFixationTesting) sessionFixationFollowupAuthed(ctx context.Context, cookieName, fakeSessionID, postTarget string) bool {
 	req, err := http.NewRequestWithContext(ctx, "GET", postTarget, nil)
 	if err != nil {
@@ -214,57 +223,17 @@ func (m *SessionFixationTesting) sessionFixationFollowupAuthed(ctx context.Conte
 	if err != nil {
 		return false
 	}
-	return sessionFixationFollowupAuthIndicating(resp.StatusCode, string(body))
-}
-
-// sessionFixationFollowupAuthIndicating reports whether a follow-up response
-// proves the presented (fake) session cookie granted an authenticated context.
-func sessionFixationFollowupAuthIndicating(statusCode int, body string) bool {
-	if statusCode < 200 || statusCode >= 300 {
+	if ok, _ := loginCookiePostSucceeded(resp.StatusCode, string(body), "", nil, nil, ""); ok {
+		return true
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return false
 	}
-	bodyLower := strings.ToLower(body)
+	bodyLower := strings.ToLower(string(body))
 	if containsAnyToken(bodyLower, sessionFixationLoginFailureSignals) {
 		return false
 	}
 	return containsAnyToken(bodyLower, sessionFixationLoginSuccessSignals)
-}
-
-// sessionFixationFormAction returns the action attribute of the form that
-// contains a password input, or "" when the form carries no action.
-func sessionFixationFormAction(body string) string {
-	doc, err := html.Parse(strings.NewReader(body))
-	if err != nil {
-		return ""
-	}
-	action := ""
-	var walk func(*html.Node)
-	walk = func(n *html.Node) {
-		if n.Type == html.ElementNode && n.Data == "form" {
-			hasPassword := false
-			for c := n.FirstChild; c != nil; c = c.NextSibling {
-				if c.Type == html.ElementNode && c.Data == "input" {
-					for _, a := range c.Attr {
-						if a.Key == "type" && strings.EqualFold(a.Val, "password") {
-							hasPassword = true
-						}
-					}
-				}
-			}
-			if hasPassword {
-				for _, a := range n.Attr {
-					if a.Key == "action" {
-						action = a.Val
-					}
-				}
-			}
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
-		}
-	}
-	walk(doc)
-	return action
 }
 
 func (m *SessionFixationTesting) testCookie(ctx context.Context, cookieName string, postTarget string) {
@@ -304,8 +273,17 @@ func (m *SessionFixationTesting) testCookie(ctx context.Context, cookieName stri
 
 	body, _ := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
 
+	// Set-Cookie values from the raw (non-followed) response so cookies issued
+	// on intermediate 302 hops are visible.
+	setCookies := resp.Header.Values("Set-Cookie")
+
 	// Verify the login actually succeeded before judging rotation behavior.
-	if !sessionFixationLoginSucceeded(resp.StatusCode, string(body), sessionFixationHopCookies(resp)) {
+	preAuthCookieNames := map[string]bool{cookieName: true} // the fake cookie attached to the POST
+	postCookieNames := make([]string, 0, len(setCookies))
+	for _, c := range resp.Cookies() {
+		postCookieNames = append(postCookieNames, c.Name)
+	}
+	if !sessionFixationLoginSucceeded(resp.StatusCode, string(body), resp.Header.Get("Location"), preAuthCookieNames, postCookieNames, setCookies) {
 		return
 	}
 
@@ -319,7 +297,6 @@ func (m *SessionFixationTesting) testCookie(ctx context.Context, cookieName stri
 
 	// Gather cookies from every hop: since redirects are not followed, the
 	// first (possibly 302) response carries the rotation cookie.
-	setCookies := sessionFixationHopCookies(resp)
 
 	// Check if the server issued a new session ID to replace ours
 	replaced := false

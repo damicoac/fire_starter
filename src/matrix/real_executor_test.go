@@ -149,7 +149,7 @@ func TestRealExecutor_PathTraversalAttack(t *testing.T) {
 func TestRealExecutor_TechniqueMatching(t *testing.T) {
 	decision1 := Decision{
 		Identifier: "1",
-		Technique:  "json_hijacking",
+		Technique:  "subdomain",
 	}
 	decision2 := Decision{
 		Identifier: "2",
@@ -157,14 +157,28 @@ func TestRealExecutor_TechniqueMatching(t *testing.T) {
 	}
 	executor, _ := NewRealExecutor([]Decision{decision1, decision2})
 
-	output1, _ := executor.ExecuteByToolName(context.Background(), "decision_json_hijacking", map[string]any{"url": "http://127.0.0.1"}, func(string) {})
-	if strings.Contains(output1, "JsonHijackingTest") {
-		t.Errorf("Expected json_hijacking to NOT match json_hijacking_test, but it did.")
+	output1, _ := executor.ExecuteByToolName(context.Background(), "decision_subdomain", map[string]any{"url": "http://127.0.0.1"}, func(string) {})
+	if strings.Contains(output1, "SubdomainAnalysis") {
+		t.Errorf("Expected subdomain to NOT match subdomain_analysis, but it did.")
 	}
 
 	output2, _ := executor.ExecuteByToolName(context.Background(), "decision_google_dorking", map[string]any{"url": "http://127.0.0.1"}, func(string) {})
 	if strings.Contains(output2, "unknown technique") {
 		t.Errorf("Expected google_dorking to match its registered module, but it returned an unknown-technique error: %s", output2)
+	}
+}
+
+// TestRealExecutor_PrivescSessionAware pins that command_injection_privesc
+// constructs under the executor's dummy session-awareness probe: its factory
+// must stay total (validation at Execute time) or harvested cookies would
+// never reach post-auth injection endpoints.
+func TestRealExecutor_PrivescSessionAware(t *testing.T) {
+	executor, err := NewRealExecutor([]Decision{{Identifier: "1", Technique: "command_injection_privesc"}})
+	if err != nil {
+		t.Fatalf("NewRealExecutor failed: %v", err)
+	}
+	if !executor.IsSessionAware("decision_command_injection_privesc") {
+		t.Error("decision_command_injection_privesc must be session-aware (injection endpoints can sit behind a login)")
 	}
 }
 func TestRealExecutor_ServerSideTemplateInjectionSsti_OOB(t *testing.T) {

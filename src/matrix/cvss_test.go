@@ -247,7 +247,7 @@ func TestDecisionsCatalogAttackIDs(t *testing.T) {
 		"port_scanning":                    "T1595",
 		"web_crawler":                      "T1594",
 		"password_spraying":                "T1110",
-		"token_entropy_analysis":           "T1539",
+		"response_posture_analysis":        "T1592",
 		"sensitive_data_exposure_analysis": "T1552",
 		"cross_target_credential_testing":  "T1078",
 		"post_auth_surface_enumeration":    "T1190",

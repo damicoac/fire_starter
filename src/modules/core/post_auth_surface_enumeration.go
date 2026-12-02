@@ -145,7 +145,7 @@ func (p *PostAuthSurfaceEnumeration) verifyEndpoint(ctx context.Context, endpoin
 		Endpoint:           endpoint,
 		RequiredRole:       "authenticated session",
 		Detail:             fmt.Sprintf("endpoint returned HTTP %d with the session cookie but was unreachable unauthenticated; candidate for BOLA/BFLA follow-up", resp.StatusCode),
-		FollowUpCandidates: []string{"broken_object_level_authorization_bola", "broken_function_level_authorization_bfla"},
+		FollowUpCandidates: []string{"broken_access_control"},
 	}
 }
 

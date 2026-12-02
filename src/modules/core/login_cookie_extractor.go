@@ -44,12 +44,12 @@ var loginCookiePasswordPattern = regexp.MustCompile(`(?i)type\s*=\s*["']?passwor
 type loginCookieFormView struct {
 	fields      map[string]string
 	hasPassword bool
+	action      string // action attribute of the chosen form, "" when absent
 }
 
-// loginCookieParseFormFields tokenizes the (already size-capped) HTML and harvests
-// hidden/submit fields only from the form that contains a password input —
-// CSRF tokens from unrelated forms must not be posted to the login URL.
-func loginCookieParseFormFields(data []byte) map[string]string {
+// loginCookieParseForm tokenizes the (already size-capped) HTML and returns the
+// first form that contains a password input, or nil when the page has none.
+func loginCookieParseForm(data []byte) *loginCookieFormView {
 	tokenizer := html.NewTokenizer(bytes.NewReader(data))
 	var current *loginCookieFormView
 	var chosen *loginCookieFormView
@@ -65,6 +65,11 @@ func loginCookieParseFormFields(data []byte) map[string]string {
 			switch t.Data {
 			case "form":
 				current = &loginCookieFormView{fields: make(map[string]string)}
+				for _, attr := range t.Attr {
+					if strings.ToLower(attr.Key) == "action" {
+						current.action = attr.Val
+					}
+				}
 			case "input":
 				if current == nil {
 					break // input outside any form: page-wide harvesting caused FPs
@@ -99,9 +104,29 @@ func loginCookieParseFormFields(data []byte) map[string]string {
 	}
 
 	if chosen != nil {
-		return chosen.fields
+		return chosen
+	}
+	return nil
+}
+
+// loginCookieParseFormFields tokenizes the (already size-capped) HTML and harvests
+// hidden/submit fields only from the form that contains a password input —
+// CSRF tokens from unrelated forms must not be posted to the login URL.
+func loginCookieParseFormFields(data []byte) map[string]string {
+	if form := loginCookieParseForm(data); form != nil {
+		return form.fields
 	}
 	return map[string]string{}
+}
+
+// loginCookieFormAction returns the action attribute of the first form that
+// contains a password input, or "" when the form carries no action. The caller
+// resolves the (possibly relative) action against the page URL.
+func loginCookieFormAction(data []byte) string {
+	if form := loginCookieParseForm(data); form != nil {
+		return form.action
+	}
+	return ""
 }
 
 // loginCookiePostSucceeded inspects the POST response for an authentication

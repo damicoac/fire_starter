@@ -47,7 +47,8 @@ func NewRealExecutor(decisions []Decision) (*RealExecutor, error) {
 
 		// Reconnaissance tools should never be treated as session aware
 		if technique == "port_scanning" || technique == "google_dorking" ||
-			technique == "subdomain_enumeration" || technique == "subdomain_takeover_analysis" {
+			technique == "subdomain_analysis" || technique == "tls_configuration_audit" ||
+			technique == "ssh_credential_replay" {
 			sessionAwareTools[tool.Name] = false
 			continue
 		}

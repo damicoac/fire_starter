@@ -3,10 +3,8 @@ package core
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -57,8 +55,14 @@ func (m *LDAPInjectionTesting) Execute(ctx context.Context) ([]LDAPInjectionTest
 		return m.results, err
 	}
 
-	baselineBody, baselineOK := FetchBody(ctx, m.Client, parsedURL.String())
-	if !baselineOK {
+	stats, runErr := runMarkerInjection(ctx, m.Client, m.MaxThreads, parsedURL, markerInjectionSpec{
+		name:           "LDAP injection testing",
+		payloads:       ldapPayloads,
+		isMarker:       func(body, _ string) bool { return containsLDAPErrorMarker(strings.ToLower(body)) },
+		paramFallbacks: []string{"username", "user"},
+	})
+
+	if !stats.BaselineOK {
 		m.Mu.Lock()
 		m.results = append(m.results, LDAPInjectionTestingResult{
 			Target: m.Target,
@@ -69,116 +73,31 @@ func (m *LDAPInjectionTesting) Execute(ctx context.Context) ([]LDAPInjectionTest
 		return m.results, nil
 	}
 
-	jobs := make(chan string, len(ldapPayloads))
-	for _, p := range ldapPayloads {
-		jobs <- p
+	m.Mu.Lock()
+	for _, hit := range stats.Hits {
+		m.RecordPoC(hit.Request, nil, "LDAP Injection detected via error signature with payload: "+hit.Payload)
+		m.results = append(m.results, LDAPInjectionTestingResult{
+			Target: m.Target,
+			Status: "vulnerable",
+			Detail: "LDAP Injection detected via error signature with payload: " + hit.Payload,
+		})
 	}
-	close(jobs)
+	m.Mu.Unlock()
 
-	var wg sync.WaitGroup
-	attempted, failed := 0, 0
-
-	for range m.MaxThreads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for payload := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.Mu.Lock()
-					attempted++
-					m.Mu.Unlock()
-					if !m.testPayload(ctx, parsedURL, payload, baselineBody) {
-						m.Mu.Lock()
-						failed++
-						m.Mu.Unlock()
-					}
-				}
-			}
-		}()
+	if runErr != nil {
+		return m.results, runErr
 	}
 
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-ctx.Done():
-		<-done
-		return m.results, ctx.Err()
-	}
-
-	if attempted > 0 && failed >= attempted {
+	if stats.Attempted > 0 && stats.Failed >= stats.Attempted {
 		m.Mu.Lock()
 		m.results = append(m.results, LDAPInjectionTestingResult{
 			Target: m.Target,
 			Status: "inconclusive",
-			Detail: fmt.Sprintf("All %d probes failed (request or transport errors); LDAP injection could not be assessed.", attempted),
+			Detail: fmt.Sprintf("All %d probes failed (request or transport errors); LDAP injection could not be assessed.", stats.Attempted),
 		})
 		m.Mu.Unlock()
 	}
 	return m.results, nil
-}
-
-// testPayload sends one payload probe and judges it against the payload-free
-// baseline. It returns false when the probe itself failed (request build,
-// transport, or body read error).
-func (m *LDAPInjectionTesting) testPayload(ctx context.Context, u *url.URL, payload, baselineBody string) bool {
-	query := u.Query()
-	hasParams := len(query) > 0
-
-	testURL := *u
-	if hasParams {
-		for key, vals := range query {
-			for i, val := range vals {
-				query[key][i] = val + payload
-			}
-		}
-		testURL.RawQuery = query.Encode()
-	} else {
-		query.Add("username", payload)
-		query.Add("user", payload)
-		testURL.RawQuery = query.Encode()
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "GET", testURL.String(), nil)
-	if err != nil {
-		return false
-	}
-
-	resp, err := m.Client.Do(req)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
-	if err != nil {
-		return false
-	}
-
-	bodyStr := strings.ToLower(string(bodyBytes))
-	baseLower := strings.ToLower(baselineBody)
-
-	// Mirror sql_injection_testing.go: the error marker counts only when the
-	// payload-free baseline body does not already carry it (a broken query or
-	// a generic error page is not injection evidence).
-	if containsLDAPErrorMarker(bodyStr) && !containsLDAPErrorMarker(baseLower) {
-		m.Mu.Lock()
-		m.RecordPoC(req, nil, "LDAP Injection detected via error signature with payload: "+payload)
-		m.results = append(m.results, LDAPInjectionTestingResult{
-			Target: m.Target,
-			Status: "vulnerable",
-			Detail: "LDAP Injection detected via error signature with payload: " + payload,
-		})
-		m.Mu.Unlock()
-	}
-	return true
 }
 
 func init() {

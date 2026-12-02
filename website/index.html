@@ -276,7 +276,7 @@
                     <div class="coverage-card">
                         <h4>Authorization and logic</h4>
                         <ul>
-                            <li>BOLA, BFLA, and IDOR validation paths</li>
+                            <li>Broken access control on object paths, parameters, and admin routes</li>
                             <li>Mass assignment and business-logic bypass checks</li>
                             <li>Rate-limit probing & assessment confidence modules</li>
                         </ul>
@@ -285,7 +285,7 @@
                         <h4>Web and API input abuse</h4>
                         <ul>
                             <li>SQL, NoSQL, XPath, LDAP, and command injection modules</li>
-                            <li>GraphQL introspection and schema security checks</li>
+                            <li>GraphQL security testing: introspection, batching, and alias abuse</li>
                             <li>HTTP verb tampering, smuggling, and parameter pollution</li>
                         </ul>
                     </div>
@@ -295,14 +295,19 @@
                             <li>JWT audit (alg: none, key confusion, kid header manipulation)</li>
                             <li>Cookie Jar session management & auth token propagation</li>
                             <li>CORS, security headers, and cookie attribute analysis</li>
+                            <li>Host header injection in password-reset and invite flows</li>
+                            <li>User enumeration via login and reset oracles</li>
                         </ul>
                     </div>
                     <div class="coverage-card">
                         <h4>Discovery and infrastructure</h4>
                         <ul>
-                            <li>Google dorking, subdomain enumeration, and takeover analysis</li>
-                            <li>Port scanning, component version analysis, and route discovery</li>
+                            <li>Google dorking and single-pass subdomain analysis with takeover detection</li>
+                            <li>Port scanning, response posture analysis, and route discovery</li>
                             <li>Local privilege escalation and SSH pivot modules</li>
+                            <li>TLS configuration audits: legacy protocol acceptance and certificate validity</li>
+                            <li>Exposed-file probing (.env, source-control metadata, backups) behind a soft-404 gate</li>
+                            <li>OpenAPI/Swagger spec discovery with endpoint inventory</li>
                         </ul>
                     </div>
                 </div>
