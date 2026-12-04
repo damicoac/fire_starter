@@ -15,15 +15,15 @@ Fire Starter is a Go-based autonomous security assessment agent built for author
 ## Key features
 
 - Phase-aware autonomous workflow driven by `src/matrix/decisions.json`
-- Bubble Tea TUI with live execution logs, site map, target inspector, log category filtering, and summary collapsing
+- Bubble Tea TUI with five tabs — live execution logs, target inspector, site map, findings table, and report viewer — plus log category filtering and summary collapsing
 - Session Cookie Jar tracking and bearer token management with auth retry throttling
 - Formal vulnerability lifecycle tracking (`candidate`, `confirmed`, `informational`, `disproven`) and separate severity scoring (`critical`, `high`, `medium`, `low`, `informational`, `unknown`)
 - Dedicated assessment confidence evaluation (`src/modules/core/assessment_confidence.go`) to prevent false positives
 - Modular Go execution layer with self-registering module factories in `src/modules/core`
 - Shared knowledge graph that tracks targets, open ports, session credentials, tokens, and vulnerability evidence
-- SQLite-backed persistence in `fire_starter.db` for execution logs and vulnerability records
+- SQLite-backed persistence in `fire_starter.db` for execution logs, vulnerability records, and per-target engagement state (phase, executed tools, credentials, site map)
 - Markdown report output in `fire_starter_report.md` separating confirmed vulnerabilities from informational findings
-- Configurable provider support for OpenAI, Anthropic, Gemini, and local OpenAI-compatible endpoints
+- Configurable provider support for OpenAI, Anthropic, Gemini, and local OpenAI-compatible endpoints (ollama and google are accepted as aliases for local and gemini)
 - Optional efficiency mode for aggressively triaging low-value targets
 
 ## Safety and scope
@@ -80,13 +80,29 @@ go build -o fire_starter ./cmd/fire_starter
   -base-url http://127.0.0.1:11434
 ```
 
+### Replay stored findings
+
+```bash
+./fire_starter -replay fire_starter.db
+```
+
+Re-issues stored proof-of-concept requests against live targets without a provider or model and writes `fire_starter_replay.md` with per-finding verdicts (`unchanged`, `changed`, `unreachable`, `no-evidence`).
+
+### Expose tools to an MCP client
+
+```bash
+./fire_starter -mcp -config agent_config.json
+```
+
+MCP clients launch the binary and speak JSON-RPC 2.0 over STDIO; scope is enforced per the `-mcp` flag description above.
+
 ## CLI flags
 
 - `-config <path>`: load JSON configuration from disk
 - `-target <ip-or-url>`: target to assess
-- `-provider <openai|anthropic|gemini|local>`: select the language model provider
+- `-provider <openai|anthropic|gemini|local>`: select the language model provider (`ollama` aliases `local`, `google` aliases `gemini`)
 - `-model <model-id>`: provider model identifier
-- `-base-url <url>`: custom provider base URL, mainly for local or proxied OpenAI-compatible endpoints
+- `-base-url <url>`: custom provider base URL, mainly for local or proxied OpenAI-compatible endpoints; for local/ollama endpoints a missing `/v1` suffix is appended automatically
 - `-max-iters <int>`: maximum control-loop iterations
 - `-verbose`: enable debug logging
 - `-efficiency=false`: disable aggressive target triage; efficiency mode defaults to enabled
@@ -94,6 +110,7 @@ go build -o fire_starter ./cmd/fire_starter
 - `-oob-host <host[:port]>`: public host of this scanner reachable by targets for out-of-band (OOB) callbacks. Defaults to loopback-safe behavior; required for blind SSRF/SSTI/XXE testing against remote targets, where the target must be able to reach the scanner's callback listener (e.g. via port forwarding or DNS pointing at the scanner). Can also be set via `oob_public_host` in the config file.
 - `-fresh`: start a clean assessment: clear the target's persisted engagement state (phase, executed tools, sitemap, findings) before running. Default behavior resumes the previous run.
 - `-replay <db-path>`: replay stored finding evidence against live targets and write `fire_starter_replay.md` (verdicts: unchanged/changed/unreachable/no-evidence). Requires no provider or model; mutually exclusive with `-target`.
+- `-mcp`: run as a Model Context Protocol (MCP) server over STDIO instead of the TUI, exposing the knowledge graph, sitemap, vulnerabilities, target state, and module execution as MCP tools (`tools/list`, `tools/call`; newline-delimited JSON-RPC 2.0). Without `-config` only loopback targets are accepted; with `-config` the allowed set is `ip_whitelist` plus the configured target's resolved IPs.
 
 ## TUI navigation
 
@@ -102,9 +119,9 @@ The workbench has five full-screen tabs — **Logs | Targets | Sitemap | Finding
 - `1`–`5` or `Tab` / `Shift+Tab`: switch tabs
 - `Up` / `Down` or `k` / `j`: scroll the focused pane or move the selection
 - `?`: toggle the full help overlay (any key dismisses it)
-- Logs: `f` cycles log category filters (`All`, `Modules`, `Agent`, `Errors`); `g` toggles collapsing tool execution summaries
+- Logs: `f` cycles log category filters (`All`, `Tools`, `Chat`, `Errors`); `g` toggles collapsing tool execution summaries
 - Targets: `m` reveals masked secrets in the inspector; `/` filters the target list
-- Sitemap: `Space` / `l` expands, `h` collapses or jumps to the parent, `x` cycles status filters (`All`, `No 3xx`, `No 4xx+`), `t` cycles targets
+- Sitemap: `Space` / `l` / `Enter` / `→` expands, `h` collapses or jumps to the parent, `x` cycles status filters (`All`, `No 3xx`, `No 4xx+`), `t` cycles targets
 - Findings: `s` cycles finding status filters
 - `q` or `Ctrl+C`: quit
 
@@ -125,6 +142,10 @@ Example config:
   "max_iters": 50,
   "verbose": false,
   "efficiency_mode": true,
+  "db_path": "fire_starter.db",
+  "tls_skip_verify": false,
+  "oob_public_host": "",
+  "fresh_run": false,
   "ip_whitelist": [
     "192.168.1.100",
     "192.168.1.101"
@@ -144,24 +165,31 @@ Notes:
 - CLI flags override config values.
 - `max_iterations` is still accepted as a legacy alias for `max_iters` when loading JSON.
 - If `ip_whitelist` is empty, discovery is not IP-restricted.
+- `db_path`, `tls_skip_verify`, `oob_public_host`, and `fresh_run` are the config-file counterparts of the run behaviors above; explicit flags override config values.
 
 ## Runtime outputs
 
 When an engagement runs successfully, Fire Starter writes:
 
-- `fire_starter_report.md`: final markdown report plus a knowledge graph dump
-- `fire_starter.db`: SQLite database containing vulnerability records and execution logs
+- `fire_starter_report.md`: final markdown report — confirmed vulnerabilities, a separate informational findings section, and a redacted knowledge graph dump
+- `fire_starter.db`: SQLite database (schema version 8) with vulnerability lifecycle records, execution logs, per-target engagement state (phase, executed tools, credentials, port/service banners, site map), and executed-payload dedupe
+- `fire_starter_findings.json` and `fire_starter_findings.sarif`: machine-readable exports written when at least one confirmed or informational finding exists; the JSON includes full unredacted PoC evidence, the SARIF maps critical/high → `error`, medium/low → `warning`, else `note`
+- `fire_starter_replay.md`: replay-mode verdict report (only with `-replay`)
+
+All run artifacts are written with 0600 permissions.
 
 Confirmed module-level proof-of-concept data is carried into vulnerability logging so technical evidence can be retained separately from the final narrative report. Vulnerability lifecycle is tracked as `candidate`, `confirmed`, `disproven`, or `informational`, with severity tracked separately as `critical`, `high`, `medium`, `low`, `informational`, or `unknown`; only `confirmed` records are treated as vulnerabilities in the main section of the final report, while `informational` records are always appended in a separate section.
 
 ## Architecture at a glance
 
 1. `cmd/fire_starter/main.go` parses flags, loads config, and starts the TUI.
-2. `src/agent/workflow.go` initializes the provider, orchestrates targets, manages session cookie state, and spawns helper sub-agents for candidate verification.
+2. `src/agent/workflow.go` initializes the provider, orchestrates targets, manages session cookie state, restores persisted target state at startup (cleared by `-fresh`), and spawns helper sub-agents for candidate verification.
 3. `src/matrix/tool_registry.go` exposes tools from the decision matrix.
 4. `src/matrix/real_executor.go` maps techniques to registered module factories in `src/modules/core`.
 5. `src/matrix/knowledge_graph.go` aggregates execution results, extracted intelligence, session credentials, and vulnerability evidence.
 6. `src/matrix/db.go` provides SQLite backend persistence for vulnerability lifecycle states and execution logs.
+7. `src/agent/replay.go` re-executes stored PoC evidence in replay mode.
+8. `src/mcp/mcp_server.go` exposes modules and engagement state to MCP clients over STDIO JSON-RPC.
 
 ## Module development
 
@@ -196,6 +224,7 @@ CI also runs `golangci-lint` with Go `1.26.2`.
 - `docs/test.md`: verification workflow
 - `docs/building_modules.md`: module authoring guide
 - `docs/agent_data_flow_diagram.md`: orchestration and data flow overview
+- `docs/notes.md`: internal code-review notes
 - `CONTRIBUTING.md`: contribution expectations
 - `SECURITY.md`: vulnerability reporting policy
 

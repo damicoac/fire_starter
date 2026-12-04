@@ -12,6 +12,8 @@ Fire Starter loads executable techniques through the module registry in `src/mod
 2. Create a Go implementation in `src/modules/core/`.
 3. Register the technique with `RegisterModule(...)`.
 4. Accept payload input through helpers such as `PayloadString` and `PayloadInt`.
+   - `PayloadString` trims whitespace and falls back when the key is missing, nil, empty, or non-string.
+   - `PayloadInt` accepts `int`/`int64`/`int32`/`uint`/`json.Number`/`float64` (clamped to the int32 range) and numeric strings; anything else falls back.
 5. Return structured results from `Execute(ctx)`.
 6. Add `_test.go` coverage for the new factory and execution behavior.
 
@@ -32,7 +34,17 @@ type ExecutableModule interface {
 }
 ```
 
+```go
+// Optional capability interfaces — the executor type-asserts these after
+// factory construction:
+type SessionAware interface{ SetCookies(cookies string) }        // session cookie injection
+type PoCProvider interface{ GetPoCs() []ProofOfConcept }         // PoC harvest
+type ThreadConfigurable interface{ SetThreads(count int) }       // parallelism
+```
+
 Most modules wrap a concrete struct inside `ModuleWrapper`, which gives the executor a uniform interface.
+
+`RegisterModule` trims and lowercases the technique key and panics on duplicate registration. Lookup is `GetModuleFactory(technique)`, and `RegisteredModuleTechniques()` backs a startup drift check that hard-fails when `decisions.json` and the registry disagree — a new technique must land in both places in the same change.
 
 ## Recommended implementation pattern
 
@@ -82,6 +94,8 @@ If a module confirms a finding, record technical evidence through the base modul
 m.RecordPoC(req, bodyBytes, "Finding description")
 ```
 
+`RecordPoC(req, bodyBytes, description)` renders the request as a curl command in the evidence trail. For response-body evidence, use `RecordFullPoC(description, request, response, statusCode)`, which caps the stored response at `MaxPoCResponseBytes` (8 KB).
+
 The knowledge graph and vulnerability logging pipeline first stores module signals as `candidate` records. Helper validation must resolve each candidate before reporting: `confirmed` records become report findings with a separate severity, `informational` records are appended separately, and `disproven` records are retained as tested-but-not-reportable evidence.
 
 ## Testing guidance
@@ -105,4 +119,4 @@ go test ./...
 - Keep modules focused on one technique.
 - Prefer structured result objects over large free-form strings.
 - Reuse shared helpers from `BaseModule` and `registry.go` instead of re-implementing parsing logic.
-- Consider utilizing `assessment_confidence.go` helpers for scoring confidence to eliminate false positives before recording findings.
+- Consider utilizing `assessment_confidence.go` helpers for scoring confidence to eliminate false positives before recording findings. `EvaluateDifferentialEvidence(trueBody, falseBody, baseBody, hasBaseline)` returns an `EvidenceTier` of `EvidenceConfirmed`, `EvidenceStrong`, or `EvidenceWeak`.

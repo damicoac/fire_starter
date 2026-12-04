@@ -61,6 +61,18 @@ Tests cover behavior such as:
 
 Module tests validate representative detection and execution paths across the built-in technique set.
 
+### Replay (`src/agent/replay_test.go`)
+
+Tests cover replay verdict classification (`unchanged`, `changed`, `unreachable`, `no-evidence`) and the egress guard.
+
+### MCP server (`src/mcp/mcp_test.go`)
+
+Tests cover JSON-RPC request handling and the connection scope guard.
+
+### TUI (`src/tui/model_test.go`)
+
+Tests cover tab switching, log/status filters, and secrets masking.
+
 ## 5. Manual smoke test
 
 Run a short engagement:
@@ -93,6 +105,7 @@ When docs or website content changes, verify that:
 - Commands reference `./cmd/fire_starter`.
 - Flag names match `cmd/fire_starter/main.go`.
 - Config examples include current fields such as `efficiency_mode` and `target_domains` when relevant.
-- Output artifact names match the code: `fire_starter_report.md` and `fire_starter.db`.
+- Output artifact names match the code: `fire_starter_report.md`, `fire_starter.db`, `fire_starter_replay.md`, `fire_starter_findings.json`, and `fire_starter_findings.sarif`.
 - Module-development docs reference `src/modules/core`, not unsupported runtime paths.
+- TUI tab names and filter labels match `src/tui/model.go`.
 - Website copy matches the current CLI-first architecture.

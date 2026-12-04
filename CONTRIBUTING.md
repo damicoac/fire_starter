@@ -16,9 +16,11 @@ Thanks for contributing.
 - `src/agent`: orchestration, config loading, provider initialization, report generation
 - `src/matrix`: decision matrix, tool registry, execution routing, knowledge graph, SQLite persistence
 - `src/modules/core`: built-in security testing modules and shared module helpers
+- `src/mcp`: MCP STDIO server exposing modules and engagement state to MCP clients
 - `src/tui`: Bubble Tea terminal interface
 - `docs/`: user and developer documentation
 - `website/`: static project marketing site
+- `operation/`: example agent configuration (`agent_config.example.json`)
 
 ## Adding or changing a module
 
@@ -36,6 +38,7 @@ If behavior, flags, outputs, or module workflows change, update the matching doc
 - `docs/quick_start.md`
 - `docs/building_modules.md`
 - `docs/test.md`
+- `docs/agent_data_flow_diagram.md`
 - `website/index.html` when the public project description changes
 
 ## Pull requests

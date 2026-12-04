@@ -39,11 +39,11 @@ The codebase has evolved from a streamable HTTP server concept into a CLI-first 
 2. **Documentation drift (fixed in this pass)**
    - Legacy references to `./src/http-server` were outdated.
 
-3. **Large switch-based dispatcher maintenance cost**
-   - `src/matrix/real_executor.go` has many technique-specific branches; future growth will increase complexity and merge friction.
+3. **Dispatcher maintenance cost (updated)**
+   - Technique dispatch is registry-driven (`GetModuleFactory` in `src/matrix/real_executor.go`); growth cost now sits in decisions.json/registry alignment rather than executor branches.
 
 4. **Technique naming strictness**
-   - Dispatch relies on exact normalized technique strings; matrix changes can silently route to default behavior if not aligned.
+   - Dispatch relies on exact normalized technique strings; matrix changes can silently route to default behavior if not aligned. Misalignment no longer routes silently — startup catalog-drift validation fails fast (`src/agent/workflow.go`).
 
 ## Deferred design note: narrower auth retry path
 

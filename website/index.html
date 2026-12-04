@@ -149,7 +149,7 @@
                         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
                     </div>
                     <h3>Know what ran—and what it found.</h3>
-                    <p>Watch tool execution and discovered targets in the terminal. A completed assessment leaves a readable report and a local evidence database, giving your team both the summary and the details behind it.</p>
+                    <p>Follow the investigation in a five-tab terminal workbench — execution logs, targets, site map, findings, and the final report. A completed assessment also leaves machine-readable exports and a local evidence database, giving your team both the summary and the details behind it.</p>
                 </div>
             </div>
         </section>
@@ -268,7 +268,7 @@
             <div class="section-header">
                 <span class="section-tag">What it tests</span>
                 <h2 class="section-title">Look beyond the bugs your functional tests catch.</h2>
-                <p class="section-subtitle">Challenge access controls, untrusted inputs, sessions, and exposed services with built-in security checks. The agent selects techniques based on the target and available context.</p>
+                <p class="section-subtitle">Challenge access controls, untrusted inputs, sessions, and exposed services with 55 built-in techniques. The agent selects techniques based on the target and available context.</p>
             </div>
 
             <div class="coverage-layout">
@@ -310,6 +310,26 @@
                             <li>OpenAPI/Swagger spec discovery with endpoint inventory</li>
                         </ul>
                     </div>
+                    <div class="coverage-card">
+                        <h4>Injection and document abuse</h4>
+                        <ul>
+                            <li>SSTI, SSI, and XXE probes</li>
+                            <li>Reflected and DOM-based XSS plus CSRF on state-changing endpoints</li>
+                            <li>CRLF injection, open redirect, and path traversal</li>
+                            <li>Insecure deserialization and SSRF with out-of-band callback detection</li>
+                        </ul>
+                    </div>
+                    <div class="coverage-card">
+                        <h4>Auth flows, sessions &amp; resilience</h4>
+                        <ul>
+                            <li>OAuth and SAML misconfiguration testing</li>
+                            <li>MFA bypass, session fixation, and password spraying</li>
+                            <li>Race condition and websocket probing</li>
+                            <li>Sensitive data exposure, error message analysis, and threat monitoring</li>
+                            <li>Cloud storage fuzzing, unrestricted file upload, and robustness fuzzing</li>
+                            <li>Cross-target credential testing and post-auth surface enumeration</li>
+                        </ul>
+                    </div>
                 </div>
             </div>
         </section>
@@ -318,8 +338,8 @@
             <div class="section-header">
                 <span class="section-tag">What you take back to the team</span>
                 <h2 class="section-title">A report to share. Evidence to investigate.</h2>
-                <p class="section-subtitle">Share the Markdown summary to explain the findings. Use the local SQLite records to inspect execution history and technical evidence. You do not have to reconstruct the investigation from terminal scrollback.</p>
-                <p class="product-note">Illustrative output below; simplified sample data, not a captured assessment or database schema reference.</p>
+                <p class="section-subtitle">Share the Markdown summary to explain the findings. Use the local SQLite records to inspect execution history and technical evidence. You do not have to reconstruct the investigation from terminal scrollback. Machine-readable <code>fire_starter_findings.json</code> and <code>fire_starter_findings.sarif</code> exports slot into existing tooling, and <code>-replay</code> re-checks stored evidence against a live target without a model.</p>
+                <p class="product-note">Illustrative output below; simplified sample data, not a captured assessment.</p>
             </div>
 
             <div class="reports-grid">
@@ -354,8 +374,8 @@
                     </div>
                     <div class="report-markdown">
 <pre style="background: transparent; border: none; padding: 0; color: #f8fafc;"><code style="color: #61afef;"><span style="color: #7f848e;">-- Vulnerabilities Table Schema & Records</span>
-<span style="color: #c678dd;">SELECT</span> domain, finding, status, severity 
-<span style="color: #c678dd;">FROM</span> vulnerability_records;
+<span style="color: #c678dd;">SELECT</span> target_domain, finding, status, severity 
+<span style="color: #c678dd;">FROM</span> vuln;
 
 <span style="color: #98c379;">api.internal</span> | BOLA            | <span style="color: #98c379;">confirmed</span>     | <span style="color: #e5c07b;">high</span>
 <span style="color: #98c379;">app.internal</span> | Mass Assignment | <span style="color: #98c379;">confirmed</span>     | <span style="color: #e5c07b;">medium</span>
@@ -363,7 +383,7 @@
 <span style="color: #98c379;">app.internal</span> | JWT Key Confus. | <span style="color: #e06c75;">disproven</span>     | <span style="color: #7f848e;">none</span>
 
 <span style="color: #7f848e;">-- Execution Log Audit Trail</span>
-<span style="color: #c678dd;">SELECT</span> timestamp, category, text <span style="color: #c678dd;">FROM</span> execution_logs;</code></pre>
+<span style="color: #c678dd;">SELECT</span> date_time, target_domain, json_output <span style="color: #c678dd;">FROM</span> execution_log;</code></pre>
                     </div>
                 </div>
             </div>
@@ -396,7 +416,7 @@
             <div class="tech-architecture" style="grid-template-columns: 1fr;">
                 <div class="tech-details">
                     <h3>Architecture overview</h3>
-                    <p>Flags and config are loaded in <code>cmd/fire_starter/main.go</code>. The agent workflow in <code>src/agent/workflow.go</code> initializes the provider, scores tools, manages target progression, and drives helper sub-agents. The executor in <code>src/matrix/real_executor.go</code> resolves techniques to registered module factories under <code>src/modules/core</code>, while <code>src/matrix/knowledge_graph.go</code> and <code>src/matrix/db.go</code> retain evidence and manage vulnerability lifecycles in <code>fire_starter.db</code>.</p>
+                    <p>Flags and config are loaded in <code>cmd/fire_starter/main.go</code>. The agent workflow in <code>src/agent/workflow.go</code> initializes the provider, scores tools, manages target progression, and drives helper sub-agents. The executor in <code>src/matrix/real_executor.go</code> resolves techniques to registered module factories under <code>src/modules/core</code>, while <code>src/matrix/knowledge_graph.go</code> and <code>src/matrix/db.go</code> retain evidence and manage vulnerability lifecycles in <code>fire_starter.db</code>. The Bubble Tea workbench lives in <code>src/tui</code>; <code>src/mcp</code> optionally exposes the same modules and engagement state to MCP clients over STDIO.</p>
                     
                     <h4 class="tech-steps-title">Adding a new built-in check</h4>
                     <p class="tech-steps-intro">Current runtime support is centered on the built-in registry in <code>src/modules/core</code>.</p>
