@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"fire_starter/src/agent"
+	"fire_starter/src/api"
 )
 
 // fakeStopper records Close calls; closeFn (if set) runs once before

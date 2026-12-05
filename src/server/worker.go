@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"fire_starter/src/agent"
+	"fire_starter/src/api"
 	"fire_starter/src/matrix"
 	"github.com/charmbracelet/log"
 )

@@ -22,20 +22,9 @@ import (
 	"github.com/charmbracelet/log"
 )
 
-func main() {
-	configPath := flag.String("config", "", "Path to JSON config file")
-	target := flag.String("target", "", "Target IP or URL to test")
-	provider := flag.String("provider", "", "LLM provider (openai, anthropic, gemini, local)")
-	modelName := flag.String("model", "", "Model ID to use")
-	baseURL := flag.String("base-url", "", "Custom base URL for the provider")
-	maxIters := flag.Int("max-iters", 0, "Maximum execution loop iterations")
-	verbose := flag.Bool("verbose", false, "Enable verbose logging")
-	efficiency := flag.Bool("efficiency", true, "Enable efficiency mode to skip low value targets (default true, use -efficiency=false to disable)")
-	mcpMode := flag.Bool("mcp", false, "Run in Model Context Protocol (MCP) server mode via STDIO")
-	insecureTLS := flag.Bool("insecure-tls", false, "Skip TLS certificate verification (for self-signed lab endpoints only)")
-	oobHost := flag.String("oob-host", "", "Public host[:port] of this scanner reachable by targets for out-of-band (OOB) callbacks; required for remote blind OOB testing")
-	fresh := flag.Bool("fresh", false, "start a clean assessment: clear persisted engagement state (phase, tools, sitemap, findings) for the target before running")
-	replayPath := flag.String("replay", "", "Path to a findings SQLite DB; re-issue stored PoC requests and report which findings still reproduce (no LLM required)")
+// CLI flags live at package scope so applyFlagOverrides (and the replay
+// branch) can read them directly.
+var (
 	configPath  = flag.String("config", "", "Path to JSON config file")
 	target      = flag.String("target", "", "Target IP or URL to test")
 	provider    = flag.String("provider", "", "LLM provider (openai, anthropic, gemini, local)")
@@ -45,6 +34,16 @@ func main() {
 	verbose     = flag.Bool("verbose", false, "Enable verbose logging")
 	efficiency  = flag.Bool("efficiency", true, "Enable efficiency mode to skip low value targets (default true, use -efficiency=false to disable)")
 	mcpMode     = flag.Bool("mcp", false, "Run in Model Context Protocol (MCP) server mode via STDIO")
+	insecureTLS = flag.Bool("insecure-tls", false, "Skip TLS certificate verification (for self-signed lab endpoints only)")
+	oobHost     = flag.String("oob-host", "", "Public host[:port] of this scanner reachable by targets for out-of-band (OOB) callbacks; required for remote blind OOB testing")
+	fresh       = flag.Bool("fresh", false, "start a clean assessment: clear persisted engagement state (phase, tools, sitemap, findings) for the target before running")
+	replayPath  = flag.String("replay", "", "Path to a findings SQLite DB; re-issue stored PoC requests and report which findings still reproduce (no LLM required)")
+	serveMode   = flag.Bool("serve", false, "run the headless REST API server (no TUI)")
+	serveAddr   = flag.String("addr", "127.0.0.1:8765", "listen address for -serve (and the embedded API server's guard)")
+	serverURL   = flag.String("server", "", "drive a remote fire_starter API server from the TUI, e.g. http://127.0.0.1:8765")
+	apiToken    = flag.String("api-token", "", "API bearer token required for non-loopback binds (env: FIRE_STARTER_API_TOKEN)")
+	scanWorker  = flag.Bool("scan-worker", false, "internal: run one scan as a worker subprocess (used by the API server)")
+)
 
 func main() {
 	flag.Parse()

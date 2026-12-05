@@ -869,8 +869,15 @@ func (m Model) topBarView() string {
 	title := lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true).Render("🔥 Fire Starter")
 
 	var status string
-	if m.finished {
+	if m.selected != nil {
+		s := m.selected
+		glyph := lipgloss.NewStyle().Foreground(scanStatusColor(s.Status)).Render(scanGlyph(s.Status))
+		info := fmt.Sprintf("%s %s · %s", s.ID, s.Target, s.Status)
+		if elapsed := scanElapsed(*s); elapsed != "" {
+			info += " · " + elapsed
+		}
 		status = glyph + statusStyle.Render(" "+truncateEllipsis(info, max(20, m.width/2)))
+	} else if m.finished {
 		status = statusStyle.Render("Finished")
 	} else {
 		status = m.spinner.View() + statusStyle.Render(" Working…")
