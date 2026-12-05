@@ -106,7 +106,7 @@ func keyMsg(s string) tea.KeyMsg {
 func TestNumberKeysSwitchTabs(t *testing.T) {
 	m := seededModel(t)
 
-	for i, key := range []string{"1", "2", "3", "4", "5"} {
+	for i, key := range []string{"1", "2", "3", "4", "5", "6"} {
 		updated, _ := m.Update(keyMsg(key))
 		m = updated.(Model)
 		if m.activeTab != tab(i) {
@@ -123,17 +123,17 @@ func TestTabKeyCyclesTabs(t *testing.T) {
 
 	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
 	m = updated.(Model)
-	if m.activeTab != tabTargets {
-		t.Fatalf("tab: activeTab = %d, want %d", m.activeTab, tabTargets)
+	if m.activeTab != tabLogs {
+		t.Fatalf("tab: activeTab = %d, want %d", m.activeTab, tabLogs)
 	}
 
-	// Four more tabs wrap back to Logs.
-	for i := 0; i < 4; i++ {
+	// Five more tabs wrap back to Scans.
+	for i := 0; i < 5; i++ {
 		updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
 		m = updated.(Model)
 	}
-	if m.activeTab != tabLogs {
-		t.Fatalf("tab cycle: activeTab = %d, want %d", m.activeTab, tabLogs)
+	if m.activeTab != tabScans {
+		t.Fatalf("tab cycle: activeTab = %d, want %d", m.activeTab, tabScans)
 	}
 
 	// shift+tab wraps backwards to Report.
@@ -211,11 +211,11 @@ func TestViewPerTabSeededContent(t *testing.T) {
 		key      string
 		expected []string
 	}{
-		{"1", []string{"Execution Log", "startup line"}},
-		{"2", []string{"app.example.com", "Open Ports", "80, 443", "alice:••••••", "P ports"}},
-		{"3", []string{"Sitemap — target 1/1: app.example.com", "/"}},
-		{"4", []string{"Severity", "Confirmed SQL injection"}},
-		{"5", []string{noReportEmptyState}},
+		{"2", []string{"Execution Log", "startup line"}},
+		{"3", []string{"app.example.com", "Open Ports", "80, 443", "alice:••••••", "P ports"}},
+		{"4", []string{"Sitemap — target 1/1: app.example.com", "/"}},
+		{"5", []string{"Severity", "Confirmed SQL injection"}},
+		{"6", []string{noReportEmptyState}},
 	}
 	for _, tc := range cases {
 		updated, _ := m.Update(keyMsg(tc.key))
@@ -229,7 +229,7 @@ func TestViewPerTabSeededContent(t *testing.T) {
 	}
 
 	// Secrets stay masked until 'm' toggles reveal on the Targets tab.
-	updated, _ := m.Update(keyMsg("2"))
+	updated, _ := m.Update(keyMsg("3"))
 	m = updated.(Model)
 	updated, _ = m.Update(keyMsg("m"))
 	m = updated.(Model)
@@ -247,10 +247,10 @@ func TestViewPerTabEmptyStates(t *testing.T) {
 		key  string
 		want string
 	}{
-		{"2", noTargetsEmptyState},
-		{"3", noSitemapEmptyState},
-		{"4", noFindingsEmptyState},
-		{"5", noReportEmptyState},
+		{"3", noTargetsEmptyState},
+		{"4", noSitemapEmptyState},
+		{"5", noFindingsEmptyState},
+		{"6", noReportEmptyState},
 	}
 	for _, tc := range cases {
 		updated, _ := m.Update(keyMsg(tc.key))
@@ -266,7 +266,7 @@ func TestAgentFinishedRendersReport(t *testing.T) {
 	updated, _ := m.Update(AgentFinishedMsg{Report: "# Engagement Done\n\nsummary text"})
 	m = updated.(Model)
 
-	updated, _ = m.Update(keyMsg("5"))
+	updated, _ = m.Update(keyMsg("6"))
 	m = updated.(Model)
 	view := m.View()
 	if !strings.Contains(view, "Engagement Done") {
@@ -274,7 +274,7 @@ func TestAgentFinishedRendersReport(t *testing.T) {
 	}
 
 	// The final report is also appended to the logs.
-	updated, _ = m.Update(keyMsg("1"))
+	updated, _ = m.Update(keyMsg("2"))
 	m = updated.(Model)
 	if view := m.View(); !strings.Contains(view, "Final Report") {
 		t.Fatalf("logs tab missing final report entry:\n%s", view)
@@ -297,8 +297,8 @@ func TestTabBarClickSwitchesTabs(t *testing.T) {
 		Y:      m.height - 2,
 	}))
 	m = updated.(Model)
-	if m.activeTab != tabTargets {
-		t.Fatalf("tab bar click: activeTab = %d, want %d", m.activeTab, tabTargets)
+	if m.activeTab != tabLogs {
+		t.Fatalf("tab bar click: activeTab = %d, want %d", m.activeTab, tabLogs)
 	}
 }
 
@@ -340,7 +340,7 @@ func TestLogFilterAndGroupKeysAreGlobal(t *testing.T) {
 	m := seededModel(t)
 
 	// f cycles the log filter while another tab is active.
-	updated, _ := m.Update(keyMsg("3")) // sitemap
+	updated, _ := m.Update(keyMsg("4")) // sitemap
 	m = updated.(Model)
 	updated, _ = m.Update(keyMsg("f"))
 	m = updated.(Model)
@@ -356,7 +356,7 @@ func TestLogFilterAndGroupKeysAreGlobal(t *testing.T) {
 	}
 
 	// The logs pane reflects both states once its tab is active again.
-	updated, _ = m.Update(keyMsg("1"))
+	updated, _ = m.Update(keyMsg("2"))
 	m = updated.(Model)
 	view := m.View()
 	if !strings.Contains(view, "filter: Tools") {
@@ -373,7 +373,12 @@ func TestShortHelpShowsLogHints(t *testing.T) {
 	if !strings.Contains(view, "log filter") {
 		t.Errorf("footer missing f hint:\n%s", view)
 	}
-	if !strings.Contains(view, "group summaries") {
-		t.Errorf("footer missing g hint:\n%s", view)
+
+	// The grouping hint lives in the full-help overlay to keep the footer
+	// line inside ~100 columns.
+	updated, _ := m.Update(keyMsg("?"))
+	m = updated.(Model)
+	if view := m.View(); !strings.Contains(view, "group summaries") {
+		t.Errorf("full help overlay missing g hint:\n%s", view)
 	}
 }

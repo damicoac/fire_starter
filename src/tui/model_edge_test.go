@@ -31,7 +31,7 @@ func TestResizeTinyTerminal(t *testing.T) {
 	}
 	// All tabs render at exactly size.Height (no clamp-eaten rows) and
 	// without crashing at a tiny size.
-	for _, key := range []string{"1", "2", "3", "4", "5"} {
+	for _, key := range []string{"1", "2", "3", "4", "5", "6"} {
 		updated, _ := m.Update(keyMsg(key))
 		m = updated.(Model)
 		view := m.View()
@@ -48,12 +48,12 @@ func TestResizeTinyTerminal(t *testing.T) {
 	// or the help line.
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 30, Height: 8})
 	m = updated.(Model)
-	updated, _ = m.Update(keyMsg("2"))
+	updated, _ = m.Update(keyMsg("3"))
 	m = updated.(Model)
 	view := m.View()
 	for _, expected := range []string{"Report", "quit"} {
 		if !strings.Contains(view, expected) {
-			t.Fatalf("tab 2 at 30x8 lost %q:\n%s", expected, view)
+			t.Fatalf("tab 3 at 30x8 lost %q:\n%s", expected, view)
 		}
 	}
 	// Both panes must close their bottom borders on the same row.
@@ -64,13 +64,13 @@ func TestResizeTinyTerminal(t *testing.T) {
 		}
 	}
 	if pairs != 1 {
-		t.Fatalf("tab 2 at 30x8: %d rows with paired bottom borders, want 1:\n%s", pairs, view)
+		t.Fatalf("tab 3 at 30x8: %d rows with paired bottom borders, want 1:\n%s", pairs, view)
 	}
 }
 
 func TestFindingsFilterWithCursorBeyondFilteredRows(t *testing.T) {
 	m := seededModel(t)
-	updated, _ := m.Update(keyMsg("4"))
+	updated, _ := m.Update(keyMsg("5"))
 	m = updated.(Model)
 
 	// Move the table cursor to the last row, then cycle the status filter to
@@ -99,7 +99,7 @@ func TestKGUpdateShrinkingTargetsClampsSelections(t *testing.T) {
 	m = updated.(Model)
 	updated, _ = m.Update(KGUpdateMsg{Data: twoTargets})
 	m = updated.(Model)
-	updated, _ = m.Update(keyMsg("2"))
+	updated, _ = m.Update(keyMsg("3"))
 	m = updated.(Model)
 	updated, _ = m.Update(keyMsg("j"))
 	m = updated.(Model)
@@ -120,8 +120,8 @@ func TestKGUpdateShrinkingTargetsClampsSelections(t *testing.T) {
 	if m.site.targetIdx != 0 {
 		t.Fatalf("site targetIdx after shrink = %d, want 0", m.site.targetIdx)
 	}
-	for _, key := range []string{"2", "3", "4"} {
-		updated, _ = m.Update(keyMsg(key))
+	for _, key := range []string{"3", "4", "5"} {
+		updated, _ := m.Update(keyMsg(key))
 		m = updated.(Model)
 		_ = m.View()
 	}
@@ -129,7 +129,7 @@ func TestKGUpdateShrinkingTargetsClampsSelections(t *testing.T) {
 
 func TestSecretsMaskRestoredAfterToggleOff(t *testing.T) {
 	m := seededModel(t)
-	updated, _ := m.Update(keyMsg("2"))
+	updated, _ := m.Update(keyMsg("3"))
 	m = updated.(Model)
 	updated, _ = m.Update(keyMsg("m"))
 	m = updated.(Model)
@@ -147,7 +147,7 @@ func TestSecretsMaskRestoredAfterToggleOff(t *testing.T) {
 func TestTabAtRejectsNonTabBarRows(t *testing.T) {
 	m := seededModel(t)
 	if _, ok := m.tabAt(0, m.height-2); !ok {
-		t.Fatalf("click on first segment should hit tabLogs")
+		t.Fatalf("click on first segment should hit tabScans")
 	}
 	if _, ok := m.tabAt(0, 0); ok {
 		t.Fatalf("click on the top bar row must not switch tabs")
@@ -166,7 +166,7 @@ func TestLogsArrivingOnOtherTabsAreNotLost(t *testing.T) {
 	if strings.Contains(m.View(), "arrived while away") {
 		t.Fatalf("log line rendered on a non-logs tab")
 	}
-	updated, _ = m.Update(keyMsg("1"))
+	updated, _ = m.Update(keyMsg("2"))
 	m = updated.(Model)
 	if !strings.Contains(m.View(), "arrived while away") {
 		t.Fatalf("log line lost after switching back to logs:\n%s", m.View())
@@ -175,7 +175,7 @@ func TestLogsArrivingOnOtherTabsAreNotLost(t *testing.T) {
 
 func TestViewHeightInvariantPerTab(t *testing.T) {
 	m := seededModel(t)
-	for _, key := range []string{"1", "2", "3", "4", "5"} {
+	for _, key := range []string{"1", "2", "3", "4", "5", "6"} {
 		updated, _ := m.Update(keyMsg(key))
 		m = updated.(Model)
 		view := m.View()
@@ -229,7 +229,7 @@ func TestTopBarNeverExceedsTerminalWidth(t *testing.T) {
 
 func TestTabBarClickFromFindingsTab(t *testing.T) {
 	m := seededModel(t)
-	updated, _ := m.Update(keyMsg("4"))
+	updated, _ := m.Update(keyMsg("5"))
 	m = updated.(Model)
 
 	x := lipgloss.Width(m.tabBarSegments()[0]) + 3
@@ -241,14 +241,14 @@ func TestTabBarClickFromFindingsTab(t *testing.T) {
 		Y:      m.height - 2,
 	}))
 	m = updated.(Model)
-	if m.activeTab != tabTargets {
-		t.Fatalf("tab bar click from findings: activeTab = %d, want %d", m.activeTab, tabTargets)
+	if m.activeTab != tabLogs {
+		t.Fatalf("tab bar click from findings: activeTab = %d, want %d", m.activeTab, tabLogs)
 	}
 }
 
 func TestDoubleResizePreservesFindingsCursor(t *testing.T) {
 	m := seededModel(t)
-	updated, _ := m.Update(keyMsg("4"))
+	updated, _ := m.Update(keyMsg("5"))
 	m = updated.(Model)
 	updated, _ = m.Update(keyMsg("j"))
 	m = updated.(Model)
@@ -315,14 +315,14 @@ func TestTargetsPaneClosesWithManyTargets(t *testing.T) {
 	m = updated.(Model)
 	updated, _ = m.Update(KGUpdateMsg{Data: kgJSONFor(targets)})
 	m = updated.(Model)
-	updated, _ = m.Update(keyMsg("2"))
+	updated, _ = m.Update(keyMsg("3"))
 	m = updated.(Model)
 
 	view := m.View()
 	if h := lipgloss.Height(view); h != m.height {
 		t.Fatalf("targets view height = %d, want %d:\n%s", h, m.height, view)
 	}
-	for _, expected := range []string{"5 Report", "quit", "P ports"} {
+	for _, expected := range []string{"6 Report", "quit", "P ports"} {
 		if !strings.Contains(view, expected) {
 			t.Fatalf("targets view missing %q:\n%s", expected, view)
 		}
@@ -360,7 +360,7 @@ func TestLongTokensStayWithinViewport(t *testing.T) {
 	updated, _ = m.Update(AgentFinishedMsg{Report: "## Long\n\n" + longToken})
 	m = updated.(Model)
 
-	for _, key := range []string{"1", "2", "4", "5"} {
+	for _, key := range []string{"2", "3", "5", "6"} {
 		updated, _ := m.Update(keyMsg(key))
 		m = updated.(Model)
 		view := m.View()

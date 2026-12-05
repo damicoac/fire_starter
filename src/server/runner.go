@@ -1,0 +1,139 @@
+package server
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"fire_starter/src/agent"
+	"github.com/charmbracelet/log"
+)
+
+// scanRunner spawns one scan and returns a Closer that stops it
+// (SIGTERM, grace, SIGKILL). The production implementation execs a
+// -scan-worker subprocess of this binary; tests substitute a fake.
+type scanRunner interface {
+	start(ctx context.Context, cfg agent.Config, emit func(api.WorkerEvent)) (io.Closer, error)
+}
+
+// subprocessRunner runs the worker subprocess of the server's own binary.
+// The worker inherits the server's CWD (decision files, SQLite paths).
+type subprocessRunner struct {
+	self string
+}
+
+func (r subprocessRunner) start(_ context.Context, cfg agent.Config, emit func(api.WorkerEvent)) (io.Closer, error) {
+	cfgJSON, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("marshal config: %w", err)
+	}
+	tmp, err := os.CreateTemp("", "fire-starter-scan-*.json")
+	if err != nil {
+		return nil, fmt.Errorf("create config temp file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(cfgJSON); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return nil, fmt.Errorf("write config temp file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpPath)
+		return nil, fmt.Errorf("close config temp file: %w", err)
+	}
+
+	cmd := exec.Command(r.self, "-scan-worker", "-config", tmpPath)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		os.Remove(tmpPath)
+		return nil, fmt.Errorf("worker stdout pipe: %w", err)
+	}
+	// Worker stderr (charm log, stray prints) goes to the server's own
+	// stderr for operator visibility.
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		os.Remove(tmpPath)
+		return nil, fmt.Errorf("start worker: %w", err)
+	}
+
+	waitDone := make(chan struct{})
+	stopper := &processStopper{cmd: cmd, tmpPath: tmpPath, waitDone: waitDone}
+
+	go func() {
+		defer close(waitDone)
+		defer os.Remove(tmpPath)
+		r.pumpStdout(cmd, stdout, emit)
+	}()
+	return stopper, nil
+}
+
+// pumpStdout decodes the worker protocol until the process exits, then
+// synthesizes an error event if the worker died without a terminal event.
+func (r subprocessRunner) pumpStdout(cmd *exec.Cmd, stdout io.Reader, emit func(api.WorkerEvent)) {
+	scanner := bufio.NewScanner(stdout)
+	// KG snapshots are single-line JSON and can be large; debounce keeps
+	// them bounded but stay generous.
+	scanner.Buffer(make([]byte, 0, 64*1024), 32*1024*1024)
+
+	terminated := false
+	for scanner.Scan() {
+		var ev api.WorkerEvent
+		if err := json.Unmarshal(scanner.Bytes(), &ev); err != nil {
+			// Stray module print leaked into the protocol stream: log it
+			// server-side with the scan worker pid and skip the line.
+			log.Warnf("scan worker (pid %d): non-protocol stdout: %s", cmd.Process.Pid, strings.TrimSpace(scanner.Text()))
+			continue
+		}
+		if ev.Type == api.EventFinished || ev.Type == api.EventError {
+			terminated = true
+		}
+		emit(ev)
+	}
+	waitErr := cmd.Wait()
+	if !terminated {
+		detail := "exit status unknown"
+		if waitErr != nil {
+			detail = waitErr.Error()
+		} else {
+			detail = fmt.Sprintf("exit code %d", cmd.ProcessState.ExitCode())
+		}
+		emit(api.WorkerEvent{Type: api.EventError, Error: "worker exited without terminal event: " + detail})
+	}
+}
+
+// processStopper stops the worker: SIGTERM, stopGrace to exit, then SIGKILL.
+type processStopper struct {
+	cmd      *exec.Cmd
+	tmpPath  string
+	waitDone chan struct{} // closed by the stdout monitor after Wait
+	once     sync.Once
+}
+
+func (p *processStopper) signal(sig syscall.Signal) {
+	if p.cmd.Process == nil {
+		return
+	}
+	_ = p.cmd.Process.Signal(sig)
+}
+
+// Close is idempotent and blocks until the process is reaped.
+func (p *processStopper) Close() error {
+	p.once.Do(func() {
+		p.signal(syscall.SIGTERM)
+		select {
+		case <-p.waitDone:
+		case <-time.After(stopGrace):
+			p.signal(syscall.SIGKILL)
+			<-p.waitDone
+		}
+	})
+	return nil
+}

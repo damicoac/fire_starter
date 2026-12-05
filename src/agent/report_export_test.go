@@ -288,7 +288,7 @@ func TestWriteMachineReadableExports(t *testing.T) {
 		t.Fatalf("GetVulnerabilities failed: %v", err)
 	}
 
-	writeMachineReadableExports(vulns)
+	writeMachineReadableExports(vulns, ".")
 
 	jsonData, err := os.ReadFile("fire_starter_findings.json")
 	if err != nil {
@@ -338,7 +338,7 @@ func TestWriteMachineReadableExportsZeroVulns(t *testing.T) {
 	}
 	t.Chdir(t.TempDir())
 
-	writeMachineReadableExports(nil)
+	writeMachineReadableExports(nil, ".")
 
 	if _, err := os.Stat("fire_starter_findings.json"); !os.IsNotExist(err) {
 		t.Errorf("fire_starter_findings.json should not exist with zero findings (err=%v)", err)

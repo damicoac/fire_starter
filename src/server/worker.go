@@ -1,0 +1,80 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	stdlog "log"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"fire_starter/src/agent"
+	"fire_starter/src/matrix"
+	"github.com/charmbracelet/log"
+)
+
+// runAgent is the test seam for faking a scan without the real agent loop.
+var runAgent = agent.RunAgent
+
+// RunScanWorker is the -scan-worker entry point: it loads the config, reroutes
+// all log output into the worker protocol, and emits one JSON WorkerEvent per
+// line on out (os.Stdout in production). SIGINT/SIGTERM cancel the agent
+// context for a graceful stop. The process exits 0 after a finished event and
+// nonzero after an error event.
+func RunScanWorker(configPath string, out io.Writer) error {
+	cfg, err := agent.LoadConfig(configPath)
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+
+	emit := func(ev api.WorkerEvent) {
+		b, err := json.Marshal(ev)
+		if err != nil {
+			return
+		}
+		_, _ = out.Write(append(b, '\n'))
+	}
+
+	evw := &eventWriter{emit: emit}
+	log.SetOutput(evw)
+	stdlog.SetOutput(evw)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	onKG := func(kg *matrix.KnowledgeGraph) {
+		b, err := kg.ToJSONWithoutTestCases("")
+		if err != nil {
+			return
+		}
+		emit(api.WorkerEvent{Type: api.EventKG, Data: b})
+	}
+
+	result, err := runAgent(ctx, cfg.Target, cfg, onKG)
+	if err != nil {
+		emit(api.WorkerEvent{Type: api.EventError, Error: err.Error()})
+		return err
+	}
+	emit(api.WorkerEvent{Type: api.EventFinished, Report: result})
+	return nil
+}
+
+// eventWriter converts raw log output (charm logger, stdlib log, stray
+// module prints) into log WorkerEvents using the shared classification, so
+// worker logs render identically to in-process ones.
+type eventWriter struct {
+	emit func(api.WorkerEvent)
+}
+
+func (w *eventWriter) Write(p []byte) (int, error) {
+	for _, line := range strings.Split(string(p), "\n") {
+		text, ok := api.NormalizeLogLine(line)
+		if !ok {
+			continue
+		}
+		w.emit(api.WorkerEvent{Type: api.EventLog, Entry: api.ParseLogLine(text)})
+	}
+	return len(p), nil
+}

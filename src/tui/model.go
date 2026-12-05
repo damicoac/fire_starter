@@ -1,12 +1,15 @@
 package tui
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 
+	"fire_starter/src/api"
 	"fire_starter/src/matrix"
 
 	"github.com/charmbracelet/bubbles/help"
@@ -20,14 +23,17 @@ import (
 )
 
 type LogMsg struct {
+	Gen   int64 // stream generation; Update drops stale streams
 	Entry LogEntry
 }
 
 type AgentFinishedMsg struct {
+	Gen    int64 // stream generation; Update drops stale streams
 	Report string
 }
 
 type KGUpdateMsg struct {
+	Gen  int64 // stream generation; Update drops stale streams
 	Data []byte
 }
 
@@ -53,18 +59,19 @@ type KGTarget struct {
 	SiteMap *matrix.SiteMap `json:"site_map,omitempty"`
 }
 
-// tab identifies one of the five full-screen workbench tabs.
+// tab identifies one of the six full-screen workbench tabs.
 type tab int
 
 const (
-	tabLogs tab = iota
+	tabScans tab = iota
+	tabLogs
 	tabTargets
 	tabSitemap
 	tabFindings
 	tabReport
 )
 
-var tabLabels = [...]string{"1 Logs", "2 Targets", "3 Sitemap", "4 Findings", "5 Report"}
+var tabLabels = [...]string{"1 Scans", "2 Logs", "3 Targets", "4 Sitemap", "5 Findings", "6 Report"}
 
 type Model struct {
 	logsViewport         viewport.Model
@@ -96,9 +103,19 @@ type Model struct {
 	height               int
 	activeLogFilter      LogCategory
 	collapsedSummaries   bool
+	client               *Client // nil = not connected; all network cmds no-op
+	streamCh             chan tea.Msg
+	streamGen            int64
+	streamCancel         context.CancelFunc
+	scansList            list.Model
+	lastScans            []api.ScanSummary
+	selected             *api.ScanSummary
+	form                 *scanForm
+	reportMD             string
+	reportMissed         bool
 }
 
-func InitialModel() Model {
+func newBaseModel() Model {
 	s := spinner.New()
 	s.Spinner = spinner.Dot
 	s.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
@@ -121,11 +138,24 @@ func InitialModel() Model {
 		visibleLogs:        make([]string, 0),
 		activeLogFilter:    LogCategoryGeneral,
 		collapsedSummaries: true,
+		scansList:          newScansList(),
+		streamCh:           make(chan tea.Msg, 64),
 	}
 }
 
+// InitialModel returns the model without an API client (not connected).
+func InitialModel() Model { return NewAppModel(nil) }
+
+// NewAppModel builds the workbench model bound to an API client. A nil
+// client means "not connected": scans commands degrade to hints.
+func NewAppModel(c *Client) Model {
+	m := newBaseModel()
+	m.client = c
+	return m
+}
+
 func (m Model) Init() tea.Cmd {
-	return m.spinner.Tick
+	return tea.Batch(m.spinner.Tick, listenStream(m.streamCh), pollScansCmd(m.client))
 }
 
 func parseKG(data []byte, existingTargets []KGTarget) []KGTarget {
@@ -270,10 +300,15 @@ func (m Model) logFilterLabel() string {
 	}
 }
 
-// setTab activates a tab and refreshes its content.
-func (m *Model) setTab(t tab) {
+// setTab activates a tab and refreshes its content; it returns any command
+// the newly active tab needs (e.g. fetching the report for the Report tab).
+func (m *Model) setTab(t tab) []tea.Cmd {
 	m.activeTab = t
 	m.refreshTab()
+	if t == tabReport {
+		return []tea.Cmd{FetchReportCmd(m.client, m.selectedID(), m.streamGen)}
+	}
+	return nil
 }
 
 // refreshTab rebuilds the active tab's content pane.
@@ -282,6 +317,8 @@ func (m *Model) refreshTab() {
 		return
 	}
 	switch m.activeTab {
+	case tabScans:
+		// rows render live from the registry poll; nothing to rebuild
 	case tabLogs:
 		m.refreshLogs(false)
 	case tabTargets:
@@ -356,6 +393,9 @@ func (m *Model) resize(width, height int) {
 	m.inspectorViewport.Height = m.contentHeight
 	m.syncInspector()
 
+	// Scans: single full-width list.
+	m.scansList.SetSize(innerW, m.contentHeight-1)
+
 	// Sitemap: tree 60% / node detail 40%.
 	treeW := max(10, (width*60)/100-4)
 	detailW := max(10, width-(width*60)/100-4)
@@ -393,26 +433,44 @@ func (m *Model) handleKey(msg tea.KeyMsg) []tea.Cmd {
 		return nil
 	}
 
-	// While the targets filter is capturing input, keys type into the filter.
+	// The new-scan form is modal: it captures every key except esc
+	// (cancel) and ctrl+c (quit).
+	if m.form != nil {
+		switch msg.String() {
+		case "esc":
+			m.form = nil
+			return nil
+		case "ctrl+c":
+			return []tea.Cmd{tea.Quit}
+		}
+		if cfg, ok := m.form.update(msg); ok {
+			return []tea.Cmd{CreateScanCmd(m.client, cfg)}
+		}
+		return nil
+	}
+
+	// While a list filter is capturing input, keys type into the filter.
 	if m.activeTab == tabTargets && m.targetsList.FilterState() == list.Filtering {
 		var cmd tea.Cmd
 		m.targetsList, cmd = m.targetsList.Update(msg)
 		m.syncInspector()
 		return []tea.Cmd{cmd}
 	}
+	if m.activeTab == tabScans && m.scansList.FilterState() == list.Filtering {
+		var cmd tea.Cmd
+		m.scansList, cmd = m.scansList.Update(msg)
+		return []tea.Cmd{cmd}
+	}
 
 	switch msg.String() {
 	case "ctrl+c", "q":
 		return []tea.Cmd{tea.Quit}
-	case "1", "2", "3", "4", "5":
-		m.setTab(tab(msg.String()[0] - '1'))
-		return nil
+	case "1", "2", "3", "4", "5", "6":
+		return m.setTab(tab(msg.String()[0] - '1'))
 	case "tab":
-		m.setTab((m.activeTab + 1) % tab(len(tabLabels)))
-		return nil
+		return m.setTab((m.activeTab + 1) % tab(len(tabLabels)))
 	case "shift+tab":
-		m.setTab((m.activeTab + tab(len(tabLabels)) - 1) % tab(len(tabLabels)))
-		return nil
+		return m.setTab((m.activeTab + tab(len(tabLabels)) - 1) % tab(len(tabLabels)))
 	case "?":
 		m.showHelp = true
 		return nil
@@ -442,6 +500,32 @@ func (m *Model) handleKey(msg tea.KeyMsg) []tea.Cmd {
 	var cmds []tea.Cmd
 	var cmd tea.Cmd
 	switch m.activeTab {
+	case tabScans:
+		switch msg.String() {
+		case "n":
+			m.form = newScanForm(api.DefaultScanConfig())
+			return nil
+		case "r":
+			return []tea.Cmd{pollScansNowCmd(m.client)}
+		case "x":
+			if s, ok := m.selectedScan(); ok && s.Status == api.StatusRunning {
+				return []tea.Cmd{StopScanCmd(m.client, s.ID)}
+			}
+			return nil
+		case "d":
+			if s, ok := m.selectedScan(); ok && s.Status != api.StatusRunning {
+				return []tea.Cmd{DeleteScanCmd(m.client, s.ID)}
+			}
+			return nil
+		case "enter":
+			if s, ok := m.selectedScan(); ok {
+				return m.selectScan(s)
+			}
+			return nil
+		}
+		m.scansList, cmd = m.scansList.Update(msg)
+		cmds = append(cmds, cmd)
+
 	case tabLogs:
 		switch msg.String() {
 		case "up", "k":
@@ -514,7 +598,38 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.resize(msg.Width, msg.Height)
 
+	case StreamResetMsg:
+		cmds = append(cmds, m.listenStreamCmd())
+		if msg.Gen != m.streamGen {
+			return m, tea.Batch(cmds...)
+		}
+		// Full resync: clear all per-scan panes; the replay that follows
+		// this message repopulates them.
+		m.allLogs = make([]LogEntry, 0)
+		m.visibleLogs = nil
+		m.kgTargets = nil
+		m.site = newSiteTree(nil, m.site.width)
+		if cmd := m.targetsList.SetItems(nil); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		m.findingsTable.SetRows(nil)
+		m.finalReport = ""
+		m.reportMD = ""
+		m.reportMissed = false
+		m.finished = false
+		if m.ready {
+			m.refreshLogs(false)
+			m.refreshReport()
+			m.syncInspector()
+			m.syncNodeDetail()
+			m.syncFindingsDetail()
+		}
+
 	case LogMsg:
+		if msg.Gen != m.streamGen {
+			return m, m.listenStreamCmd()
+		}
+		cmds = append(cmds, m.listenStreamCmd())
 		const maxLogs = 2000
 		if len(m.allLogs) >= maxLogs {
 			copy(m.allLogs, m.allLogs[1:])
@@ -524,13 +639,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if m.activeTab != tabLogs {
-			return m, nil
+			return m, tea.Batch(cmds...)
 		}
 		if m.activeLogFilter != LogCategoryGeneral && msg.Entry.Category != m.activeLogFilter {
-			return m, nil
+			return m, tea.Batch(cmds...)
 		}
 		if !m.ready {
-			return m, nil
+			return m, tea.Batch(cmds...)
 		}
 
 		// Incremental append: wrap only the new entry rather than re-wrapping
@@ -550,6 +665,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.logsViewport.GotoBottom()
 
 	case KGUpdateMsg:
+		if msg.Gen != m.streamGen {
+			return m, m.listenStreamCmd()
+		}
+		cmds = append(cmds, m.listenStreamCmd())
 		m.kgTargets = parseKG(msg.Data, m.kgTargets)
 
 		// Preserve the list selection across item replacement.
@@ -587,6 +706,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshTab()
 
 	case AgentFinishedMsg:
+		if msg.Gen != m.streamGen {
+			return m, m.listenStreamCmd()
+		}
+		cmds = append(cmds, m.listenStreamCmd())
 		m.finished = true
 		m.finalReport = msg.Report
 		if m.finalReport != "" {
@@ -598,6 +721,77 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.refreshReport()
 		m.reportViewport.GotoTop()
+		// Upgrade the one-liner to the full markdown report.
+		cmds = append(cmds, FetchReportCmd(m.client, m.selectedID(), m.streamGen))
+
+	case ScanErrorMsg:
+		if msg.Gen != m.streamGen {
+			return m, m.listenStreamCmd()
+		}
+		cmds = append(cmds, m.listenStreamCmd())
+		m.finished = true
+		if msg.Error != "" {
+			entry := LogEntry{Category: LogCategoryErrors, Text: "⚠ " + msg.Error}
+			m.allLogs = append(m.allLogs, entry)
+			if m.activeTab == tabLogs && m.ready {
+				m.refreshLogs(true)
+			}
+		}
+
+	case ScanListMsg:
+		cmds = append(cmds, pollScansCmd(m.client))
+		if cmd := m.updateScansList(msg.Scans); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		if m.selected != nil {
+			found := false
+			for i := range msg.Scans {
+				if msg.Scans[i].ID == m.selected.ID {
+					sel := msg.Scans[i]
+					m.selected = &sel
+					found = true
+					break
+				}
+			}
+			if !found {
+				m.selected = nil // deleted while following it
+			}
+		}
+
+	case pollTickMsg:
+		cmds = append(cmds, pollScansCmd(m.client))
+
+	case ScanCreatedMsg:
+		m.form = nil
+		if cmd := m.updateScansList(append([]api.ScanSummary{msg.Scan}, m.lastScans...)); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		cmds = append(cmds, m.selectScan(msg.Scan)...)
+
+	case ScanCreateErrMsg:
+		if m.form != nil {
+			m.form.errMsg = msg.Error
+			break
+		}
+		// Stop/delete/scan failures outside the form surface as error logs.
+		m.allLogs = append(m.allLogs, LogEntry{Category: LogCategoryErrors, Text: "⚠ " + msg.Error})
+		if m.activeTab == tabLogs && m.ready {
+			m.refreshLogs(true)
+		}
+
+	case ReportFetchedMsg:
+		if msg.Gen != m.streamGen {
+			return m, nil
+		}
+		if msg.Err != nil {
+			if errors.Is(msg.Err, ErrNoReport) {
+				m.reportMissed = true
+			}
+		} else {
+			m.reportMD = msg.Content
+			m.reportMissed = false
+		}
+		m.refreshReport()
 
 	case spinner.TickMsg:
 		if !m.finished {
@@ -617,14 +811,25 @@ func (m *Model) handleMouse(msg tea.MouseMsg) []tea.Cmd {
 		m.showHelp = false
 		return nil
 	}
+	// The scan form is modal: mouse clicks (e.g. tab switches that would
+	// hide the form) are ignored until it is dismissed.
+	if m.form != nil {
+		return nil
+	}
 
 	if t, ok := m.tabAt(msg.X, msg.Y); ok && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
-		m.setTab(t)
-		return nil
+		return m.setTab(t)
 	}
 
 	var cmd tea.Cmd
 	switch m.activeTab {
+	case tabScans:
+		switch msg.Button {
+		case tea.MouseButtonWheelUp:
+			m.scansList.CursorUp()
+		case tea.MouseButtonWheelDown:
+			m.scansList.CursorDown()
+		}
 	case tabLogs:
 		m.logsViewport, cmd = m.logsViewport.Update(msg)
 	case tabTargets:
@@ -665,6 +870,7 @@ func (m Model) topBarView() string {
 
 	var status string
 	if m.finished {
+		status = glyph + statusStyle.Render(" "+truncateEllipsis(info, max(20, m.width/2)))
 		status = statusStyle.Render("Finished")
 	} else {
 		status = m.spinner.View() + statusStyle.Render(" Working…")
@@ -752,6 +958,9 @@ func (m Model) logsPaneView() string {
 
 func (m Model) tabContentView() string {
 	switch m.activeTab {
+	case tabScans:
+		return m.scanTabView()
+
 	case tabLogs:
 		return m.logsPaneView()
 

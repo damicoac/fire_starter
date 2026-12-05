@@ -2,14 +2,21 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
-	stdlog "log"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
 
 	"fire_starter/src/agent"
 	"fire_starter/src/matrix"
 	"fire_starter/src/mcp"
+	"fire_starter/src/server"
 	"fire_starter/src/tui"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/log"
@@ -29,7 +36,17 @@ func main() {
 	oobHost := flag.String("oob-host", "", "Public host[:port] of this scanner reachable by targets for out-of-band (OOB) callbacks; required for remote blind OOB testing")
 	fresh := flag.Bool("fresh", false, "start a clean assessment: clear persisted engagement state (phase, tools, sitemap, findings) for the target before running")
 	replayPath := flag.String("replay", "", "Path to a findings SQLite DB; re-issue stored PoC requests and report which findings still reproduce (no LLM required)")
+	configPath  = flag.String("config", "", "Path to JSON config file")
+	target      = flag.String("target", "", "Target IP or URL to test")
+	provider    = flag.String("provider", "", "LLM provider (openai, anthropic, gemini, local)")
+	modelName   = flag.String("model", "", "Model ID to use")
+	baseURL     = flag.String("base-url", "", "Custom base URL for the provider")
+	maxIters    = flag.Int("max-iters", 0, "Maximum execution loop iterations")
+	verbose     = flag.Bool("verbose", false, "Enable verbose logging")
+	efficiency  = flag.Bool("efficiency", true, "Enable efficiency mode to skip low value targets (default true, use -efficiency=false to disable)")
+	mcpMode     = flag.Bool("mcp", false, "Run in Model Context Protocol (MCP) server mode via STDIO")
 
+func main() {
 	flag.Parse()
 
 	// Load the engagement config up front: the replay and MCP branches both
@@ -103,8 +120,99 @@ func main() {
 		}
 		return
 	}
+	// The worker branch sits before the DB defer so its exit path stays clean.
+	if *scanWorker {
+		if *configPath == "" {
+			fmt.Fprintln(os.Stderr, "Error: -scan-worker requires -config.")
+			os.Exit(2)
+		}
+		events := os.Stdout
+		os.Stdout = os.Stderr // stray fmt.Print from modules must not corrupt the JSON protocol stream
+		if err := server.RunScanWorker(*configPath, events); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	defer matrix.CloseDB()
 
+	cfg = applyFlagOverrides(cfg)
+
+	if cfg.Verbose {
+		log.SetLevel(log.DebugLevel)
+	}
+
+	token := *apiToken
+	if token == "" {
+		token = os.Getenv("FIRE_STARTER_API_TOKEN")
+	}
+
+	// Remote TUI-only client mode.
+	if *serverURL != "" {
+		client := &tui.Client{BaseURL: strings.TrimRight(*serverURL, "/"), Token: token}
+		p := tea.NewProgram(tui.NewAppModel(client), tea.WithAltScreen(), tea.WithMouseCellMotion())
+		if _, err := p.Run(); err != nil {
+			fmt.Printf("Alas, there's been an error: %v", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	// Embedded (default) or headless (-serve) API server.
+	addr := "127.0.0.1:0" // embedded: ephemeral loopback port
+	bindHost := "127.0.0.1"
+	if *serveMode {
+		addr = *serveAddr
+		bindHost = bindHostFromAddr(addr)
+	}
+	srv, err := server.New(server.WithHost(bindHost), server.WithToken(token))
+	if err != nil {
+		log.Fatalf("API server: %v", err)
+	}
+
+	// Back-compat: -target X or a config-file target auto-starts one scan
+	// through the same API path the TUI uses. No target opens the TUI on
+	// the Scans tab instead (the old behavior fataled here).
+	if cfg.Target != "" {
+		if _, err := srv.StartScan(context.Background(), cfg); err != nil {
+			log.Warnf("Failed to auto-start scan: %v", err)
+		}
+	}
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatalf("API listen on %s: %v", addr, err)
+	}
+	httpSrv := &http.Server{Handler: srv.Handler()}
+	go func() {
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Errorf("API server: %v", err)
+		}
+	}()
+	apiBaseURL := fmt.Sprintf("http://%s", ln.Addr())
+
+	if *serveMode {
+		log.Infof("fire_starter API listening on %s", apiBaseURL)
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+		<-sig
+	} else {
+		client := &tui.Client{BaseURL: apiBaseURL, Token: token}
+		p := tea.NewProgram(tui.NewAppModel(client), tea.WithAltScreen(), tea.WithMouseCellMotion())
+		if _, err := p.Run(); err != nil {
+			fmt.Printf("Alas, there's been an error: %v", err)
+			os.Exit(1)
+		}
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx) // stops all worker subprocesses
+	_ = httpSrv.Close()
+}
+
+// applyFlagOverrides applies the explicitly passed CLI flags onto the loaded
+// config (extracted verbatim from the former inline block).
+func applyFlagOverrides(cfg agent.Config) agent.Config {
 	if *target != "" {
 		cfg.Target = *target
 	}
@@ -148,43 +256,7 @@ func main() {
 		cfg.FreshRun = *fresh
 	}
 
-	if cfg.Verbose {
-		log.SetLevel(log.DebugLevel)
-	}
-
-	if cfg.Target == "" {
-		log.Fatal("Usage: fire_starter -target <ip_or_url> or set target in -config")
-	}
-
-	m := tui.InitialModel()
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
-
-	log.SetOutput(tui.NewProgramWriter(p))
-	stdlog.SetOutput(tui.NewProgramWriter(p))
-
-	go func() {
-		log.Infof("Starting Fire Starter Agent. Target: %s, Provider: %s, Model: %s", cfg.Target, cfg.Provider, cfg.Model)
-
-		onKGUpdate := func(kg *matrix.KnowledgeGraph) {
-			b, err := kg.ToJSONWithoutTestCases("")
-			if err == nil {
-				p.Send(tui.KGUpdateMsg{Data: b})
-			}
-		}
-
-		result, err := agent.RunAgent(context.Background(), cfg.Target, cfg, onKGUpdate)
-		if err != nil {
-			log.Errorf("Analysis failed: %v", err)
-			p.Send(tui.AgentFinishedMsg{Report: fmt.Sprintf("Error: %v", err)})
-			return
-		}
-		p.Send(tui.AgentFinishedMsg{Report: result})
-	}()
-
-	if _, err := p.Run(); err != nil {
-		fmt.Printf("Alas, there's been an error: %v", err)
-		os.Exit(1)
-	}
+	return cfg
 }
 
 // flagSet reports whether the named command-line flag was explicitly passed
@@ -197,4 +269,18 @@ func flagSet(name string) bool {
 		}
 	})
 	return set
+}
+
+// bindHostFromAddr extracts the host component of a listen address for the
+// loopback guard. The empty host (":8765") is a wildcard bind on every
+// interface, so it must be judged non-loopback, never empty==loopback.
+func bindHostFromAddr(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	if host == "" {
+		return "0.0.0.0"
+	}
+	return host
 }

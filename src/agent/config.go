@@ -38,6 +38,12 @@ type Config struct {
 	// executed tools, sitemap, findings) before the run instead of
 	// resuming it. Set by the -fresh CLI flag.
 	FreshRun bool `json:"fresh_run"`
+	// ReportPath is where the final markdown report is written; the
+	// machine-readable finding exports land in the same directory.
+	// Defaults to the CWD-relative "fire_starter_report.md". Server-managed
+	// scans set this to reports/<id>/report.md so concurrent scans don't
+	// overwrite each other's reports.
+	ReportPath string `json:"report_path"`
 }
 
 func DefaultConfig() Config {
@@ -47,6 +53,7 @@ func DefaultConfig() Config {
 		MaxIters:       50,
 		EfficiencyMode: true,
 		DBPath:         "fire_starter.db",
+		ReportPath:     "fire_starter_report.md",
 		IPWhitelist:    make([]string, 0),
 		TargetDomains:  make([]string, 0),
 		Credentials:    make([]Credential, 0),
@@ -102,6 +109,9 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if cfg.DBPath == "" {
 		cfg.DBPath = "fire_starter.db"
+	}
+	if cfg.ReportPath == "" {
+		cfg.ReportPath = "fire_starter_report.md"
 	}
 
 	return cfg, nil
