@@ -83,7 +83,7 @@ html, body {
   grid-template-rows: auto 1fr auto;
   height: 100vh;
 }
-#app.nav-open { --nav-w: 232px; }
+#app:is(.nav-open, .nav-hover) { --nav-w: 232px; }
 
 /* ── Side nav (icon rail) ────────────────────────────────── */
 #side-nav {
@@ -130,8 +130,8 @@ html, body {
 .nav-ico svg { width: 20px; height: 20px; display: block; }
 
 /* ── Expanded rail (hamburger toggles #app.nav-open) ─────── */
-#app.nav-open #side-nav { align-items: stretch; padding: 12px 8px; }
-#app.nav-open .nav-btn {
+#app:is(.nav-open, .nav-hover) #side-nav { align-items: stretch; padding: 12px 8px; }
+#app:is(.nav-open, .nav-hover) .nav-btn {
   width: auto;
   align-self: stretch;
   margin: 0;
@@ -141,8 +141,8 @@ html, body {
   gap: 12px;
   border-radius: var(--radius-pill);
 }
-#app.nav-open .nav-btn.active { background: rgba(255, 95, 175, .12); color: var(--pink); }
-#app.nav-open .nav-btn.active::before { display: none; }
+#app:is(.nav-open, .nav-hover) .nav-btn.active { background: rgba(255, 95, 175, .12); color: var(--pink); }
+#app:is(.nav-open, .nav-hover) .nav-btn.active::before { display: none; }
 .nav-label {
   margin-left: 0;
   font: 500 13.5px var(--font-ui);
@@ -151,11 +151,21 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-#app:not(.nav-open) .nav-label { display: none; }
-#app.nav-open .nav-brand { display: flex; align-items: center; gap: 10px; padding: 2px 12px 12px; }
+#app:not(:is(.nav-open, .nav-hover)) .nav-label { display: none; }
+#app:is(.nav-open, .nav-hover) .nav-brand { display: flex; align-items: center; gap: 10px; padding: 2px 12px 12px; }
 .nav-brand-ico svg { width: 20px; height: 20px; display: block; }
 .nav-brand-label { font: 700 13.5px var(--font-ui); color: var(--fg); white-space: nowrap; }
-#app:not(.nav-open) .nav-brand-label { display: none; }
+#app:not(:is(.nav-open, .nav-hover)) .nav-brand-label { display: none; }
+
+/* Hover flyout: collapsed rail temporarily expands as a fixed overlay */
+#app.nav-hover:not(.nav-open) #side-nav {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 15;
+  box-shadow: var(--shadow-2);
+}
 
 #top-bar, #tab-content, #footer-bar { grid-column: 2; min-width: 0; }
 

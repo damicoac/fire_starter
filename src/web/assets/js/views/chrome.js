@@ -375,6 +375,14 @@ export function mountChrome() {
     const app = document.getElementById('app');
     const savedNav = localStorage.getItem('fs.nav');
     if (app && (savedNav === 'mini' || (!savedNav && window.innerWidth < 700))) app.classList.remove('nav-open');
+    nav.addEventListener('mouseenter', () => {
+      const appEl = document.getElementById('app');
+      if (appEl && !appEl.classList.contains('nav-open')) appEl.classList.add('nav-hover');
+    });
+    nav.addEventListener('mouseleave', () => {
+      const appEl = document.getElementById('app');
+      if (appEl) appEl.classList.remove('nav-hover');
+    });
     nav.addEventListener('click', (e) => {
       const btn = e.target.closest('.nav-btn');
       if (!btn) return;
@@ -392,6 +400,7 @@ export function mountChrome() {
         const app = document.getElementById('app');
         if (app) {
           const open = app.classList.toggle('nav-open');
+          app.classList.remove('nav-hover');
           localStorage.setItem('fs.nav', open ? 'open' : 'mini');
           navToggle.setAttribute('aria-expanded', String(open));
         }
