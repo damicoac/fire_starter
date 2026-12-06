@@ -23,6 +23,16 @@ const TAB_LABELS = {
   report: 'Report',
 };
 
+// Sidebar nav icons, keyed by TABS names (stroke inherits currentColor).
+const NAV_ICONS = {
+  scans: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h3.5l2.5-6 4.5 12 2.5-6H21"/></svg>',
+  logs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l6-5-6-5"/><path d="M12 19h8"/></svg>',
+  targets: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><path d="M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4"/></svg>',
+  sitemap: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1.2"/><rect x="3.5" y="16" width="6" height="5" rx="1.2"/><rect x="14.5" y="16" width="6" height="5" rx="1.2"/><path d="M12 8v3M12 11H6.5v5M12 11h5.5v5"/></svg>',
+  findings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 2.8v5.4c0 4.6-3 7.6-7 9.3-4-1.7-7-4.7-7-9.3V5.8z"/><path d="M9 11.5l2 2 4-4"/></svg>',
+  report: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l4 4v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M14 3v4h4"/><path d="M9.5 13h5M9.5 16.5h5"/></svg>',
+};
+
 // Session elapsed reference — mirrors the TUI's m.start (model.go:935).
 const SESSION_START = Date.now();
 
@@ -353,14 +363,15 @@ export function mountChrome() {
   if (mounted) return;
   mounted = true;
 
-  // Tab bar: create the six buttons once.
-  const tabBar = document.getElementById('tab-bar');
-  if (tabBar) {
-    tabBar.innerHTML = TABS.map((name, i) =>
-      `<button class="tab-btn" type="button" data-tab="${name}"><span class="num">${i + 1}</span> ${TAB_LABELS[name] || name}</button>`)
+  // Section nav: create the six icon buttons once.
+  const nav = document.getElementById('side-nav');
+  if (nav) {
+    nav.innerHTML = '<div class="nav-brand" aria-hidden="true">🔥</div>' +
+      TABS.map((name, i) =>
+        `<button class="nav-btn" type="button" data-tab="${name}" title="${i + 1} ${TAB_LABELS[name] || name}" aria-label="${TAB_LABELS[name] || name}"><span class="nav-ico">${NAV_ICONS[name] || ''}</span></button>`)
       .join('');
-    tabBar.addEventListener('click', (e) => {
-      const btn = e.target.closest('.tab-btn');
+    nav.addEventListener('click', (e) => {
+      const btn = e.target.closest('.nav-btn');
       if (!btn) return;
       const name = btn.dataset.tab;
       if (getState().activeTab !== name) setState({ activeTab: name }, 'click:tab');
@@ -433,9 +444,9 @@ export function renderChrome() {
   if (line2) line2.innerHTML = topLine2HTML(st);
 
   const active = st.activeTab || TABS[0];
-  const tabBar = document.getElementById('tab-bar');
-  if (tabBar) {
-    for (const btn of tabBar.querySelectorAll('.tab-btn')) {
+  const nav = document.getElementById('side-nav');
+  if (nav) {
+    for (const btn of nav.querySelectorAll('.nav-btn')) {
       btn.classList.toggle('active', btn.dataset.tab === active);
     }
   }
