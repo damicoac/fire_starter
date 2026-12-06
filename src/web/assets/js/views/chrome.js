@@ -31,6 +31,7 @@ const NAV_ICONS = {
   sitemap: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1.2"/><rect x="3.5" y="16" width="6" height="5" rx="1.2"/><rect x="14.5" y="16" width="6" height="5" rx="1.2"/><path d="M12 8v3M12 11H6.5v5M12 11h5.5v5"/></svg>',
   findings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 2.8v5.4c0 4.6-3 7.6-7 9.3-4-1.7-7-4.7-7-9.3V5.8z"/><path d="M9 11.5l2 2 4-4"/></svg>',
   report: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l4 4v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M14 3v4h4"/><path d="M9.5 13h5M9.5 16.5h5"/></svg>',
+  menu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>',
 };
 
 // Session elapsed reference — mirrors the TUI's m.start (model.go:935).
@@ -193,7 +194,8 @@ function severityBadgesHTML(kg) {
 
 function topLine1HTML(st) {
   const parts = [];
-  parts.push('<span class="top-title">🔥 Fire Starter</span>');
+  const navOpen = document.getElementById('app') && document.getElementById('app').classList.contains('nav-open');
+  parts.push('<span class="top-brand"><button class="nav-toggle" type="button" title="Toggle sidebar" aria-label="Toggle navigation" aria-expanded="' + (navOpen ? 'true' : 'false') + '"><span class="nav-ico">' + NAV_ICONS.menu + '</span></button><span class="top-title">🔥 Fire Starter</span></span>');
 
   const sel = selectedScan(st);
   if (sel) {
@@ -366,10 +368,13 @@ export function mountChrome() {
   // Section nav: create the six icon buttons once.
   const nav = document.getElementById('side-nav');
   if (nav) {
-    nav.innerHTML = '<div class="nav-brand" aria-hidden="true">🔥</div>' +
+    nav.innerHTML = '<div class="nav-brand" aria-hidden="true"><span class="nav-brand-ico">🔥</span><span class="nav-brand-label">Fire Starter</span></div>' +
       TABS.map((name, i) =>
-        `<button class="nav-btn" type="button" data-tab="${name}" title="${i + 1} ${TAB_LABELS[name] || name}" aria-label="${TAB_LABELS[name] || name}"><span class="nav-ico">${NAV_ICONS[name] || ''}</span></button>`)
+        `<button class="nav-btn" type="button" data-tab="${name}" title="${i + 1} ${TAB_LABELS[name] || name}" aria-label="${TAB_LABELS[name] || name}"><span class="nav-ico">${NAV_ICONS[name] || ''}</span><span class="nav-label">${TAB_LABELS[name] || name}</span></button>`)
       .join('');
+    const app = document.getElementById('app');
+    const savedNav = localStorage.getItem('fs.nav');
+    if (app && (savedNav === 'mini' || (!savedNav && window.innerWidth < 700))) app.classList.remove('nav-open');
     nav.addEventListener('click', (e) => {
       const btn = e.target.closest('.nav-btn');
       if (!btn) return;
@@ -382,6 +387,16 @@ export function mountChrome() {
   const topLine1 = document.getElementById('top-line1');
   if (topLine1) {
     topLine1.addEventListener('click', (e) => {
+      const navToggle = e.target.closest('.nav-toggle');
+      if (navToggle) {
+        const app = document.getElementById('app');
+        if (app) {
+          const open = app.classList.toggle('nav-open');
+          localStorage.setItem('fs.nav', open ? 'open' : 'mini');
+          navToggle.setAttribute('aria-expanded', String(open));
+        }
+        return;
+      }
       if (e.target.closest('.top-help-btn')) {
         setState({ activeModal: 'help' }, 'click:help');
         return;
