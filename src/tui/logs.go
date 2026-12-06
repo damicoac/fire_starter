@@ -25,7 +25,9 @@ func wrapLogLine(text string, width int) string {
 }
 
 func formatLogText(entry LogEntry, collapsed bool) string {
-	text := entry.Text
+	// Presentation lives in the TUI: the entry's raw text gets its badges
+	// and colors here, at display time.
+	text := RenderLogEntry(entry)
 	if collapsed && entry.Category == LogCategoryTools && strings.Contains(text, "TOOL_EXECUTION_SUMMARY") {
 		lines := strings.Split(text, "\n")
 		if len(lines) > 1 {

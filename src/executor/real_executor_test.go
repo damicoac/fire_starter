@@ -1,4 +1,4 @@
-package matrix
+package executor
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 	modules "fire_starter/src/modules/core"
 )
 
-func TestRealExecutor_OSCommandInjection(t *testing.T) {
+func TestReal_OSCommandInjection(t *testing.T) {
 	// Start a mock server
 	var requestCount int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -32,9 +32,9 @@ func TestRealExecutor_OSCommandInjection(t *testing.T) {
 		Identifier: "10",
 		Technique:  "os_command_injection",
 	}
-	executor, err := NewRealExecutor([]Decision{decision})
+	executor, err := New([]Decision{decision})
 	if err != nil {
-		t.Fatalf("Failed to create RealExecutor: %v", err)
+		t.Fatalf("Failed to create Real: %v", err)
 	}
 	payload := map[string]any{
 		"ip":        "127.0.0.1",
@@ -60,29 +60,29 @@ func TestRealExecutor_OSCommandInjection(t *testing.T) {
 func TestDecisionPhase(t *testing.T) {
 	tests := []struct {
 		phase    string
-		expected Phase
+		expected string
 	}{
-		{"", PhaseReconnaissance},
-		{"not-a-phase", PhaseReconnaissance},
-		{string(PhaseReconnaissance), PhaseReconnaissance},
-		{string(PhaseScanning), PhaseScanning},
-		{string(PhaseVulnerabilityAnalysis), PhaseVulnerabilityAnalysis},
-		{string(PhaseExploitation), PhaseExploitation},
-		{string(PhasePostExploitation), PhasePostExploitation},
-		{string(PhaseReporting), PhaseReporting},
+		{"", "reconnaissance"},
+		{"not-a-phase", "reconnaissance"},
+		{"reconnaissance", "reconnaissance"},
+		{"scanning-enumeration", "scanning-enumeration"},
+		{"vulnerability-analysis", "vulnerability-analysis"},
+		{"exploitation", "exploitation"},
+		{"post-exploitation", "post-exploitation"},
+		{"reporting", "reporting"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.phase, func(t *testing.T) {
 			got := decisionPhase(tt.phase)
-			if got != string(tt.expected) {
+			if got != tt.expected {
 				t.Errorf("decisionPhase(%q) = %q, want %q", tt.phase, got, tt.expected)
 			}
 		})
 	}
 }
 
-func TestRealExecutor_ServerSideTemplateInjectionSsti(t *testing.T) {
+func TestReal_ServerSideTemplateInjectionSsti(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprintln(w, "test")
@@ -93,9 +93,9 @@ func TestRealExecutor_ServerSideTemplateInjectionSsti(t *testing.T) {
 		Identifier: "ssti",
 		Technique:  "server_side_template_injection_ssti",
 	}
-	executor, err := NewRealExecutor([]Decision{decision})
+	executor, err := New([]Decision{decision})
 	if err != nil {
-		t.Fatalf("Failed to create RealExecutor: %v", err)
+		t.Fatalf("Failed to create Real: %v", err)
 	}
 
 	payload := map[string]any{
@@ -114,7 +114,7 @@ func TestRealExecutor_ServerSideTemplateInjectionSsti(t *testing.T) {
 	}
 }
 
-func TestRealExecutor_PathTraversalAttack(t *testing.T) {
+func TestReal_PathTraversalAttack(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprintln(w, "test")
@@ -125,9 +125,9 @@ func TestRealExecutor_PathTraversalAttack(t *testing.T) {
 		Identifier: "path_traversal",
 		Technique:  "path_traversal_attack",
 	}
-	executor, err := NewRealExecutor([]Decision{decision})
+	executor, err := New([]Decision{decision})
 	if err != nil {
-		t.Fatalf("Failed to create RealExecutor: %v", err)
+		t.Fatalf("Failed to create Real: %v", err)
 	}
 
 	payload := map[string]any{
@@ -146,7 +146,7 @@ func TestRealExecutor_PathTraversalAttack(t *testing.T) {
 	}
 }
 
-func TestRealExecutor_TechniqueMatching(t *testing.T) {
+func TestReal_TechniqueMatching(t *testing.T) {
 	decision1 := Decision{
 		Identifier: "1",
 		Technique:  "subdomain",
@@ -155,7 +155,7 @@ func TestRealExecutor_TechniqueMatching(t *testing.T) {
 		Identifier: "2",
 		Technique:  "google_dorking",
 	}
-	executor, _ := NewRealExecutor([]Decision{decision1, decision2})
+	executor, _ := New([]Decision{decision1, decision2})
 
 	output1, _ := executor.ExecuteByToolName(context.Background(), "decision_subdomain", map[string]any{"url": "http://127.0.0.1"}, func(string) {})
 	if strings.Contains(output1, "SubdomainAnalysis") {
@@ -168,20 +168,20 @@ func TestRealExecutor_TechniqueMatching(t *testing.T) {
 	}
 }
 
-// TestRealExecutor_PrivescSessionAware pins that command_injection_privesc
+// TestReal_PrivescSessionAware pins that command_injection_privesc
 // constructs under the executor's dummy session-awareness probe: its factory
 // must stay total (validation at Execute time) or harvested cookies would
 // never reach post-auth injection endpoints.
-func TestRealExecutor_PrivescSessionAware(t *testing.T) {
-	executor, err := NewRealExecutor([]Decision{{Identifier: "1", Technique: "command_injection_privesc"}})
+func TestReal_PrivescSessionAware(t *testing.T) {
+	executor, err := New([]Decision{{Identifier: "1", Technique: "command_injection_privesc"}})
 	if err != nil {
-		t.Fatalf("NewRealExecutor failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	if !executor.IsSessionAware("decision_command_injection_privesc") {
 		t.Error("decision_command_injection_privesc must be session-aware (injection endpoints can sit behind a login)")
 	}
 }
-func TestRealExecutor_ServerSideTemplateInjectionSsti_OOB(t *testing.T) {
+func TestReal_ServerSideTemplateInjectionSsti_OOB(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query().Get("q")
 		if strings.Contains(q, "http://") {
@@ -211,9 +211,9 @@ func TestRealExecutor_ServerSideTemplateInjectionSsti_OOB(t *testing.T) {
 		Identifier: "ssti_oob",
 		Technique:  "server_side_template_injection_ssti",
 	}
-	executor, err := NewRealExecutor([]Decision{decision})
+	executor, err := New([]Decision{decision})
 	if err != nil {
-		t.Fatalf("Failed to create RealExecutor: %v", err)
+		t.Fatalf("Failed to create Real: %v", err)
 	}
 
 	payload := map[string]any{
@@ -232,13 +232,13 @@ func TestRealExecutor_ServerSideTemplateInjectionSsti_OOB(t *testing.T) {
 	}
 }
 
-func TestRealExecutor_ExecuteByToolName(t *testing.T) {
+func TestReal_ExecuteByToolName(t *testing.T) {
 	decisions := []Decision{
 		{Identifier: "test_tool", Technique: "unknown_technique", UseCase: "testing"},
 	}
 	registry := NewToolRegistry(decisions)
 
-	executor := &RealExecutor{
+	executor := &Real{
 		registry: registry,
 		toolByName: map[string]ToolDefinition{
 			"test_tool_name": registry.ListTools()[0],
@@ -264,10 +264,10 @@ func TestRealExecutor_ExecuteByToolName(t *testing.T) {
 	}
 }
 
-// TestRealExecutor_ExecuteByToolName_StageFromPhase: the dispatched decision's
+// TestReal_ExecuteByToolName_StageFromPhase: the dispatched decision's
 // declared phase flows into the result output's "stage" field — a
 // non-reconnaissance technique must not be coerced to "reconnaissance".
-func TestRealExecutor_ExecuteByToolName_StageFromPhase(t *testing.T) {
+func TestReal_ExecuteByToolName_StageFromPhase(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprintln(w, "no command output here")
@@ -277,11 +277,11 @@ func TestRealExecutor_ExecuteByToolName_StageFromPhase(t *testing.T) {
 	decision := Decision{
 		Identifier: "10",
 		Technique:  "os_command_injection",
-		Phase:      string(PhaseExploitation),
+		Phase:      "exploitation",
 	}
-	executor, err := NewRealExecutor([]Decision{decision})
+	executor, err := New([]Decision{decision})
 	if err != nil {
-		t.Fatalf("Failed to create RealExecutor: %v", err)
+		t.Fatalf("Failed to create Real: %v", err)
 	}
 
 	output, err := executor.ExecuteByToolName(context.Background(), "decision_os_command_injection", map[string]any{
@@ -300,10 +300,10 @@ func TestRealExecutor_ExecuteByToolName_StageFromPhase(t *testing.T) {
 	}
 }
 
-// TestRealExecutor_OOBPublicHostInjection: the configured OOB public host is
+// TestReal_OOBPublicHostInjection: the configured OOB public host is
 // injected into the payload as "oob_host" before factory lookup (and echoed in
 // the result output); without a configured host no oob_host key is injected.
-func TestRealExecutor_OOBPublicHostInjection(t *testing.T) {
+func TestReal_OOBPublicHostInjection(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprintln(w, "no command output here")
@@ -315,9 +315,9 @@ func TestRealExecutor_OOBPublicHostInjection(t *testing.T) {
 		Technique:  "os_command_injection",
 	}
 
-	withHost, err := NewRealExecutor([]Decision{decision})
+	withHost, err := New([]Decision{decision})
 	if err != nil {
-		t.Fatalf("Failed to create RealExecutor: %v", err)
+		t.Fatalf("Failed to create Real: %v", err)
 	}
 	withHost.SetOOBPublicHost("oob.example.com:9000")
 	output, err := withHost.ExecuteByToolName(context.Background(), "decision_os_command_injection", map[string]any{
@@ -331,9 +331,9 @@ func TestRealExecutor_OOBPublicHostInjection(t *testing.T) {
 		t.Errorf("expected injected oob_host in output, got: %s", output)
 	}
 
-	withoutHost, err := NewRealExecutor([]Decision{decision})
+	withoutHost, err := New([]Decision{decision})
 	if err != nil {
-		t.Fatalf("Failed to create RealExecutor: %v", err)
+		t.Fatalf("Failed to create Real: %v", err)
 	}
 	output, err = withoutHost.ExecuteByToolName(context.Background(), "decision_os_command_injection", map[string]any{
 		"ip":  "127.0.0.1",

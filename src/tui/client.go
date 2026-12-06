@@ -19,7 +19,13 @@ import (
 // report yet.
 var ErrNoReport = errors.New("report not ready")
 
-const streamBackoff = time.Second
+// SSE reconnect backoff bounds: the delay doubles per failed reconnect
+// attempt (starting here) and never grows past the cap; it resets to the
+// initial delay once a connection delivered at least one event.
+const (
+	streamInitialBackoff = time.Second
+	streamMaxBackoff     = 30 * time.Second
+)
 
 // Client is the TUI's HTTP+SSE client for the fire_starter API server.
 // A nil *Client means "not connected": all network commands degrade to
@@ -158,11 +164,15 @@ func (c *Client) GetReport(ctx context.Context, id string) (string, error) {
 //	error|stopped → ScanErrorMsg.
 //
 // Every message carries Gen so the model can drop stale streams after rapid
-// scan switches. Disconnections before a terminal event reconnect with a 1s
-// backoff (server replay makes reconnects lossless); after a terminal event
-// the stream ends on the next disconnect.
+// scan switches. Disconnections before a terminal event reconnect with an
+// exponential backoff (1s doubling per failed attempt, capped at 30s, reset
+// to 1s once a connection delivered at least one event — server replay makes
+// reconnects lossless); after a terminal event the stream ends on the next
+// disconnect.
 func (c *Client) Stream(ctx context.Context, id string, gen int64, out chan<- tea.Msg) {
 	terminalSeen := false
+	delivered := false // any event arrived on the current connection
+	backoff := streamInitialBackoff
 	for ctx.Err() == nil {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/api/v1/scans/"+id+"/events", nil)
 		if err != nil {
@@ -176,9 +186,10 @@ func (c *Client) Stream(ctx context.Context, id string, gen int64, out chan<- te
 			if ctx.Err() != nil {
 				return
 			}
-			if !c.sleepBackoff(ctx) {
+			if !c.sleepBackoff(ctx, backoff) {
 				return
 			}
+			backoff = min(streamMaxBackoff, backoff*2)
 			continue
 		}
 		if resp.StatusCode != http.StatusOK {
@@ -191,14 +202,16 @@ func (c *Client) Stream(ctx context.Context, id string, gen int64, out chan<- te
 				out <- ScanErrorMsg{Gen: gen, Error: fmt.Sprintf("stream rejected: %s (check the API token)", resp.Status)}
 				return
 			}
-			if !c.sleepBackoff(ctx) {
+			if !c.sleepBackoff(ctx, backoff) {
 				return
 			}
+			backoff = min(streamMaxBackoff, backoff*2)
 			continue
 		}
 
 		out <- StreamResetMsg{Gen: gen}
 		err = api.ReadEvents(resp.Body, func(event string, data []byte) error {
+			delivered = true
 			switch event {
 			case "log":
 				var entry api.LogEntry
@@ -231,17 +244,24 @@ func (c *Client) Stream(ctx context.Context, id string, gen int64, out chan<- te
 		if ctx.Err() != nil || terminalSeen {
 			return
 		}
-		if !c.sleepBackoff(ctx) {
+		if delivered {
+			// The connection worked; the next reconnect starts from the
+			// initial delay again.
+			delivered = false
+			backoff = streamInitialBackoff
+		}
+		if !c.sleepBackoff(ctx, backoff) {
 			return
 		}
+		backoff = min(streamMaxBackoff, backoff*2)
 	}
 }
 
-func (c *Client) sleepBackoff(ctx context.Context) bool {
+func (c *Client) sleepBackoff(ctx context.Context, delay time.Duration) bool {
 	select {
 	case <-ctx.Done():
 		return false
-	case <-time.After(streamBackoff):
+	case <-time.After(delay):
 		return true
 	}
 }
@@ -259,9 +279,14 @@ type ScanErrorMsg struct {
 	Error string
 }
 
-// ScanListMsg is the periodic registry poll result.
+// ScanListMsg is the periodic registry poll result. Err != nil means the
+// poll failed (the model flags the server unreachable and keeps the previous
+// list); FromTick marks tick-driven polls — only they re-arm pollScansCmd, so
+// manual refreshes (the r key) never multiply the poll chain.
 type ScanListMsg struct {
-	Scans []api.ScanSummary
+	Scans    []api.ScanSummary
+	FromTick bool
+	Err      error
 }
 
 // ScanCreatedMsg confirms a form submit created and started a scan.
@@ -282,5 +307,9 @@ type ReportFetchedMsg struct {
 }
 
 // pollTickMsg keeps the registry poll loop alive when no client is set (or
-// the poll failed); Update re-issues pollScansCmd on it.
-type pollTickMsg struct{}
+// the poll failed); Update re-issues pollScansCmd on it only when FromTick is
+// set — manual refreshes stay manual. It also ends a log replay (the flag
+// clearing/refresh happens in Update).
+type pollTickMsg struct {
+	FromTick bool
+}

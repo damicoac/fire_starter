@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -307,7 +309,15 @@ func TestStartScanRunnerFailureLeavesRegistryClean(t *testing.T) {
 }
 
 func TestListScansNewestFirst(t *testing.T) {
-	_, _, ts := newTestServer(t)
+	t.Chdir(t.TempDir())
+	// Cap raised to 3 so the three never-finishing scans below are all
+	// admitted; the cap itself is covered by TestMaxScansCap.
+	srv, err := New(WithRunner(&fakeRunner{}), WithMaxScans(3))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
 	for _, target := range []string{"a", "b", "c"} {
 		resp := postScan(t, ts, fmt.Sprintf(`{"target":%q}`, target), "")
 		if resp.StatusCode != http.StatusCreated {
@@ -871,5 +881,283 @@ func TestTerminalPayloadShapes(t *testing.T) {
 	}
 	if got := string(terminalPayload(api.WorkerEvent{Type: api.EventError, Error: "e"})); got != `{"error":"e"}` {
 		t.Fatalf("error payload = %q", got)
+	}
+}
+
+func TestMaxScansCap(t *testing.T) {
+	t.Chdir(t.TempDir())
+	fr := &fakeRunner{}
+	srv, err := New(WithRunner(fr), WithMaxScans(2))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	for i := range 2 {
+		resp := postScan(t, ts, fmt.Sprintf(`{"target":"http://host%d.example"}`, i), "")
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("scan %d: status %d, want 201", i, resp.StatusCode)
+		}
+	}
+
+	// Direct StartScan surfaces the typed error.
+	if _, err := srv.StartScan(context.Background(), agent.Config{Target: "http://third.example"}); !errors.Is(err, ErrTooManyScans) {
+		t.Fatalf("err = %v, want ErrTooManyScans", err)
+	}
+	// The HTTP layer maps it to 503 with a JSON error body.
+	resp := postScan(t, ts, `{"target":"http://third.example"}`, "")
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.StatusCode)
+	}
+	var body map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode 503 body: %v", err)
+	}
+	if body["error"] != ErrTooManyScans.Error() {
+		t.Fatalf("error = %q, want %q", body["error"], ErrTooManyScans.Error())
+	}
+
+	// Only running scans count toward the cap.
+	if err := srv.StopScan("s1"); err != nil {
+		t.Fatalf("StopScan: %v", err)
+	}
+	resp2 := postScan(t, ts, `{"target":"http://third.example"}`, "")
+	if resp2.StatusCode != http.StatusCreated {
+		t.Fatalf("after stop status = %d, want 201", resp2.StatusCode)
+	}
+}
+
+func TestDuplicateTargetScan(t *testing.T) {
+	_, _, ts := newTestServer(t)
+	first := postScan(t, ts, `{"target":"http://Example.com:8080/login"}`, "")
+	if first.StatusCode != http.StatusCreated {
+		t.Fatalf("first status = %d, want 201", first.StatusCode)
+	}
+	sum := decodeSummary(t, first)
+
+	// Different URL, same host scope → 409 naming the existing scan.
+	dup := postScan(t, ts, `{"target":"https://example.com:8080/other?q=1"}`, "")
+	if dup.StatusCode != http.StatusConflict {
+		t.Fatalf("duplicate status = %d, want 409", dup.StatusCode)
+	}
+	var body map[string]string
+	if err := json.NewDecoder(dup.Body).Decode(&body); err != nil {
+		t.Fatalf("decode 409 body: %v", err)
+	}
+	if body["existing_id"] != sum.ID {
+		t.Fatalf("existing_id = %q, want %q", body["existing_id"], sum.ID)
+	}
+	if body["error"] == "" {
+		t.Fatal("409 body must carry an error message")
+	}
+}
+
+func TestPruneTerminalScans(t *testing.T) {
+	srv, fr, ts := newTestServer(t)
+	for i := range maxTerminalScans + 1 {
+		resp := postScan(t, ts, fmt.Sprintf(`{"target":"http://h%d.example"}`, i), "")
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("scan %d: status %d, want 201", i, resp.StatusCode)
+		}
+		// Finish this scan via its own emit.
+		fr.mu.Lock()
+		emit := fr.emits[i]
+		fr.mu.Unlock()
+		emit(api.WorkerEvent{Type: api.EventFinished, Report: "r"})
+	}
+
+	if got := srv.ListScans(); len(got) != maxTerminalScans {
+		t.Fatalf("registry holds %d scans, want %d", len(got), maxTerminalScans)
+	}
+	srv.mu.Lock()
+	oldestDropped := srv.scans["s1"] == nil
+	secondKept := srv.scans["s2"] != nil
+	newestKept := srv.scans[fmt.Sprintf("s%d", maxTerminalScans+1)] != nil
+	srv.mu.Unlock()
+	if !oldestDropped || !secondKept || !newestKept {
+		t.Fatalf("prune dropped wrong entries: oldestDropped=%v secondKept=%v newestKept=%v", oldestDropped, secondKept, newestKept)
+	}
+
+	// Reports stay on disk: nothing deletes files.
+	entries, err := os.ReadDir("reports")
+	if err != nil {
+		t.Fatalf("read reports dir: %v", err)
+	}
+	if len(entries) != maxTerminalScans+1 {
+		t.Fatalf("reports dir holds %d entries, want %d (prune must not delete files)", len(entries), maxTerminalScans+1)
+	}
+}
+
+func TestListOmitsResultSingleCarriesIt(t *testing.T) {
+	_, fr, ts := newTestServer(t)
+	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`, "")
+	sum := decodeSummary(t, resp)
+	fr.emitLast(api.WorkerEvent{Type: api.EventFinished, Report: "Report successfully saved"})
+
+	lr, err := http.Get(ts.URL + "/api/v1/scans")
+	if err != nil {
+		t.Fatalf("GET list: %v", err)
+	}
+	defer lr.Body.Close()
+	var list struct {
+		Scans []map[string]json.RawMessage `json:"scans"`
+	}
+	if err := json.NewDecoder(lr.Body).Decode(&list); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(list.Scans) != 1 {
+		t.Fatalf("list holds %d scans, want 1", len(list.Scans))
+	}
+	if _, ok := list.Scans[0]["result"]; ok {
+		t.Fatal("list payload must not carry result")
+	}
+
+	gr, err := http.Get(ts.URL + "/api/v1/scans/" + sum.ID)
+	if err != nil {
+		t.Fatalf("GET detail: %v", err)
+	}
+	defer gr.Body.Close()
+	var single map[string]any
+	if err := json.NewDecoder(gr.Body).Decode(&single); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if single["result"] != "Report successfully saved" {
+		t.Fatalf("detail result = %v, want the report body", single["result"])
+	}
+}
+
+func TestSSEKeepaliveAndSubscriberRelease(t *testing.T) {
+	srv, _, ts := newTestServer(t)
+	orig := sseKeepaliveInterval
+	sseKeepaliveInterval = 50 * time.Millisecond
+	t.Cleanup(func() { sseKeepaliveInterval = orig })
+
+	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`, "")
+	sum := decodeSummary(t, resp)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/scans/"+sum.ID+"/events", nil)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	sse, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("SSE connect: %v", err)
+	}
+	defer sse.Body.Close()
+
+	raw, _ := io.ReadAll(sse.Body) // read until the ctx cancels the stream
+	if n := strings.Count(string(raw), ": keepalive"); n < 2 {
+		t.Fatalf("got %d keepalive frames in 300ms, want >= 2 (raw %q)", n, raw)
+	}
+
+	// Disconnecting must release the subscriber entry.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		srv.mu.Lock()
+		n := len(srv.scans[sum.ID].subs)
+		srv.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("subscriber not released after disconnect; %d left", n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestShutdownStopsScansAndHonorsContext(t *testing.T) {
+	t.Chdir(t.TempDir())
+	fr := &fakeRunner{}
+	srv, err := New(WithRunner(fr))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for i := range 2 {
+		if _, err := srv.StartScan(context.Background(), agent.Config{Target: fmt.Sprintf("http://h%d.example", i)}); err != nil {
+			t.Fatalf("StartScan %d: %v", i, err)
+		}
+	}
+
+	if err := srv.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	for _, id := range []string{"s1", "s2"} {
+		got, err := srv.GetScan(id)
+		if err != nil {
+			t.Fatalf("GetScan %s: %v", id, err)
+		}
+		if got.Status != api.StatusStopped {
+			t.Fatalf("%s status = %q, want stopped", id, got.Status)
+		}
+	}
+	srv.mu.Lock()
+	rootCancelled := srv.rootCtx.Err() == context.Canceled
+	srv.mu.Unlock()
+	if !rootCancelled {
+		t.Fatal("root context must be cancelled after shutdown")
+	}
+
+	// A pre-cancelled context aborts the wait and returns its error, even
+	// while the stoppers are still blocked.
+	block := make(chan struct{})
+	release := sync.OnceFunc(func() { close(block) })
+	t.Cleanup(release)
+	if _, err := srv.StartScan(context.Background(), agent.Config{Target: "http://h3.example"}); err != nil {
+		t.Fatalf("StartScan s3: %v", err)
+	}
+	if _, err := srv.StartScan(context.Background(), agent.Config{Target: "http://h4.example"}); err != nil {
+		t.Fatalf("StartScan s4: %v", err)
+	}
+	fr.mu.Lock()
+	for _, st := range fr.stoppers[2:] {
+		st.closeFn = func() { <-block }
+	}
+	fr.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := srv.Shutdown(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Shutdown with cancelled ctx = %v, want context.Canceled", err)
+	}
+	release()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		s3, err3 := srv.GetScan("s3")
+		s4, err4 := srv.GetScan("s4")
+		if err3 == nil && err4 == nil && s3.Status == api.StatusStopped && s4.Status == api.StatusStopped {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("blocked stops never landed: s3=%v/%q s4=%v/%q", err3, s3.Status, err4, s4.Status)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestStdoutFailureDetail(t *testing.T) {
+	got := stdoutFailureDetail(bufio.ErrTooLong, nil, nil)
+	want := "worker exited without terminal event: stdout stream error: bufio.Scanner: token too long; exit status unknown"
+	if got != want {
+		t.Fatalf("stream failure detail = %q, want %q", got, want)
+	}
+	if got := stdoutFailureDetail(nil, errors.New("signal: killed"), nil); got != "worker exited without terminal event: signal: killed" {
+		t.Fatalf("plain exit detail = %q", got)
+	}
+}
+
+func TestCreateScanBodyLimit(t *testing.T) {
+	_, fr, ts := newTestServer(t)
+	big := `{"target":"http://big.example","note":"` + strings.Repeat("a", 1<<20) + `"}`
+	resp := postScan(t, ts, big, "")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("oversized body status = %d, want 400", resp.StatusCode)
+	}
+	if fr.startCount() != 0 {
+		t.Fatal("runner must not run for an oversized body")
 	}
 }

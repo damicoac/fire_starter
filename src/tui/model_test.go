@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -204,6 +205,18 @@ func TestTopBarShowsCounters(t *testing.T) {
 	}
 }
 
+// applyReportCmds executes a key press's returned cmd and applies any
+// reportRenderedMsg it produces, mirroring what the bubbletea runtime does.
+func applyReportCmds(m Model, cmd tea.Cmd) Model {
+	for _, msg := range runCmd(cmd) {
+		if r, ok := msg.(reportRenderedMsg); ok {
+			updated, _ := m.Update(r)
+			m = updated.(Model)
+		}
+	}
+	return m
+}
+
 func TestViewPerTabSeededContent(t *testing.T) {
 	m := seededModel(t)
 
@@ -218,8 +231,8 @@ func TestViewPerTabSeededContent(t *testing.T) {
 		{"6", []string{noReportEmptyState}},
 	}
 	for _, tc := range cases {
-		updated, _ := m.Update(keyMsg(tc.key))
-		m = updated.(Model)
+		updated, cmd := m.Update(keyMsg(tc.key))
+		m = applyReportCmds(updated.(Model), cmd)
 		view := m.View()
 		for _, exp := range tc.expected {
 			if !strings.Contains(view, exp) {
@@ -253,8 +266,8 @@ func TestViewPerTabEmptyStates(t *testing.T) {
 		{"6", noReportEmptyState},
 	}
 	for _, tc := range cases {
-		updated, _ := m.Update(keyMsg(tc.key))
-		m = updated.(Model)
+		updated, cmd := m.Update(keyMsg(tc.key))
+		m = applyReportCmds(updated.(Model), cmd)
 		if view := m.View(); !strings.Contains(view, tc.want) {
 			t.Errorf("tab %q missing empty state %q", tc.key, tc.want)
 		}
@@ -263,8 +276,18 @@ func TestViewPerTabEmptyStates(t *testing.T) {
 
 func TestAgentFinishedRendersReport(t *testing.T) {
 	m := seededModel(t)
-	updated, _ := m.Update(AgentFinishedMsg{Report: "# Engagement Done\n\nsummary text"})
+	updated, cmd := m.Update(AgentFinishedMsg{Report: "# Engagement Done\n\nsummary text"})
 	m = updated.(Model)
+	// The render now runs off the Update path: execute the returned batch
+	// (the stream-listener leaf needs a token to unblock) and apply the
+	// rendered report like the runtime would.
+	m.streamCh <- tea.QuitMsg{}
+	for _, msg := range runCmd(cmd) {
+		if r, ok := msg.(reportRenderedMsg); ok {
+			updated, _ = m.Update(r)
+			m = updated.(Model)
+		}
+	}
 
 	updated, _ = m.Update(keyMsg("6"))
 	m = updated.(Model)
@@ -380,5 +403,56 @@ func TestShortHelpShowsLogHints(t *testing.T) {
 	m = updated.(Model)
 	if view := m.View(); !strings.Contains(view, "group summaries") {
 		t.Errorf("full help overlay missing g hint:\n%s", view)
+	}
+}
+
+// TestReplayBatchesLogUpdates guards E2: during a StreamResetMsg replay each
+// LogMsg only stashes into allLogs (no per-entry wrapping, no viewport
+// churn), and pollTickMsg ends the replay with a single refresh.
+func TestReplayBatchesLogUpdates(t *testing.T) {
+	m := resizeModel(t, InitialModel(), 100, 30)
+
+	// Follow the Logs tab so the replay ends on a visible pane.
+	updated, _ := m.Update(keyMsg("2"))
+	m = updated.(Model)
+
+	updated, _ = m.Update(StreamResetMsg{Gen: m.streamGen})
+	m = updated.(Model)
+	if !m.replaying {
+		t.Fatal("StreamResetMsg did not set the replaying flag")
+	}
+
+	// Replay entries stash into allLogs; the logs pane stays untouched.
+	for i := range 3 {
+		updated, _ = m.Update(LogMsg{Gen: m.streamGen, Entry: LogEntry{Category: LogCategoryGeneral, Text: fmt.Sprintf("replayed %d", i)}})
+		m = updated.(Model)
+	}
+	if len(m.allLogs) != 3 {
+		t.Fatalf("allLogs = %d entries during replay, want 3", len(m.allLogs))
+	}
+	if len(m.visibleLogs) != 1 || !strings.Contains(m.visibleLogs[0], "No log entries") {
+		t.Fatalf("replay churned the logs pane: %q", m.visibleLogs)
+	}
+	if m.logsViewport.TotalLineCount() != 1 {
+		t.Fatalf("viewport holds %d lines during replay, want the single placeholder", m.logsViewport.TotalLineCount())
+	}
+
+	// pollTickMsg ends the replay and repopulates in one pass. A manual
+	// (FromTick:false) tick ends it without re-arming the poll chain.
+	updated, cmd := m.Update(pollTickMsg{})
+	m = updated.(Model)
+	if cmd != nil {
+		t.Fatalf("manual pollTickMsg re-armed a command (%T)", cmd)
+	}
+	if m.replaying {
+		t.Fatal("pollTickMsg did not clear the replaying flag")
+	}
+	if len(m.visibleLogs) != 3 {
+		t.Fatalf("visibleLogs = %d lines after replay, want 3", len(m.visibleLogs))
+	}
+	for i, line := range m.visibleLogs {
+		if !strings.Contains(line, fmt.Sprintf("replayed %d", i)) {
+			t.Fatalf("visibleLogs[%d] = %q, want replayed %d", i, line, i)
+		}
 	}
 }

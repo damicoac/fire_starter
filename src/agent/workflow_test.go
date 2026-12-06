@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"fire_starter/src/executor"
 	"fire_starter/src/matrix"
 )
 
@@ -286,7 +287,7 @@ func TestDeriveDefaultTargetDomains(t *testing.T) {
 }
 
 func TestScoreTool_HTTPRequestAllowedBeforeFirstExecution(t *testing.T) {
-	def := matrix.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
+	def := executor.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
 	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance}
 	snapshot := matrix.KnowledgeSnapshot{TargetPhases: map[string]matrix.Phase{"example.com": matrix.PhaseReconnaissance}}
 	state := &httpRequestGateState{}
@@ -298,7 +299,7 @@ func TestScoreTool_HTTPRequestAllowedBeforeFirstExecution(t *testing.T) {
 }
 
 func TestScoreTool_HTTPRequestBlockedWithoutNewIntelligence(t *testing.T) {
-	def := matrix.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
+	def := executor.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
 	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance}
 	snapshot := matrix.KnowledgeSnapshot{TargetPhases: map[string]matrix.Phase{"example.com": matrix.PhaseReconnaissance}}
 	state := &httpRequestGateState{}
@@ -311,7 +312,7 @@ func TestScoreTool_HTTPRequestBlockedWithoutNewIntelligence(t *testing.T) {
 }
 
 func TestScoreTool_HTTPRequestReenabledAfterNewIntelligence(t *testing.T) {
-	def := matrix.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
+	def := executor.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
 	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance}
 	baseline := matrix.KnowledgeSnapshot{DiscoveredURLCount: 1, TargetPhases: map[string]matrix.Phase{"example.com": matrix.PhaseReconnaissance}}
 	state := &httpRequestGateState{}
@@ -328,7 +329,7 @@ func TestScoreTool_HTTPRequestReenabledAfterNewIntelligence(t *testing.T) {
 }
 
 func TestScoreTool_HTTPRequestAllowsOneAuthReopenPerTargetState(t *testing.T) {
-	def := matrix.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
+	def := executor.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
 	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance}
 	snapshot := matrix.KnowledgeSnapshot{TargetPhases: map[string]matrix.Phase{"example.com": matrix.PhaseReconnaissance}}
 	state := &httpRequestGateState{}
@@ -351,7 +352,7 @@ func TestScoreTool_HTTPRequestAllowsOneAuthReopenPerTargetState(t *testing.T) {
 }
 
 func TestScoreTool_HTTPRequestAllowsMateriallyDifferentAuthState(t *testing.T) {
-	def := matrix.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
+	def := executor.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
 	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance}
 	snapshot := matrix.KnowledgeSnapshot{TargetPhases: map[string]matrix.Phase{"example.com": matrix.PhaseReconnaissance}}
 	state := &httpRequestGateState{}
@@ -373,7 +374,7 @@ func TestScoreTool_HTTPRequestAllowsMateriallyDifferentAuthState(t *testing.T) {
 }
 
 func TestScoreTool_HTTPRequestIgnoresGlobalSnapshotNoise(t *testing.T) {
-	def := matrix.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
+	def := executor.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
 	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance}
 	baseline := matrix.KnowledgeSnapshot{DiscoveredURLCount: 1, TargetPhases: map[string]matrix.Phase{"example.com": matrix.PhaseReconnaissance}}
 	state := &httpRequestGateState{}
@@ -392,7 +393,7 @@ func TestScoreTool_HTTPRequestIgnoresGlobalSnapshotNoise(t *testing.T) {
 }
 
 func TestScoreToolHTTPRequestGateHonorsExecutedHistory(t *testing.T) {
-	def := matrix.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
+	def := executor.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
 	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance}
 	snapshot := matrix.KnowledgeSnapshot{TargetPhases: map[string]matrix.Phase{"example.com": matrix.PhaseReconnaissance}}
 	state := &httpRequestGateState{
@@ -584,12 +585,12 @@ func TestLogHelperVulnerabilityConfirmRequiresEvidence(t *testing.T) {
 	env := &agentEnv{}
 	vulnID := matrix.GenerateVulnID("app.example.com", "Reflected XSS in search parameter")
 
-	if got := logHelperVulnerability(env, vulnID, args(matrix.VulnerabilityStatusConfirmed)); !strings.Contains(got, "cannot mark confirmed") {
+	if got := logHelperVulnerability(env, "app.example.com", vulnID, args(matrix.VulnerabilityStatusConfirmed)); !strings.Contains(got, "cannot mark confirmed") {
 		t.Errorf("confirm without evidence = %q, want gate refusal", got)
 	}
 
 	env.evidenceToolRuns = 1
-	if got := logHelperVulnerability(env, vulnID, args(matrix.VulnerabilityStatusConfirmed)); strings.Contains(got, "TOOL_ERROR") {
+	if got := logHelperVulnerability(env, "app.example.com", vulnID, args(matrix.VulnerabilityStatusConfirmed)); strings.Contains(got, "TOOL_ERROR") {
 		t.Errorf("confirm with evidence = %q, want success", got)
 	}
 
@@ -597,30 +598,33 @@ func TestLogHelperVulnerabilityConfirmRequiresEvidence(t *testing.T) {
 	infoArgs := args(matrix.VulnerabilityStatusInformational)
 	infoArgs["exploitable"] = "no"
 	infoArgs["severity"] = matrix.VulnerabilitySeverityInformational
-	if got := logHelperVulnerability(env, vulnID, infoArgs); strings.Contains(got, "TOOL_ERROR") {
+	if got := logHelperVulnerability(env, "app.example.com", vulnID, infoArgs); strings.Contains(got, "TOOL_ERROR") {
 		t.Errorf("informational without evidence = %q, want success", got)
 	}
 }
 
-// TestDispatchTechniqueTool_CachedPayloadCountsAsEvidence pins the helper
-// dedupe path: an already-successfully-executed payload returns a cached
-// evidence summary and satisfies the confirm gate instead of a hard
-// TOOL_ERROR that would starve the helper of verification evidence.
-func TestDispatchTechniqueTool_CachedPayloadCountsAsEvidence(t *testing.T) {
+// TestDispatchTechniqueTool_CachedPayloadIsNotEvidence pins the evidence
+// freshness rule: a cached payload hit (in-session hash or stale persisted
+// row) returns the already-executed summary but must NOT increment
+// evidenceToolRuns — only a fresh successful run in this session satisfies
+// the helper confirm gate.
+func TestDispatchTechniqueTool_CachedPayloadIsNotEvidence(t *testing.T) {
 	hash := "decision_test|" + `{"target":"https://app.example.com"}`
 	env := &agentEnv{
 		initialTarget: "app.example.com",
-		currentTarget: "app.example.com",
 		payloadHashes: map[string]bool{hash: true},
 	}
 	call := fantasy.ToolCallContent{ToolName: "decision_test", Input: `{"target":"https://app.example.com"}`}
 
-	res := dispatchTechniqueTool(context.Background(), env, call, true)
+	res := dispatchTechniqueTool(context.Background(), env, call, true, "app.example.com")
 	if strings.Contains(res, "TOOL_ERROR") {
-		t.Errorf("cached payload in helper mode = %q, want cached-evidence summary", res)
+		t.Errorf("cached payload in helper mode = %q, want already-executed summary", res)
 	}
-	if env.evidenceToolRuns != 1 {
-		t.Errorf("evidenceToolRuns = %d, want 1 (cached success counts once)", env.evidenceToolRuns)
+	if !strings.Contains(res, "cached successes do not count as verification evidence") {
+		t.Errorf("cached payload response %q must state that cached successes are not verification evidence", res)
+	}
+	if env.evidenceToolRuns != 0 {
+		t.Errorf("evidenceToolRuns = %d, want 0 (a stale cached success is not fresh verification evidence)", env.evidenceToolRuns)
 	}
 }
 
@@ -656,7 +660,7 @@ func TestRestorePersistedTargetsReplaysExecutedTools(t *testing.T) {
 		t.Fatalf("restored ExecutedTools = %#v, want [decision_nmap]", target.ExecutedTools)
 	}
 
-	scored := scoreTool(matrix.ToolDefinition{Name: "decision_nmap", Phase: "reconnaissance"}, target, matrix.KnowledgeSnapshot{}, nil)
+	scored := scoreTool(executor.ToolDefinition{Name: "decision_nmap", Phase: "reconnaissance"}, target, matrix.KnowledgeSnapshot{}, nil)
 	if scored.Score != -100 {
 		t.Fatalf("scoreTool for restored tool = %d, want -100 (already executed on this target)", scored.Score)
 	}
@@ -707,7 +711,7 @@ func TestRunPostLoopHelpersScopedToThisRun(t *testing.T) {
 		t.Fatalf("close temp db: %v", err)
 	}
 
-	executor, err := matrix.NewRealExecutor(nil)
+	executor, err := executor.New(nil)
 	if err != nil {
 		t.Fatalf("NewRealExecutor: %v", err)
 	}
@@ -835,25 +839,25 @@ func TestCompactHistoryKeepsToolPairs(t *testing.T) {
 	}
 }
 
-// TestDispatchTechniqueTool_CachedPathPayloadCountsAsEvidence mirrors
-// TestDispatchTechniqueTool_CachedPayloadCountsAsEvidence with a path-bearing
-// payload: evidence credit is host-scoped, so a cached run against a path on
-// the helper's host still satisfies the confirm gate.
-func TestDispatchTechniqueTool_CachedPathPayloadCountsAsEvidence(t *testing.T) {
+// TestDispatchTechniqueTool_CachedPathPayloadIsNotEvidence mirrors
+// TestDispatchTechniqueTool_CachedPayloadIsNotEvidence with a path-bearing
+// payload: the cached hit still early-returns with the already-executed
+// summary, and still grants no evidence credit even though the payload ran
+// against the helper's own host.
+func TestDispatchTechniqueTool_CachedPathPayloadIsNotEvidence(t *testing.T) {
 	hash := "decision_test|" + `{"target":"https://app.example.com/login.php"}`
 	env := &agentEnv{
 		initialTarget: "app.example.com",
-		currentTarget: "app.example.com",
 		payloadHashes: map[string]bool{hash: true},
 	}
 	call := fantasy.ToolCallContent{ToolName: "decision_test", Input: `{"target":"https://app.example.com/login.php"}`}
 
-	res := dispatchTechniqueTool(context.Background(), env, call, true)
+	res := dispatchTechniqueTool(context.Background(), env, call, true, "app.example.com")
 	if strings.Contains(res, "TOOL_ERROR") {
-		t.Errorf("cached path payload in helper mode = %q, want cached-evidence summary", res)
+		t.Errorf("cached path payload in helper mode = %q, want already-executed summary", res)
 	}
-	if env.evidenceToolRuns != 1 {
-		t.Errorf("evidenceToolRuns = %d, want 1 (host-scoped cached evidence)", env.evidenceToolRuns)
+	if env.evidenceToolRuns != 0 {
+		t.Errorf("evidenceToolRuns = %d, want 0 (cached host-matching success is still not fresh evidence)", env.evidenceToolRuns)
 	}
 }
 
@@ -864,12 +868,11 @@ func TestDispatchTechniqueTool_CachedPathOtherHostNotEvidence(t *testing.T) {
 	hash := "decision_test|" + `{"target":"https://app.example.com/login.php"}`
 	env := &agentEnv{
 		initialTarget: "app.example.com",
-		currentTarget: "other.example.com",
 		payloadHashes: map[string]bool{hash: true},
 	}
 	call := fantasy.ToolCallContent{ToolName: "decision_test", Input: `{"target":"https://app.example.com/login.php"}`}
 
-	res := dispatchTechniqueTool(context.Background(), env, call, true)
+	res := dispatchTechniqueTool(context.Background(), env, call, true, "other.example.com")
 	if strings.Contains(res, "TOOL_ERROR") {
 		t.Errorf("cached payload in helper mode = %q, want cached-evidence summary", res)
 	}
@@ -1123,7 +1126,7 @@ func TestRestorePersistedTargetsFaithfulForStaticAssetRows(t *testing.T) {
 	if target.CurrentPhase != matrix.PhaseReconnaissance {
 		t.Fatalf("folded CurrentPhase = %q, want %q", target.CurrentPhase, matrix.PhaseReconnaissance)
 	}
-	scored := scoreTool(matrix.ToolDefinition{Name: "decision_nmap", Phase: "reconnaissance"}, target, matrix.KnowledgeSnapshot{}, nil)
+	scored := scoreTool(executor.ToolDefinition{Name: "decision_nmap", Phase: "reconnaissance"}, target, matrix.KnowledgeSnapshot{}, nil)
 	if scored.Score != -100 {
 		t.Fatalf("scoreTool for folded tool on host target = %d, want -100", scored.Score)
 	}
@@ -1212,5 +1215,393 @@ func TestRestorePersistedTargetsFoldsLegacyPathRowsIntoHost(t *testing.T) {
 	}
 	if pending := env.kg.GetPendingTargets(map[string]bool{}); len(pending) != 0 {
 		t.Fatalf("GetPendingTargets() = %v, want [] (reporting-phase targets are complete)", pending)
+	}
+}
+
+// TestRestorePersistedTargetsInitDBFailureIsFatal pins the B1 rule: a
+// database that cannot be initialized must fail the run with an error naming
+// the database failure, not silently continue with an empty graph that would
+// re-attack already-covered targets.
+func TestRestorePersistedTargetsInitDBFailureIsFatal(t *testing.T) {
+	t.Cleanup(matrix.ResetDBForTest)
+	matrix.ResetDBForTest()
+
+	env := &agentEnv{
+		cfg:           Config{DBPath: filepath.Join(t.TempDir(), "missing-dir", "fire_starter.db")},
+		initialTarget: "app.example.com",
+		kg:            matrix.NewKnowledgeGraph(),
+	}
+	defer env.kg.Close()
+
+	err := restorePersistedTargets(env)
+	if err == nil {
+		t.Fatalf("restorePersistedTargets with an un-openable DB path must fail, got nil")
+	}
+	if !strings.Contains(err.Error(), "failed to init SQLite database") {
+		t.Errorf("error %q must name the database init failure", err)
+	}
+	if _, dbErr := matrix.GetVulnerabilities(); dbErr == nil || !strings.Contains(dbErr.Error(), "database not initialized") {
+		t.Errorf("after failed InitDB the singleton must stay uninitialized, got err=%v", dbErr)
+	}
+}
+
+// TestNewAgentEnvInitDBFailureIsFatal pins the caller contract: newAgentEnv
+// closes the freshly built knowledge graph and propagates the database
+// failure instead of returning a run environment over an empty graph.
+func TestNewAgentEnvInitDBFailureIsFatal(t *testing.T) {
+	t.Cleanup(matrix.ResetDBForTest)
+	matrix.ResetDBForTest()
+
+	env, err := newAgentEnv("app.example.com", Config{DBPath: filepath.Join(t.TempDir(), "missing-dir", "fire_starter.db")}, nil)
+	if err == nil {
+		if env != nil {
+			env.kg.Close()
+		}
+		t.Fatalf("newAgentEnv with an un-openable DB path must fail, got env=%v err=nil", env)
+	}
+	if !strings.Contains(err.Error(), "failed to init SQLite database") {
+		t.Errorf("error %q must name the database init failure", err)
+	}
+	if env != nil {
+		t.Errorf("newAgentEnv must return a nil env on database failure, got %#v", env)
+	}
+}
+
+// TestGenerateFinalReportSurfacesPersistErrors pins the B2 report line: the
+// returned report string must disclose the count of failed SQLite writes on
+// both the LLM narrative path (model nil → fallback summary here) and any
+// other final-assembly path, since they converge on one return.
+func TestGenerateFinalReportSurfacesPersistErrors(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Cleanup(matrix.ResetDBForTest)
+	matrix.ResetDBForTest()
+
+	env := &agentEnv{kg: matrix.NewKnowledgeGraph(), persistErrors: 2}
+	defer env.kg.Close()
+	env.cfg.ReportPath = filepath.Join(t.TempDir(), "report.md")
+
+	report := generateFinalReport(context.Background(), env)
+	if !strings.Contains(report, "persistence failures: 2") {
+		t.Errorf("final report %q must surface the persist-failure count", report)
+	}
+
+	env.persistErrors = 0
+	report = generateFinalReport(context.Background(), env)
+	if strings.Contains(report, "persistence failures") {
+		t.Errorf("clean-run report %q must not carry a persistence-failures line", report)
+	}
+}
+
+// --- D1: cancellation ---
+
+// noCallModel fails the test if its Generate is ever invoked: after a
+// cancelled context no scheduling work may reach the model.
+type noCallModel struct {
+	fantasy.LanguageModel
+	t *testing.T
+}
+
+func (m *noCallModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
+	m.t.Fatalf("model must not be invoked: the run context is already cancelled")
+	return nil, nil
+}
+
+// cancelAfterFirstCallModel cancels the run context while answering the
+// first Generate with a cheap knowledge-graph query tool call, so the loops
+// must unwind at the next iteration boundary instead of calling again.
+type cancelAfterFirstCallModel struct {
+	fantasy.LanguageModel
+	cancel func()
+	calls  int
+}
+
+func (m *cancelAfterFirstCallModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
+	m.calls++
+	if m.calls == 1 {
+		m.cancel()
+		return &fantasy.Response{Content: fantasy.ResponseContent{
+			fantasy.ToolCallContent{ToolCallID: "q-1", ToolName: "query_knowledge_graph", Input: `{"query_type":"ips"}`},
+		}}, nil
+	}
+	return &fantasy.Response{Content: fantasy.ResponseContent{
+		fantasy.TextContent{Text: "loop should have stopped before this call"},
+	}}, nil
+}
+
+func newCancelTestEnv(t *testing.T, model fantasy.LanguageModel) *agentEnv {
+	t.Cleanup(matrix.ResetDBForTest)
+	matrix.ResetDBForTest()
+	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "cancel.db")); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	kg := matrix.NewKnowledgeGraph()
+	t.Cleanup(kg.Close)
+	// Minimal real executor: registered targets make rankTools enumerate the
+	// executor's tools, so a nil executor would panic on a nil deref before
+	// the model stub is ever reached.
+	executor, err := executor.New([]executor.Decision{
+		{Identifier: "tool_default", Technique: "unknown_technique", UseCase: "testing"},
+	})
+	if err != nil {
+		t.Fatalf("NewRealExecutor: %v", err)
+	}
+	iters := 0
+	return &agentEnv{
+		cfg:         Config{MaxIters: 5},
+		model:       model,
+		kg:          kg,
+		executor:    executor,
+		globalIters: &iters,
+	}
+}
+
+// TestRunOrchestrationLoopPreCancelledContextReturnsImmediately pins the D1
+// rule: a pre-cancelled run context must abort scheduling at the top of the
+// first iteration with the context error and an empty processed set — the
+// model is never reached.
+func TestRunOrchestrationLoopPreCancelledContextReturnsImmediately(t *testing.T) {
+	model := &noCallModel{t: t}
+	env := newCancelTestEnv(t, model)
+	env.kg.AddURL("a.example.com", "https://a.example.com")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	processed, err := runOrchestrationLoop(ctx, env)
+	if err != context.Canceled {
+		t.Fatalf("runOrchestrationLoop err = %v, want context.Canceled", err)
+	}
+	if len(processed) != 0 {
+		t.Fatalf("processed = %v, want empty (cancelled before any scheduling)", processed)
+	}
+	if iters := *env.globalIters; iters != 0 {
+		t.Fatalf("globalIters = %d, want 0 (no target loop started)", iters)
+	}
+}
+
+// TestRunOrchestrationLoopStopsSchedulingAfterCancel pins the inner-loop ctx
+// check: with two pending targets and the context cancelled mid-first-target,
+// only the first target may be scheduled — the second inner iteration must
+// return instead of starting another target agent.
+func TestRunOrchestrationLoopStopsSchedulingAfterCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	model := &cancelAfterFirstCallModel{cancel: cancel}
+	env := newCancelTestEnv(t, model)
+	env.kg.AddURL("alpha.example.com", "https://alpha.example.com")
+	env.kg.AddURL("beta.example.com", "https://beta.example.com")
+
+	processed, err := runOrchestrationLoop(ctx, env)
+	if err != context.Canceled {
+		t.Fatalf("runOrchestrationLoop err = %v, want context.Canceled", err)
+	}
+	if len(processed) != 1 {
+		t.Fatalf("processed = %v, want exactly the one target scheduled before cancel", processed)
+	}
+	if model.calls != 1 {
+		t.Fatalf("model calls = %d, want 1 (cancelled run must not reach the model again)", model.calls)
+	}
+}
+
+// TestRunTargetAgentReturnsOnCancelledContext pins the D1 check at the top of
+// the target loop: after a mid-run cancellation the loop returns the context
+// error at the next iteration boundary instead of issuing another Generate.
+func TestRunTargetAgentReturnsOnCancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	model := &cancelAfterFirstCallModel{cancel: cancel}
+	env := newCancelTestEnv(t, model)
+
+	err := runTargetAgent(ctx, env, "cancel.example.com")
+	if err != context.Canceled {
+		t.Fatalf("runTargetAgent err = %v, want context.Canceled", err)
+	}
+	if model.calls != 1 {
+		t.Fatalf("model calls = %d, want 1 (cancelled loop must not generate again)", model.calls)
+	}
+}
+
+// --- D2: retry classification + jitter ---
+
+// genErrorModel returns the configured error from every Generate call and
+// counts the invocations.
+type genErrorModel struct {
+	fantasy.LanguageModel
+	err   error
+	calls int
+}
+
+func (m *genErrorModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
+	m.calls++
+	return nil, m.err
+}
+
+// TestGenerateWithRetryNonRetryableFailsImmediately pins the classification:
+// an auth-style error must return after exactly one Generate call.
+func TestGenerateWithRetryNonRetryableFailsImmediately(t *testing.T) {
+	m := &genErrorModel{err: fmt.Errorf("invalid api key supplied")}
+	_, err := generateWithRetry(context.Background(), m, fantasy.Call{}, 3)
+	if err == nil || !strings.Contains(err.Error(), "invalid api key") {
+		t.Fatalf("err = %v, want the original invalid-api-key error", err)
+	}
+	if m.calls != 1 {
+		t.Fatalf("Generate calls = %d, want 1 (non-retryable error must not be retried)", m.calls)
+	}
+}
+
+// TestGenerateWithRetryRateLimitRetries pins the throttle path: a 429 error
+// is retryable, so maxRetries=1 yields initial call + one retry.
+func TestGenerateWithRetryRateLimitRetries(t *testing.T) {
+	m := &genErrorModel{err: fmt.Errorf("429 too many requests")}
+	_, err := generateWithRetry(context.Background(), m, fantasy.Call{}, 1)
+	if err == nil || !strings.Contains(err.Error(), "429") {
+		t.Fatalf("err = %v, want the original 429 error after exhausting retries", err)
+	}
+	if m.calls != 2 {
+		t.Fatalf("Generate calls = %d, want 2 (initial + 1 retry)", m.calls)
+	}
+}
+
+// TestGenerateWithRetry5xxRetries pins the 5xx status-token classification:
+// a bare 500 in the error string is retryable.
+func TestGenerateWithRetry5xxRetries(t *testing.T) {
+	m := &genErrorModel{err: fmt.Errorf("500 internal server error")}
+	_, _ = generateWithRetry(context.Background(), m, fantasy.Call{}, 1)
+	if m.calls != 2 {
+		t.Fatalf("Generate calls = %d, want 2 (5xx errors are retryable)", m.calls)
+	}
+}
+
+// TestGenerateWithRetryJitterBoundsBackoffSleep pins the ±20% jitter: the
+// first (non-rate-limit) backoff is 500ms, so with maxRetries=1 the whole
+// call must take 500ms × [0.8, 1.2] ± 50ms scheduling tolerance.
+func TestGenerateWithRetryJitterBoundsBackoffSleep(t *testing.T) {
+	m := &genErrorModel{err: fmt.Errorf("500 internal server error")}
+	start := time.Now()
+	_, _ = generateWithRetry(context.Background(), m, fantasy.Call{}, 1)
+	elapsed := time.Since(start)
+
+	if elapsed < 350*time.Millisecond || elapsed > 650*time.Millisecond {
+		t.Fatalf("elapsed = %v, want within [350ms, 650ms] (500ms backoff ±20%% jitter ±50ms tolerance)", elapsed)
+	}
+}
+
+// --- D4: panic containment (agent dispatch path) ---
+
+// TestDispatchTechniqueToolPanickingExecutorIsContained pins the recover
+// wrapper: a module executor that panics mid-dispatch must surface as a
+// TOOL_ERROR string instead of killing the worker process.
+func TestDispatchTechniqueToolPanickingExecutorIsContained(t *testing.T) {
+	env := &agentEnv{
+		initialTarget: "app.example.com",
+		payloadHashes: map[string]bool{},
+		// executor left nil: ExecuteByToolName dereferences the nil receiver
+		// and panics — exactly the failure mode the recover wrapper contains.
+	}
+	call := fantasy.ToolCallContent{ToolName: "decision_boom", Input: `{"target":"https://app.example.com/"}`}
+
+	res := dispatchTechniqueTool(context.Background(), env, call, false, "app.example.com")
+	if !strings.Contains(res, "TOOL_ERROR: tool panicked") {
+		t.Fatalf("dispatchTechniqueTool with panicking executor = %q, want contained TOOL_ERROR", res)
+	}
+}
+
+// --- D5: duplicate target_completed tool_results ---
+
+// TestSplitSubmitToolCallReturnsDuplicateSubmits pins the orphan fix: only
+// the last target_completed is the submit, the earlier duplicates come back
+// in original order, and non-submit calls stay untouched.
+func TestSplitSubmitToolCallReturnsDuplicateSubmits(t *testing.T) {
+	toolCalls := []fantasy.ToolCallContent{
+		{ToolCallID: "dup-1", ToolName: "target_completed", Input: "{}"},
+		{ToolCallID: "q-1", ToolName: "query_knowledge_graph", Input: `{"query_type":"ips"}`},
+		{ToolCallID: "dup-2", ToolName: "target_completed", Input: "{}"},
+		{ToolCallID: "submit-3", ToolName: "target_completed", Input: "{}"},
+	}
+
+	submit, others, duplicates := splitSubmitToolCall(toolCalls)
+	if submit == nil || submit.ToolCallID != "submit-3" {
+		t.Fatalf("submit = %+v, want the third target_completed (submit-3)", submit)
+	}
+	if len(others) != 1 || others[0].ToolCallID != "q-1" {
+		t.Fatalf("others = %v, want only q-1", others)
+	}
+	if len(duplicates) != 2 || duplicates[0].ToolCallID != "dup-1" || duplicates[1].ToolCallID != "dup-2" {
+		t.Fatalf("duplicates = %v, want [dup-1 dup-2] in original order", duplicates)
+	}
+}
+
+// duplicateSubmitModel answers the first turn with three target_completed
+// calls and one query call, then text only; every prompt is recorded so the
+// test can inspect the tool message the loop fed back.
+type duplicateSubmitModel struct {
+	fantasy.LanguageModel
+	calls []fantasy.Call
+}
+
+func (m *duplicateSubmitModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
+	m.calls = append(m.calls, call)
+	if len(m.calls) == 1 {
+		return &fantasy.Response{Content: fantasy.ResponseContent{
+			fantasy.ToolCallContent{ToolCallID: "dup-1", ToolName: "target_completed", Input: "{}"},
+			fantasy.ToolCallContent{ToolCallID: "q-1", ToolName: "query_knowledge_graph", Input: `{"query_type":"ips"}`},
+			fantasy.ToolCallContent{ToolCallID: "dup-2", ToolName: "target_completed", Input: "{}"},
+			fantasy.ToolCallContent{ToolCallID: "submit-3", ToolName: "target_completed", Input: "{}"},
+		}}, nil
+	}
+	return &fantasy.Response{Content: fantasy.ResponseContent{
+		fantasy.TextContent{Text: "thinking"},
+	}}, nil
+}
+
+// TestRunTargetAgentAnswersDuplicateSubmitCalls pins the call-site half of
+// the orphan fix: the tool message fed back to the provider carries a
+// tool_result for every emitted tool call, with the superseded duplicates
+// answered as "duplicate target_completed ignored".
+func TestRunTargetAgentAnswersDuplicateSubmitCalls(t *testing.T) {
+	model := &duplicateSubmitModel{}
+	env := newCancelTestEnv(t, model)
+	env.cfg.MaxIters = 3
+
+	if err := runTargetAgent(context.Background(), env, "dup.example.com"); err != nil {
+		t.Fatalf("runTargetAgent: %v", err)
+	}
+	if len(model.calls) < 2 {
+		t.Fatalf("model calls = %d, want at least 2 (tool turn + follow-up turn)", len(model.calls))
+	}
+
+	var toolParts []fantasy.ToolResultPart
+	for _, msg := range model.calls[1].Prompt {
+		if msg.Role != "tool" {
+			continue
+		}
+		for _, p := range msg.Content {
+			if trp, ok := p.(fantasy.ToolResultPart); ok {
+				toolParts = append(toolParts, trp)
+			}
+		}
+	}
+	if len(toolParts) != 4 {
+		t.Fatalf("tool result parts = %d, want 4 (every emitted tool call answered)", len(toolParts))
+	}
+
+	byID := make(map[string]string)
+	for _, part := range toolParts {
+		tc, ok := part.Output.(fantasy.ToolResultOutputContentText)
+		if !ok {
+			t.Fatalf("tool result %s output %T, want text output", part.ToolCallID, part.Output)
+		}
+		byID[part.ToolCallID] = tc.Text
+	}
+	for _, dup := range []string{"dup-1", "dup-2"} {
+		if byID[dup] != "duplicate target_completed ignored" {
+			t.Fatalf("duplicate %s result = %q, want \"duplicate target_completed ignored\"", dup, byID[dup])
+		}
+	}
+	if _, ok := byID["q-1"]; !ok {
+		t.Fatalf("query tool call q-1 has no tool result: %v", byID)
+	}
+	if !strings.Contains(byID["submit-3"], "target_completed blocked") {
+		t.Fatalf("final submit result = %q, want the blocked-completion message", byID["submit-3"])
 	}
 }

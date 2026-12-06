@@ -11,18 +11,116 @@ import (
 	"fire_starter/src/agent"
 )
 
+// Credential is the wire form of a credential pair in scan configs. It is
+// deliberately a distinct struct (not an alias) so the wire contract lives
+// here and cannot drift silently: api_test.go's drift alarm fails when
+// agent.Credential grows or changes a field without mirroring it.
+type Credential struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
 // ScanConfig is the JSON body of POST /api/v1/scans: exactly the agent's
-// config fields. It is a type alias so clients (the TUI form) can build
-// configs without importing src/agent.
-type ScanConfig = agent.Config
+// config fields, mirrored field-for-field with identical names and json
+// tags. It is deliberately a distinct struct (not an alias of
+// agent.Config) so clients (the TUI form) can build configs without
+// importing src/agent; FromAgent/ToAgent shuttle between the two, and the
+// drift-alarm test fails the build when someone adds an agent.Config
+// field without mirroring it here.
+type ScanConfig struct {
+	Target            string       `json:"target"`
+	TargetDomains     []string     `json:"target_domains"`
+	Provider          string       `json:"provider"`
+	Model             string       `json:"model"`
+	BaseURL           string       `json:"base_url"`
+	MaxIters          int          `json:"max_iters"`
+	Verbose           bool         `json:"verbose"`
+	EfficiencyMode    bool         `json:"efficiency_mode"`
+	IPWhitelist       []string     `json:"ip_whitelist"`
+	RulesOfEngagement string       `json:"rules_of_engagement"`
+	Credentials       []Credential `json:"credentials"`
+	// DBPath is the SQLite database file. Defaults to the CWD-relative
+	// "fire_starter.db"; packaged deployments can pin an absolute path.
+	DBPath string `json:"db_path"`
+	// TLSSkipVerify disables TLS certificate verification for scanner
+	// traffic (opt-in for self-signed lab endpoints).
+	TLSSkipVerify bool `json:"tls_skip_verify"`
+	// OOBPublicHost is the externally reachable host[:port] of this
+	// scanner for out-of-band callbacks (blind SSRF/SSTI/XXE
+	// verification). Empty keeps the loopback-safe default; it must be
+	// set for blind OOB testing against remote targets.
+	OOBPublicHost string `json:"oob_public_host"`
+	// FreshRun clears the target's persisted engagement state (phase,
+	// executed tools, sitemap, findings) before the run instead of
+	// resuming it. Set by the -fresh CLI flag.
+	FreshRun bool `json:"fresh_run"`
+	// ReportPath is where the final markdown report is written; the
+	// machine-readable finding exports land in the same directory.
+	// Defaults to the CWD-relative "fire_starter_report.md". Server-managed
+	// scans set this to reports/<id>/report.md so concurrent scans don't
+	// overwrite each other's reports.
+	ReportPath string `json:"report_path"`
+}
 
-// Credential mirrors the config's credential pair without requiring clients
-// to import src/agent.
-type Credential = agent.Credential
+// FromAgent copies an agent config into its wire form. Field-for-field;
+// never reorder or rename without updating ScanConfig's tags in lockstep.
+func FromAgent(cfg agent.Config) ScanConfig {
+	creds := make([]Credential, 0, len(cfg.Credentials))
+	for _, c := range cfg.Credentials {
+		creds = append(creds, Credential{Username: c.Username, Password: c.Password})
+	}
+	return ScanConfig{
+		Target:            cfg.Target,
+		TargetDomains:     cfg.TargetDomains,
+		Provider:          cfg.Provider,
+		Model:             cfg.Model,
+		BaseURL:           cfg.BaseURL,
+		MaxIters:          cfg.MaxIters,
+		Verbose:           cfg.Verbose,
+		EfficiencyMode:    cfg.EfficiencyMode,
+		IPWhitelist:       cfg.IPWhitelist,
+		RulesOfEngagement: cfg.RulesOfEngagement,
+		Credentials:       creds,
+		DBPath:            cfg.DBPath,
+		TLSSkipVerify:     cfg.TLSSkipVerify,
+		OOBPublicHost:     cfg.OOBPublicHost,
+		FreshRun:          cfg.FreshRun,
+		ReportPath:        cfg.ReportPath,
+	}
+}
 
-// DefaultScanConfig returns the agent's default configuration, used to
-// prefill the TUI's scan form.
-func DefaultScanConfig() ScanConfig { return agent.DefaultConfig() }
+// ToAgent maps the wire form back into an agent config. The error return is
+// reserved for future validation (scope checks, field ranges); today the
+// mapping is total and always succeeds.
+func (c ScanConfig) ToAgent() (agent.Config, error) {
+	creds := make([]agent.Credential, 0, len(c.Credentials))
+	for _, cred := range c.Credentials {
+		creds = append(creds, agent.Credential{Username: cred.Username, Password: cred.Password})
+	}
+	return agent.Config{
+		Target:            c.Target,
+		TargetDomains:     c.TargetDomains,
+		Provider:          c.Provider,
+		Model:             c.Model,
+		BaseURL:           c.BaseURL,
+		MaxIters:          c.MaxIters,
+		Verbose:           c.Verbose,
+		EfficiencyMode:    c.EfficiencyMode,
+		IPWhitelist:       c.IPWhitelist,
+		RulesOfEngagement: c.RulesOfEngagement,
+		Credentials:       creds,
+		DBPath:            c.DBPath,
+		TLSSkipVerify:     c.TLSSkipVerify,
+		OOBPublicHost:     c.OOBPublicHost,
+		FreshRun:          c.FreshRun,
+		ReportPath:        c.ReportPath,
+	}, nil
+}
+
+// DefaultScanConfig returns the agent's default configuration in wire form
+// (built via FromAgent so the two default sets cannot diverge), used to
+// prefill the TUI's scan form and to seed POST /api/v1/scans decoding.
+func DefaultScanConfig() ScanConfig { return FromAgent(agent.DefaultConfig()) }
 
 // LogCategory classifies a log line for display and filtering.
 type LogCategory string

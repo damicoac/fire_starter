@@ -5,6 +5,7 @@ package server
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 
 	"fire_starter/src/agent"
 	"fire_starter/src/api"
+	"fire_starter/src/matrix"
 )
 
 const (
@@ -30,18 +32,43 @@ const (
 	subBuffer = 64
 	// stopGrace is how long a SIGTERM'd worker gets before SIGKILL.
 	stopGrace = 5 * time.Second
+	// maxTerminalScans bounds how many finished/error/stopped registry
+	// entries are kept; the oldest beyond the cap are pruned (reports stay
+	// on disk).
+	maxTerminalScans = 50
 )
 
 var (
 	errNoTarget = errors.New("target is required")
 	errNotFound = errors.New("scan not found")
 	errConflict = errors.New("conflict")
+
+	// ErrTooManyScans is returned by StartScan when the registry already
+	// holds the maximum number of concurrent (running) scans.
+	ErrTooManyScans = errors.New("too many concurrent scans")
+
+	// sseKeepaliveInterval is how long an idle SSE stream may stay silent
+	// before a keepalive comment is written; sseWriteDeadline bounds each
+	// individual stream write. Vars so tests can shrink them.
+	sseKeepaliveInterval = 15 * time.Second
+	sseWriteDeadline     = 10 * time.Second
 )
+
+// DuplicateScanError reports a StartScan rejected because a scan for the
+// same host-scope target is already running.
+type DuplicateScanError struct {
+	ExistingID string
+}
+
+func (e *DuplicateScanError) Error() string {
+	return fmt.Sprintf("a scan for this target is already running: %s", e.ExistingID)
+}
 
 // scan is one registry entry and its live state.
 type scan struct {
 	id            string
 	cfg           agent.Config
+	normTarget    string // host-scope-normalized target, for dedup
 	status        api.ScanStatus
 	createdAt     time.Time
 	finishedAt    time.Time
@@ -64,6 +91,7 @@ type Server struct {
 	scans      map[string]*scan
 	order      []string // insertion order; lists are newest-first
 	nextID     int
+	maxScans   int // cap on concurrently running scans; <=0 means default
 	runner     scanRunner
 	self       string
 	token      string
@@ -82,6 +110,10 @@ func WithToken(tok string) Option      { return func(s *Server) { s.token = tok 
 func WithHost(host string) Option      { return func(s *Server) { s.bindHost = host } }
 func WithReportsDir(dir string) Option { return func(s *Server) { s.reportsDir = dir } }
 
+// WithMaxScans caps how many scans may run concurrently; values <= 0 keep
+// the default.
+func WithMaxScans(n int) Option { return func(s *Server) { s.maxScans = n } }
+
 // New builds a Server. It refuses a non-loopback bind host without a token:
 // the API can start scans against arbitrary targets.
 func New(opts ...Option) (*Server, error) {
@@ -92,6 +124,9 @@ func New(opts ...Option) (*Server, error) {
 	s.rootCtx, s.rootCancel = context.WithCancel(context.Background())
 	for _, opt := range opts {
 		opt(s)
+	}
+	if s.maxScans <= 0 {
+		s.maxScans = 2
 	}
 	if s.runner == nil {
 		if s.self == "" {
@@ -136,8 +171,25 @@ func (s *Server) StartScan(ctx context.Context, cfg agent.Config) (api.ScanSumma
 		return api.ScanSummary{}, errNoTarget
 	}
 	cfg = withDefaults(cfg)
+	normalized := matrix.HostScopeTarget(strings.TrimSpace(cfg.Target))
 
 	s.mu.Lock()
+	// Admission control under the registration lock: one cap on concurrent
+	// scans and one dedup per running host-scope target.
+	running := 0
+	for _, existing := range s.scans {
+		if existing.status == api.StatusRunning {
+			running++
+			if existing.normTarget == normalized {
+				s.mu.Unlock()
+				return api.ScanSummary{}, &DuplicateScanError{ExistingID: existing.id}
+			}
+		}
+	}
+	if running >= s.maxScans {
+		s.mu.Unlock()
+		return api.ScanSummary{}, ErrTooManyScans
+	}
 	s.nextID++
 	id := fmt.Sprintf("s%d", s.nextID)
 	reportDir := filepath.Join(s.reportsDir, id)
@@ -150,6 +202,7 @@ func (s *Server) StartScan(ctx context.Context, cfg agent.Config) (api.ScanSumma
 	sc := &scan{
 		id:         id,
 		cfg:        cfg,
+		normTarget: normalized,
 		status:     api.StatusRunning,
 		createdAt:  time.Now(),
 		reportPath: cfg.ReportPath,
@@ -189,7 +242,7 @@ func (s *Server) StartScan(ctx context.Context, cfg agent.Config) (api.ScanSumma
 	}
 
 	s.mu.Lock()
-	summary := s.summaryLocked(sc)
+	summary := s.summaryLocked(sc, false)
 	s.mu.Unlock()
 	return summary, nil
 }
@@ -239,7 +292,7 @@ func (s *Server) applyEvent(sc *scan, ev api.WorkerEvent) {
 			return
 		}
 		sc.result = ev.Report
-		sc.markLocked(api.StatusFinished, ev)
+		s.markLocked(sc, api.StatusFinished, ev)
 	case api.EventError:
 		// An error racing an explicit stop (the graceful cancel surfaces as
 		// "context canceled") is noise: the stop transition wins.
@@ -247,14 +300,14 @@ func (s *Server) applyEvent(sc *scan, ev api.WorkerEvent) {
 			return
 		}
 		sc.errMsg = ev.Error
-		sc.markLocked(api.StatusError, ev)
+		s.markLocked(sc, api.StatusError, ev)
 	}
 	s.broadcastLocked(sc, ev)
 }
 
-// markLocked transitions to a terminal status and records the canonical
-// terminal event replayed to late subscribers.
-func (sc *scan) markLocked(status api.ScanStatus, ev api.WorkerEvent) {
+// markLocked transitions to a terminal status, records the canonical
+// terminal event replayed to late subscribers, and prunes the registry.
+func (s *Server) markLocked(sc *scan, status api.ScanStatus, ev api.WorkerEvent) {
 	sc.status = status
 	sc.finishedAt = time.Now()
 	term := ev
@@ -262,6 +315,34 @@ func (sc *scan) markLocked(status api.ScanStatus, ev api.WorkerEvent) {
 	if status == api.StatusFinished {
 		sc.reportReady = true
 	}
+	s.pruneLocked()
+}
+
+// pruneLocked drops the oldest terminal scans while more than
+// maxTerminalScans remain. Reports stay on disk; only registry entries are
+// removed. s.order is insertion order, so the oldest entries sit at the
+// front.
+func (s *Server) pruneLocked() {
+	terminal := 0
+	for _, id := range s.order {
+		if sc := s.scans[id]; sc.status.Terminal() {
+			terminal++
+		}
+	}
+	excess := terminal - maxTerminalScans
+	if excess <= 0 {
+		return
+	}
+	kept := make([]string, 0, len(s.order)-excess)
+	for _, id := range s.order {
+		if excess > 0 && s.scans[id].status.Terminal() {
+			excess--
+			delete(s.scans, id)
+			continue
+		}
+		kept = append(kept, id)
+	}
+	s.order = kept
 }
 
 // broadcastLocked fans the event out to SSE subscribers, dropping it for
@@ -313,7 +394,7 @@ func (s *Server) stopScan(sc *scan) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if sc.status == api.StatusRunning {
-		sc.markLocked(api.StatusStopped, api.WorkerEvent{Type: api.EventStopped})
+		s.markLocked(sc, api.StatusStopped, api.WorkerEvent{Type: api.EventStopped})
 		s.broadcastLocked(sc, api.WorkerEvent{Type: api.EventStopped})
 	}
 }
@@ -339,18 +420,20 @@ func (s *Server) DeleteScan(id string) error {
 	return nil
 }
 
-// ListScans returns all scans, newest first.
+// ListScans returns all scans, newest first. Summaries omit Result: the
+// report body only ships on the single-scan endpoint, keeping the 2s TUI
+// poll payload small.
 func (s *Server) ListScans() []api.ScanSummary {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]api.ScanSummary, 0, len(s.order))
 	for i := len(s.order) - 1; i >= 0; i-- {
-		out = append(out, s.summaryLocked(s.scans[s.order[i]]))
+		out = append(out, s.summaryLocked(s.scans[s.order[i]], false))
 	}
 	return out
 }
 
-// GetScan returns one scan's summary.
+// GetScan returns one scan's summary, including the report result.
 func (s *Server) GetScan(id string) (api.ScanSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -358,11 +441,12 @@ func (s *Server) GetScan(id string) (api.ScanSummary, error) {
 	if sc == nil {
 		return api.ScanSummary{}, errNotFound
 	}
-	return s.summaryLocked(sc), nil
+	return s.summaryLocked(sc, true), nil
 }
 
-// Shutdown stops all running workers and releases the root context.
-func (s *Server) Shutdown(_ context.Context) error {
+// Shutdown stops all running workers in parallel, bounded by ctx, and
+// releases the root context once every stop has completed.
+func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	running := make([]*scan, 0, len(s.scans))
 	for _, id := range s.order {
@@ -371,14 +455,36 @@ func (s *Server) Shutdown(_ context.Context) error {
 		}
 	}
 	s.mu.Unlock()
+
+	var wg sync.WaitGroup
+	wg.Add(len(running))
 	for _, sc := range running {
-		s.stopScan(sc)
+		go func(sc *scan) {
+			defer wg.Done()
+			s.stopScan(sc)
+		}(sc)
 	}
-	s.rootCancel()
-	return nil
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		s.rootCancel()
+		return nil
+	case <-ctx.Done():
+		// Deadline expired while stops were in flight: release the root
+		// context too, then report the deadline.
+		s.rootCancel()
+		return ctx.Err()
+	}
 }
 
-func (s *Server) summaryLocked(sc *scan) api.ScanSummary {
+// summaryLocked renders a scan summary. includeResult controls whether the
+// report body is attached: only the single-scan endpoints pay for it; the
+// list/poll path never carries it.
+func (s *Server) summaryLocked(sc *scan, includeResult bool) api.ScanSummary {
 	sum := api.ScanSummary{
 		ID:          sc.id,
 		Target:      sc.cfg.Target,
@@ -388,7 +494,9 @@ func (s *Server) summaryLocked(sc *scan) api.ScanSummary {
 		CreatedAt:   sc.createdAt,
 		Error:       sc.errMsg,
 		ReportReady: sc.reportReady,
-		Result:      sc.result,
+	}
+	if includeResult {
+		sum.Result = sc.result
 	}
 	if !sc.finishedAt.IsZero() {
 		t := sc.finishedAt
@@ -418,7 +526,7 @@ func (s *Server) Handler() http.Handler {
 		token := s.token
 		s.mu.Unlock()
 		if token != "" && r.URL.Path != "/healthz" {
-			if r.Header.Get("Authorization") != "Bearer "+token {
+			if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
@@ -428,20 +536,34 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) handleCreateScan(w http.ResponseWriter, r *http.Request) {
+	// Scan configs are small JSON documents; reject anything oversized
+	// before the decoder sees it.
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	// Decode into the defaults so absent fields keep LoadConfig semantics
 	// (e.g. efficiency_mode defaults to true unless explicitly false).
-	cfg := agent.DefaultConfig()
+	cfg := api.DefaultScanConfig()
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
 		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	summary, err := s.StartScan(r.Context(), cfg)
+	agentCfg, err := cfg.ToAgent()
 	if err != nil {
-		if errors.Is(err, errNoTarget) {
+		http.Error(w, "invalid config: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	summary, err := s.StartScan(r.Context(), agentCfg)
+	if err != nil {
+		var dup *DuplicateScanError
+		switch {
+		case errors.As(err, &dup):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "existing_id": dup.ExistingID})
+		case errors.Is(err, ErrTooManyScans):
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		case errors.Is(err, errNoTarget):
 			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+		default:
+			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, http.StatusCreated, summary)
@@ -551,12 +673,43 @@ func eventFrame(ev api.WorkerEvent) (string, []byte) {
 
 // handleEvents serves the per-scan SSE stream: replay (buffered logs, then
 // latest KG, then terminal event if any) followed by live events. The
-// connection stays open after terminal events.
+// connection stays open after terminal events. Every write is bounded by a
+// write deadline (a zero-window client cannot pin the goroutine), and the
+// stream emits an SSE comment whenever it would otherwise sit idle past
+// sseKeepaliveInterval so intermediaries do not reap it.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
+	}
+	rc := http.NewResponseController(w)
+	// lastWrite tracks the last successful frame so the ticker enforces
+	// "keepalive after sseKeepaliveInterval of silence", not a fixed cadence.
+	var lastWrite time.Time
+	// writeFrame sets the per-write deadline, emits one SSE frame (raw
+	// lines allowed for keepalive comments), and flushes.
+	writeFrame := func(event string, data []byte) error {
+		if err := rc.SetWriteDeadline(time.Now().Add(sseWriteDeadline)); err != nil {
+			return err
+		}
+		if err := api.WriteEvent(w, event, data); err != nil {
+			return err
+		}
+		flusher.Flush()
+		lastWrite = time.Now()
+		return nil
+	}
+	writeKeepalive := func() error {
+		if err := rc.SetWriteDeadline(time.Now().Add(sseWriteDeadline)); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
+			return err
+		}
+		flusher.Flush()
+		lastWrite = time.Now()
+		return nil
 	}
 
 	ch := make(chan api.WorkerEvent, subBuffer)
@@ -586,32 +739,40 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 
 	for _, entry := range logs {
-		if err := api.WriteEvent(w, string(api.EventLog), mustJSON(entry)); err != nil {
+		if err := writeFrame(string(api.EventLog), mustJSON(entry)); err != nil {
 			return
 		}
 	}
 	if len(kg) > 0 {
-		if err := api.WriteEvent(w, string(api.EventKG), kg); err != nil {
+		if err := writeFrame(string(api.EventKG), kg); err != nil {
 			return
 		}
 	}
 	if term != nil {
-		if err := api.WriteEvent(w, string(term.Type), terminalPayload(*term)); err != nil {
+		if err := writeFrame(string(term.Type), terminalPayload(*term)); err != nil {
 			return
 		}
 	}
 	flusher.Flush()
 
+	ticker := time.NewTicker(sseKeepaliveInterval)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
-		case ev := <-ch:
-			name, data := eventFrame(ev)
-			if err := api.WriteEvent(w, name, data); err != nil {
+		case <-ticker.C:
+			if time.Since(lastWrite) < sseKeepaliveInterval {
+				continue // events kept the stream alive; no comment needed
+			}
+			if err := writeKeepalive(); err != nil {
 				return
 			}
-			flusher.Flush()
+		case ev := <-ch:
+			name, data := eventFrame(ev)
+			if err := writeFrame(name, data); err != nil {
+				return
+			}
 		}
 	}
 }

@@ -23,6 +23,9 @@ type CrossTargetCredentialTesting struct {
 	CurrentTarget string
 	Targets       []string
 	Credentials   []CrossTargetCredential
+	// results mirrors the rows returned by the last Execute run so Results()
+	// can report the typed contract; guarded by Mu.
+	results []crossTargetResult
 }
 
 // CrossTargetCredential is one username/password pair to replay.
@@ -67,11 +70,19 @@ type crossTargetResult struct {
 }
 
 func (c *CrossTargetCredentialTesting) Execute(ctx context.Context) ([]crossTargetResult, error) {
+	store := func(rows []crossTargetResult) {
+		c.Mu.Lock()
+		c.results = rows
+		c.Mu.Unlock()
+	}
+
 	if len(c.Credentials) == 0 {
-		return []crossTargetResult{{
+		rows := []crossTargetResult{{
 			Status: "inconclusive",
 			Detail: "no credentials supplied in the payload",
-		}}, nil
+		}}
+		store(rows)
+		return rows, nil
 	}
 
 	client := c.Client
@@ -102,7 +113,57 @@ func (c *CrossTargetCredentialTesting) Execute(ctx context.Context) ([]crossTarg
 			results = append(results, result)
 		}
 	}
+	store(results)
 	return results, nil
+}
+
+// Results reports the typed result of the last Execute run (ResultProvider
+// contract). Findings mirror the Execute rows one-to-one; Data carries the
+// extras the legacy result rows exposed so the knowledge-graph structural
+// extractor keeps its behavior: the gained post-login cookies (ingested as
+// scoped session tokens) and the contacted target URLs.
+func (c *CrossTargetCredentialTesting) Results() (*ModuleResult, error) {
+	c.Mu.Lock()
+	rows := make([]crossTargetResult, len(c.results))
+	copy(rows, c.results)
+	c.Mu.Unlock()
+
+	confirmed := 0
+	findings := make([]FindingRow, 0, len(rows))
+	scopedCookies := make([]string, 0, len(rows))
+	testedTargets := make([]string, 0, len(rows))
+	seenTargets := make(map[string]bool)
+	for _, r := range rows {
+		if r.Status == "vulnerable" {
+			confirmed++
+		}
+		evidence := r.Finding
+		if evidence == "" {
+			evidence = r.Detail
+		}
+		findings = append(findings, FindingRow{
+			Detail:   r.Detail,
+			Severity: SeverityFromFindingStatus(r.Status),
+			Status:   r.Status,
+			Evidence: evidence,
+		})
+		scopedCookies = append(scopedCookies, r.Cookies...)
+		if r.Target != "" && !seenTargets[r.Target] {
+			seenTargets[r.Target] = true
+			testedTargets = append(testedTargets, r.Target)
+		}
+	}
+	return &ModuleResult{
+		Status:   "ok",
+		Summary:  fmt.Sprintf("Cross-target credential testing from %s: %d attempt(s), %d confirmed reuse(s)", c.CurrentTarget, len(rows), confirmed),
+		Findings: findings,
+		Data: map[string]any{
+			"current_target": c.CurrentTarget,
+			"tested_targets": testedTargets,
+			"cookies":        scopedCookies,
+		},
+		PoCs: c.GetPoCs(),
+	}, nil
 }
 
 // attemptLogin replays one credential against one target's detected login

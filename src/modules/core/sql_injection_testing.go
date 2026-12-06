@@ -466,6 +466,38 @@ func (m *SQLInjectionTesting) addResult(vector InputVector, payload SQLPayload, 
 	})
 }
 
+// Results reports the typed result of the last Execute run (ResultProvider
+// contract). The findings mirror m.results one-to-one; the evidence text is
+// the module's evidence-tagged detail, probe PoCs ride in PoCs, and Data
+// keeps the scanned target reachable for URL extraction consumers.
+func (m *SQLInjectionTesting) Results() (*ModuleResult, error) {
+	m.Mu.Lock()
+	rows := make([]SQLInjectionTestingResult, len(m.results))
+	copy(rows, m.results)
+	m.Mu.Unlock()
+
+	vulnerable := 0
+	findings := make([]FindingRow, 0, len(rows))
+	for _, r := range rows {
+		if r.Status == "vulnerable" {
+			vulnerable++
+		}
+		findings = append(findings, FindingRow{
+			Detail:   r.Detail,
+			Severity: SeverityFromFindingStatus(r.Status),
+			Status:   r.Status,
+			Evidence: r.Detail,
+		})
+	}
+	return &ModuleResult{
+		Status:   "ok",
+		Summary:  fmt.Sprintf("SQL injection testing on %s: %d finding(s), %d vulnerable", m.Target, len(rows), vulnerable),
+		Findings: findings,
+		Data:     map[string]any{"target": m.Target},
+		PoCs:     m.GetPoCs(),
+	}, nil
+}
+
 func init() {
 	RegisterModule("sql_injection_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
 

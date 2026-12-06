@@ -18,13 +18,27 @@ import (
 	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/lipgloss"
 )
 
 type LogMsg struct {
 	Gen   int64 // stream generation; Update drops stale streams
 	Entry LogEntry
+}
+
+// maxLogEntries caps both the stashed log history and the wrapped lines the
+// viewport keeps, so a long replay cannot grow memory unboundedly.
+const maxLogEntries = 2000
+
+// appendLog appends an entry to allLogs, rotating out the oldest entry past
+// the cap.
+func (m *Model) appendLog(entry LogEntry) {
+	if len(m.allLogs) >= maxLogEntries {
+		copy(m.allLogs, m.allLogs[1:])
+		m.allLogs[len(m.allLogs)-1] = entry
+		return
+	}
+	m.allLogs = append(m.allLogs, entry)
 }
 
 type AgentFinishedMsg struct {
@@ -43,6 +57,13 @@ type KGVulnerability struct {
 	Severity string
 }
 
+// KGCredential is one harvested credential pair shown in the target
+// inspector.
+type KGCredential struct {
+	Username string
+	Password string
+}
+
 type KGTarget struct {
 	Value                string
 	Type                 string
@@ -52,11 +73,8 @@ type KGTarget struct {
 	Tokens               []string
 	Vulnerabilities      []string
 	VulnerabilityDetails []KGVulnerability
-	Credentials          []struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
-	SiteMap *matrix.SiteMap `json:"site_map,omitempty"`
+	Credentials          []KGCredential
+	SiteMap              *matrix.SiteMap `json:"site_map,omitempty"`
 }
 
 // tab identifies one of the six full-screen workbench tabs.
@@ -89,8 +107,9 @@ type Model struct {
 	showHelp             bool
 	revealSecrets        bool
 	findingsStatusFilter string
-	reportRenderer       *glamour.TermRenderer
-	reportWidth          int
+	replaying            bool // log replay in flight: LogMsg stashes only
+	connDown             bool // last registry poll failed: server unreachable
+	reportGotoTop        bool // pending GotoTop for the next reportRenderedMsg
 	start                time.Time
 	allLogs              []LogEntry
 	visibleLogs          []string
@@ -159,35 +178,16 @@ func (m Model) Init() tea.Cmd {
 }
 
 func parseKG(data []byte, existingTargets []KGTarget) []KGTarget {
-	var kg struct {
-		Targets map[string]struct {
-			Value           string   `json:"value"`
-			Type            string   `json:"type"`
-			Score           int      `json:"score"`
-			CurrentPhase    string   `json:"current_phase"`
-			OpenPorts       []int    `json:"open_ports"`
-			Tokens          []string `json:"tokens"`
-			Vulnerabilities []string `json:"vulnerabilities"`
-			Credentials     []struct {
-				Username string `json:"username"`
-				Password string `json:"password"`
-			} `json:"credentials"`
-			SiteMap *matrix.SiteMap `json:"site_map"`
-		} `json:"targets"`
-		VulnerabilityRecords []struct {
-			TargetDomain string `json:"TargetDomain"`
-			Finding      string `json:"Finding"`
-			Status       string `json:"Status"`
-			Severity     string `json:"Severity"`
-		} `json:"vulnerability_records"`
-	}
-
-	if err := json.Unmarshal(data, &kg); err != nil {
+	// The wire shape is the shared api.KGSnapshot DTO: the same struct the
+	// worker stamps with its version before emitting. matrix.SiteMap stays
+	// authoritative — the DTO carries it as raw JSON and it is decoded here.
+	snap, err := api.ParseKGSnapshot(data)
+	if err != nil {
 		return existingTargets
 	}
 
 	vulnerabilityDetailsByTarget := make(map[string][]KGVulnerability)
-	for _, v := range kg.VulnerabilityRecords {
+	for _, v := range snap.VulnerabilityRecords {
 		if strings.TrimSpace(v.Finding) == "" || strings.TrimSpace(v.Status) == "" {
 			continue
 		}
@@ -195,7 +195,17 @@ func parseKG(data []byte, existingTargets []KGTarget) []KGTarget {
 	}
 
 	var newTargets []KGTarget
-	for _, t := range kg.Targets {
+	for _, t := range snap.Targets {
+		var siteMap *matrix.SiteMap
+		if len(t.SiteMap) > 0 {
+			if err := json.Unmarshal(t.SiteMap, &siteMap); err != nil {
+				siteMap = nil
+			}
+		}
+		creds := make([]KGCredential, 0, len(t.Credentials))
+		for _, c := range t.Credentials {
+			creds = append(creds, KGCredential{Username: c.Username, Password: c.Password})
+		}
 		newTargets = append(newTargets, KGTarget{
 			Value:                t.Value,
 			Type:                 t.Type,
@@ -205,8 +215,8 @@ func parseKG(data []byte, existingTargets []KGTarget) []KGTarget {
 			Tokens:               t.Tokens,
 			Vulnerabilities:      t.Vulnerabilities,
 			VulnerabilityDetails: vulnerabilityDetailsByTarget[t.Value],
-			Credentials:          t.Credentials,
-			SiteMap:              t.SiteMap,
+			Credentials:          creds,
+			SiteMap:              siteMap,
 		})
 	}
 
@@ -301,20 +311,22 @@ func (m Model) logFilterLabel() string {
 }
 
 // setTab activates a tab and refreshes its content; it returns any command
-// the newly active tab needs (e.g. fetching the report for the Report tab).
+// the newly active tab needs (e.g. fetching and rendering the report for the
+// Report tab).
 func (m *Model) setTab(t tab) []tea.Cmd {
 	m.activeTab = t
-	m.refreshTab()
+	cmds := m.refreshTab()
 	if t == tabReport {
-		return []tea.Cmd{FetchReportCmd(m.client, m.selectedID(), m.streamGen)}
+		cmds = append(cmds, FetchReportCmd(m.client, m.selectedID(), m.streamGen))
 	}
-	return nil
+	return cmds
 }
 
-// refreshTab rebuilds the active tab's content pane.
-func (m *Model) refreshTab() {
+// refreshTab rebuilds the active tab's content pane, returning any command
+// it needs (the Report tab's glamour render runs off the Update path).
+func (m *Model) refreshTab() []tea.Cmd {
 	if !m.ready {
-		return
+		return nil
 	}
 	switch m.activeTab {
 	case tabScans:
@@ -328,8 +340,9 @@ func (m *Model) refreshTab() {
 	case tabFindings:
 		m.syncFindingsDetail()
 	case tabReport:
-		m.refreshReport()
+		return []tea.Cmd{m.refreshReportCmd()}
 	}
+	return nil
 }
 
 // syncInspector renders the selected target into the inspector viewport.
@@ -363,8 +376,9 @@ func (m *Model) syncFindingsDetail() {
 	m.findingsDetail.SetContent(hardWrap(renderFindingDetail(rows[cur], m.findingsDetail.Width), m.findingsDetail.Width))
 }
 
-// resize sizes every component for the new terminal geometry.
-func (m *Model) resize(width, height int) {
+// resize sizes every component for the new terminal geometry, returning any
+// command the rebuild needs (the report re-render).
+func (m *Model) resize(width, height int) []tea.Cmd {
 	m.width = width
 	m.height = height
 	m.contentHeight = max(2, height-6) // 2-line top bar, tab bar, help line, pane borders
@@ -422,7 +436,7 @@ func (m *Model) resize(width, height int) {
 	// Report: full width, re-rendered only when the width changed.
 	m.reportViewport.Width = innerW
 	m.reportViewport.Height = m.contentHeight
-	m.refreshReport()
+	return []tea.Cmd{m.refreshReportCmd()}
 }
 
 // handleKey routes a key press: global keys first, then per-tab delegation.
@@ -596,7 +610,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.handleMouse(msg)...)
 
 	case tea.WindowSizeMsg:
-		m.resize(msg.Width, msg.Height)
+		cmds = append(cmds, m.resize(msg.Width, msg.Height)...)
 
 	case StreamResetMsg:
 		cmds = append(cmds, m.listenStreamCmd())
@@ -617,9 +631,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.reportMD = ""
 		m.reportMissed = false
 		m.finished = false
+		// The events up to the next pollTickMsg are a replay: LogMsg takes
+		// the O(n) batch path (stash only) and pollTickMsg refreshes once.
+		m.replaying = true
 		if m.ready {
 			m.refreshLogs(false)
-			m.refreshReport()
+			cmds = append(cmds, m.refreshReportCmd())
 			m.syncInspector()
 			m.syncNodeDetail()
 			m.syncFindingsDetail()
@@ -630,13 +647,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.listenStreamCmd()
 		}
 		cmds = append(cmds, m.listenStreamCmd())
-		const maxLogs = 2000
-		if len(m.allLogs) >= maxLogs {
-			copy(m.allLogs, m.allLogs[1:])
-			m.allLogs[len(m.allLogs)-1] = msg.Entry
-		} else {
-			m.allLogs = append(m.allLogs, msg.Entry)
+		if m.replaying {
+			// Replay fast path: stash the entry only; pollTickMsg ends the
+			// replay with a single refreshLogs instead of per-entry
+			// viewport churn (O(n) replay instead of O(n²)).
+			m.appendLog(msg.Entry)
+			return m, tea.Batch(cmds...)
 		}
+		m.appendLog(msg.Entry)
 
 		if m.activeTab != tabLogs {
 			return m, tea.Batch(cmds...)
@@ -655,7 +673,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		formatted := formatLogText(msg.Entry, m.collapsedSummaries)
 		wrapped := wrapLogLine(formatted, m.logsViewport.Width)
-		if len(m.visibleLogs) >= maxLogs {
+		if len(m.visibleLogs) >= maxLogEntries {
 			copy(m.visibleLogs, m.visibleLogs[1:])
 			m.visibleLogs[len(m.visibleLogs)-1] = wrapped
 		} else {
@@ -719,10 +737,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.refreshLogs(true)
 			}
 		}
-		m.refreshReport()
-		m.reportViewport.GotoTop()
-		// Upgrade the one-liner to the full markdown report.
-		cmds = append(cmds, FetchReportCmd(m.client, m.selectedID(), m.streamGen))
+		// Upgrade the one-liner to the full markdown report. The render runs
+		// off the Update path; reportGotoTop makes the resulting
+		// reportRenderedMsg jump to the top as before.
+		m.reportGotoTop = true
+		cmds = append(cmds, m.refreshReportCmd(), FetchReportCmd(m.client, m.selectedID(), m.streamGen))
 
 	case ScanErrorMsg:
 		if msg.Gen != m.streamGen {
@@ -739,27 +758,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case ScanListMsg:
-		cmds = append(cmds, pollScansCmd(m.client))
-		if cmd := m.updateScansList(msg.Scans); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-		if m.selected != nil {
-			found := false
-			for i := range msg.Scans {
-				if msg.Scans[i].ID == m.selected.ID {
-					sel := msg.Scans[i]
-					m.selected = &sel
-					found = true
-					break
-				}
-			}
-			if !found {
-				m.selected = nil // deleted while following it
-			}
-		}
+		cmds = append(cmds, m.handleScanListMsg(msg)...)
 
 	case pollTickMsg:
-		cmds = append(cmds, pollScansCmd(m.client))
+		if m.replaying {
+			// Replay is over: one refresh repopulates the logs pane.
+			m.replaying = false
+			if m.ready && m.activeTab == tabLogs {
+				m.refreshLogs(true)
+			}
+		}
+		if msg.FromTick {
+			cmds = append(cmds, pollScansCmd(m.client))
+		}
+
+	case reportRenderedMsg:
+		if cmd := m.applyReportRender(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 
 	case ScanCreatedMsg:
 		m.form = nil
@@ -791,7 +807,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.reportMD = msg.Content
 			m.reportMissed = false
 		}
-		m.refreshReport()
+		cmds = append(cmds, m.refreshReportCmd())
 
 	case spinner.TickMsg:
 		if !m.finished {
@@ -802,6 +818,40 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, tea.Batch(cmds...)
+}
+
+// handleScanListMsg applies a registry poll result: on failure flag the
+// server unreachable and keep the previous list; on success update the list
+// and selection as usual. Only tick-driven polls re-arm pollScansCmd, so the
+// manual refresh (the r key) never multiplies the poll chain.
+func (m *Model) handleScanListMsg(msg ScanListMsg) []tea.Cmd {
+	var cmds []tea.Cmd
+	if msg.Err == nil {
+		m.connDown = false
+		if cmd := m.updateScansList(msg.Scans); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		if m.selected != nil {
+			found := false
+			for i := range msg.Scans {
+				if msg.Scans[i].ID == m.selected.ID {
+					sel := msg.Scans[i]
+					m.selected = &sel
+					found = true
+					break
+				}
+			}
+			if !found {
+				m.selected = nil // deleted while following it
+			}
+		}
+	} else {
+		m.connDown = true
+	}
+	if msg.FromTick {
+		cmds = append(cmds, pollScansCmd(m.client))
+	}
+	return cmds
 }
 
 // handleMouse routes mouse input: tab-bar clicks, then wheel scrolling for
@@ -884,11 +934,16 @@ func (m Model) topBarView() string {
 	}
 	elapsed := statusStyle.Render("⏱ " + formatDuration(time.Since(m.start)))
 	targets := statusStyle.Render(fmt.Sprintf("Targets %d", len(m.kgTargets)))
+	var conn string
+	if m.connDown {
+		conn = warnStyle.Render("⚠ server unreachable")
+	}
 
 	sep := mutedStyle.Render("│")
 	line1 := joinNonEmpty([]string{
 		title,
 		status,
+		conn,
 		elapsed,
 		targets,
 		severityBadgesSummary(m.kgTargets),

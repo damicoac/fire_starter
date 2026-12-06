@@ -194,6 +194,45 @@ func TestStreamStoppedEvent(t *testing.T) {
 	}
 }
 
+// TestStreamReconnectBackoffDoubles: repeated failed connects back off
+// exponentially (1s, then 2s) instead of retrying at a fixed cadence.
+func TestStreamReconnectBackoffDoubles(t *testing.T) {
+	var mu sync.Mutex
+	start := time.Now()
+	var arrivals []time.Duration
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		arrivals = append(arrivals, time.Since(start))
+		mu.Unlock()
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	c := &Client{BaseURL: srv.URL, HTTP: srv.Client()}
+	ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Stream(ctx, "s1", 1, make(chan tea.Msg, 1))
+	}()
+	<-done
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(arrivals) < 3 {
+		t.Fatalf("got %d connect attempts in 4.5s (%v), want >= 3", len(arrivals), arrivals)
+	}
+	d1 := arrivals[1] - arrivals[0]
+	d2 := arrivals[2] - arrivals[1]
+	if d1 < 800*time.Millisecond || d1 > 1700*time.Millisecond {
+		t.Fatalf("first retry gap %v, want ~1s (arrivals: %v)", d1, arrivals)
+	}
+	if d2 < 1800*time.Millisecond || d2 > 3200*time.Millisecond {
+		t.Fatalf("second retry gap %v, want ~2s — backoff must double (arrivals: %v)", d2, arrivals)
+	}
+}
+
 func TestScanListCreateWire(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/scans", func(w http.ResponseWriter, _ *http.Request) {

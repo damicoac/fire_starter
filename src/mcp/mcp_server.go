@@ -7,14 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/url"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
 
 	"fire_starter/src/agent"
+	"fire_starter/src/executor"
 	"fire_starter/src/matrix"
+	"fire_starter/src/scope"
 
 	"github.com/charmbracelet/log"
 )
@@ -28,59 +29,28 @@ type RegisteredTool struct {
 
 type MCPServer struct {
 	kg       *matrix.KnowledgeGraph
-	executor *matrix.RealExecutor
+	executor *executor.Real
 	tools    map[string]RegisteredTool
-	// allow decides whether a requested execution target is inside the
-	// configured engagement scope. It is consulted before every module
-	// execution and must never be nil in practice (NewMCPServer falls back
-	// to defaultScopeAllow).
-	allow func(target string) bool
+	// guard is the engagement-scope guard consulted before every module
+	// execution; AllowPayload rejects any target-bearing payload value that
+	// resolves outside the scope, fail-closed. NewMCPServer falls back to a
+	// loopback-only guard when nil is passed.
+	guard *scope.Guard
 }
 
-// defaultScopeAllow is the deny-by-default guard used when no explicit scope
-// function is supplied: only targets that resolve exclusively to loopback
-// addresses (127.0.0.0/8, ::1) pass. An MCP server started without an
-// engagement config must not enable technique execution against arbitrary
-// remote hosts.
-func DefaultScopeAllow(target string) bool {
-	candidate := strings.TrimSpace(target)
-	if candidate == "" {
-		return false
-	}
-	if strings.Contains(candidate, "://") {
-		u, err := url.Parse(candidate)
-		if err != nil || u.Hostname() == "" {
-			return false
-		}
-		candidate = u.Hostname()
-	}
-	if ip := net.ParseIP(candidate); ip != nil {
-		return ip.IsLoopback()
-	}
-	ips, err := net.LookupIP(candidate)
-	if err != nil || len(ips) == 0 {
-		return false
-	}
-	for _, ip := range ips {
-		if !ip.IsLoopback() {
-			return false
-		}
-	}
-	return true
-}
-
-// NewMCPServer builds an MCP server. allow is the scope guard consulted by the
-// module-execution tools; passing nil selects defaultScopeAllow (loopback
-// only, deny everything else).
-func NewMCPServer(kg *matrix.KnowledgeGraph, executor *matrix.RealExecutor, allow func(target string) bool) *MCPServer {
-	if allow == nil {
-		allow = DefaultScopeAllow
+// NewMCPServer builds an MCP server. guard is the scope guard consulted by
+// the module-execution tools; passing nil selects the loopback-only
+// deny-by-default guard (with no declared engagement scope, nothing outside
+// the operator's own machine may be attacked).
+func NewMCPServer(kg *matrix.KnowledgeGraph, executor *executor.Real, guard *scope.Guard) *MCPServer {
+	if guard == nil {
+		guard = scope.NewLoopbackGuard()
 	}
 	server := &MCPServer{
 		kg:       kg,
 		executor: executor,
 		tools:    make(map[string]RegisteredTool),
-		allow:    allow,
+		guard:    guard,
 	}
 	server.registerBuiltinTools()
 	return server
@@ -204,39 +174,17 @@ func (s *MCPServer) registerBuiltinTools() {
 			payload = make(map[string]interface{})
 		}
 		// Scope guard FIRST: refuse to point any technique at a target
-		// outside the configured engagement scope (ip_whitelist plus the
-		// configured target). Every host-ish key the executor honors must
-		// pass the allow function — url, ip, and target (plus the same keys
-		// of a nested payload map), mirroring agent's
-		// isPayloadAllowedByIPWhitelist — so a bypass like
-		// {"url": <in-scope>, "target": <out-of-scope>} is rejected. A
-		// payload with none of these keys is rejected as well — it would
-		// otherwise fall back to module defaults.
-		candidates := make([]string, 0, 4)
-		collect := func(value any) {
-			if str, ok := value.(string); ok && strings.TrimSpace(str) != "" {
-				candidates = append(candidates, str)
-			}
-		}
-		collect(payload["url"])
-		collect(payload["ip"])
-		collect(payload["target"])
-		if nested, ok := payload["payload"].(map[string]any); ok {
-			collect(nested["url"])
-			collect(nested["ip"])
-			collect(nested["target"])
-		}
-		inScope := len(candidates) > 0
-		if inScope {
-			for _, candidate := range candidates {
-				if !s.allow(candidate) {
-					inScope = false
-					break
-				}
-			}
-		}
-		if !inScope {
-			return nil, fmt.Errorf("target out of scope")
+		// outside the configured engagement scope. The guard walks every
+		// target-bearing key of the payload — url, ip, target, targets,
+		// host, domain, ... — including values nested in maps/slices and
+		// comma-separated strings, so a bypass like {"url": <in-scope>,
+		// "targets": [<out-of-scope>]} is rejected. A payload with no
+		// target-bearing keys passes this check-time guard; the
+		// connect-time dial guard (installed on the shared transport via
+		// core.ConfigureTransport) closes that gap on the actual dialed
+		// address, so module defaults can still never egress out of scope.
+		if err := s.guard.AllowPayload(payload); err != nil {
+			return nil, fmt.Errorf("target out of scope: %w", err)
 		}
 		if s.executor == nil {
 			return nil, fmt.Errorf("executor not configured on MCP server")
@@ -360,9 +308,20 @@ func isNotificationID(raw json.RawMessage) bool {
 	return trimmed == "" || trimmed == "null"
 }
 
-// ServeSTDIO reads JSON-RPC requests from reader and writes responses to writer
+// ServeSTDIO reads JSON-RPC requests from reader and writes responses to
+// writer. Every request is served in its own goroutine so a slow tool cannot
+// head-of-line-block the stdio pipe; responses are serialized through one
+// writer mutex and may interleave — MCP clients correlate responses by ID,
+// so out-of-order delivery relative to requests is allowed. Closing the
+// reader (EOF or read error) cancels every in-flight request's derived
+// context before ServeSTDIO returns.
 func (s *MCPServer) ServeSTDIO(reader io.Reader, writer io.Writer) error {
 	var writerMu sync.Mutex
+	var wg sync.WaitGroup
+	// serverCtx is canceled on scanner loop exit (EOF or read error) so
+	// aborted in-flight tool handlers stop instead of leaking past return.
+	serverCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	scanner := bufio.NewScanner(reader)
 	// Allow up to 10MB JSON-RPC message payloads instead of default 64KB
 	const maxMessageSize = 10 * 1024 * 1024
@@ -396,22 +355,41 @@ func (s *MCPServer) ServeSTDIO(reader io.Reader, writer io.Writer) error {
 			continue
 		}
 
-		// Notifications carry no response ID and get no response.
+		// Notifications carry no response ID and get no response, so
+		// "notifications/initialized" is a natural no-op.
 		if isNotificationID(req.ID) {
 			continue
 		}
 
-		resp := s.handleRequest(context.Background(), req)
-		respBytes, _ := json.Marshal(resp)
-		writerMu.Lock()
-		_, _ = writer.Write(append(respBytes, '\n'))
-		writerMu.Unlock()
+		wg.Add(1)
+		go func(req JSONRPCRequest) {
+			defer wg.Done()
+			resp := s.handleRequest(serverCtx, req)
+			respBytes, _ := json.Marshal(resp)
+			writerMu.Lock()
+			_, _ = writer.Write(append(respBytes, '\n'))
+			writerMu.Unlock()
+		}(req)
 	}
+	cancel()
+	wg.Wait()
 	return scanner.Err()
 }
 
 func (s *MCPServer) handleRequest(ctx context.Context, req JSONRPCRequest) JSONRPCResponse {
 	switch req.Method {
+	case "initialize":
+		// Minimal spec-conformant handshake so MCP clients can connect.
+		resRaw, _ := json.Marshal(map[string]interface{}{
+			"protocolVersion": "2024-11-05",
+			"capabilities":    map[string]interface{}{"tools": map[string]interface{}{}},
+		})
+		return JSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  resRaw,
+		}
+
 	case "tools/list":
 		var toolList []ToolDescriptor
 		for _, t := range s.tools {
@@ -451,7 +429,7 @@ func (s *MCPServer) handleRequest(ctx context.Context, req JSONRPCRequest) JSONR
 			}
 		}
 
-		result, err := tool.Handler(ctx, params.Arguments)
+		result, err := invokeToolHandler(ctx, tool.Handler, params.Arguments)
 		if err != nil {
 			return JSONRPCResponse{
 				JSONRPC: "2.0",
@@ -474,4 +452,18 @@ func (s *MCPServer) handleRequest(ctx context.Context, req JSONRPCRequest) JSONR
 			Error:   &JSONRPCError{Code: -32601, Message: "Method not found"},
 		}
 	}
+}
+
+// invokeToolHandler runs a registered tool handler with panic containment: a
+// panicking module must not take down the whole MCP server process, so the
+// panic converts into an error surfaced as a JSON-RPC -32000 response and
+// the stack is kept in the debug log.
+func invokeToolHandler(ctx context.Context, handler ToolHandler, args map[string]interface{}) (result interface{}, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Debugf("tool panic stack: %s", debug.Stack())
+			err = fmt.Errorf("tool panicked: %v", r)
+		}
+	}()
+	return handler(ctx, args)
 }

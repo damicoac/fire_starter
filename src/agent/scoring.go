@@ -6,11 +6,12 @@ import (
 	"strings"
 	"sync"
 
+	"fire_starter/src/executor"
 	"fire_starter/src/matrix"
 )
 
 type scoredTool struct {
-	Definition matrix.ToolDefinition
+	Definition executor.ToolDefinition
 	Score      int
 	Reasons    []string
 }
@@ -272,7 +273,7 @@ func discoveredServiceFamilies(target *matrix.Target) map[string]bool {
 	return families
 }
 
-func scoreTool(def matrix.ToolDefinition, target *matrix.Target, snapshot matrix.KnowledgeSnapshot, httpRequestState *httpRequestGateState) scoredTool {
+func scoreTool(def executor.ToolDefinition, target *matrix.Target, snapshot matrix.KnowledgeSnapshot, httpRequestState *httpRequestGateState) scoredTool {
 	stage := matrix.Phase(def.Phase)
 	score := 0
 	reasons := make([]string, 0, 4)
@@ -372,8 +373,11 @@ func canCompleteTarget(snapshot matrix.KnowledgeSnapshot, target string, efficie
 		return true, "target exhausted"
 	}
 
-	if efficiencyMode {
-		return true, "efficiency mode enabled, target can be skipped or exited early"
+	// Efficiency mode may skip a target only after it completed recon: a
+	// turn-1 completion with zero verification must never short-circuit an
+	// unverified target still in its reconnaissance phase.
+	if efficiencyMode && phase != matrix.PhaseReconnaissance {
+		return true, "efficiency mode: recon complete, skipping remaining phases"
 	}
 
 	if snapshot.VulnerabilityCount == 0 {
@@ -427,13 +431,14 @@ func snapshotDelta(before, after matrix.KnowledgeSnapshot) string {
 // applyHTTPRequestGate updates the decision_http_request bookkeeping after a
 // successful execution: when an authenticated follow-up ran against an
 // unchanged target fingerprint, its gate key is burned so it cannot be reused
-// for the same target state.
-func applyHTTPRequestGate(env *agentEnv) {
+// for the same target state. currentTarget is the target the calling loop
+// operates on; the gate state lives on that target's knowledge-graph record.
+func applyHTTPRequestGate(env *agentEnv, currentTarget string) {
 	state := env.httpRequestState
 	if state == nil {
 		return
 	}
-	env.kg.MutateTarget(env.currentTarget, func(targetObj *matrix.Target) {
+	env.kg.MutateTarget(currentTarget, func(targetObj *matrix.Target) {
 		targetFingerprint := httpRequestTargetFingerprint(targetObj)
 		authFingerprint := httpRequestAuthFingerprint(targetObj)
 		if state.hasRun() && authFingerprint != state.lastAuthFP() && targetFingerprint == state.lastTargetFP() {

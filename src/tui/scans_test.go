@@ -1,6 +1,10 @@
 package tui
 
 import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -463,5 +467,140 @@ func TestActionErrorSurfacesWithoutForm(t *testing.T) {
 	m = updated.(Model)
 	if m.form.errMsg != "boom" {
 		t.Fatalf("form errMsg = %q, want boom", m.form.errMsg)
+	}
+}
+
+// isTickCmd reports whether cmd is a slow 2s-tick poll command: executing it
+// must not produce a message immediately. Manual poll commands return
+// pollResultMsg synchronously; tea.Tick closures sit in their timer. (%T
+// cannot discriminate — both are anonymous `func() tea.Msg` values.)
+func isTickCmd(cmd tea.Cmd) bool {
+	if cmd == nil {
+		return false
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	select {
+	case <-done:
+		return false
+	case <-time.After(100 * time.Millisecond):
+		return true
+	}
+}
+
+// TestScanListRearmsOnlyFromTick guards E1: manual (r-key) refresh results
+// must never re-arm the 2s poll chain, tick-driven ones must re-arm exactly
+// one chain.
+func TestScanListRearmsOnlyFromTick(t *testing.T) {
+	m := resizeModel(t, NewAppModel(nil), 100, 30)
+
+	for i := range 3 {
+		cmds := m.handleScanListMsg(ScanListMsg{FromTick: false})
+		for _, cmd := range cmds {
+			if isTickCmd(cmd) {
+				t.Fatalf("manual ScanListMsg re-armed the 2s tick chain (iteration %d)", i)
+			}
+		}
+	}
+
+	cmds := m.handleScanListMsg(ScanListMsg{FromTick: true})
+	n := 0
+	for _, cmd := range cmds {
+		if isTickCmd(cmd) {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("tick ScanListMsg re-armed %d tick commands, want exactly 1", n)
+	}
+
+	// A failed manual poll must not re-arm either.
+	for _, cmd := range m.handleScanListMsg(ScanListMsg{FromTick: false, Err: errors.New("boom")}) {
+		if isTickCmd(cmd) {
+			t.Fatal("failed manual ScanListMsg re-armed the 2s tick chain")
+		}
+	}
+	cmds = m.handleScanListMsg(ScanListMsg{FromTick: true, Err: errors.New("boom")})
+	n = 0
+	for _, cmd := range cmds {
+		if isTickCmd(cmd) {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("failed tick ScanListMsg re-armed %d tick commands, want exactly 1 (chain must survive errors)", n)
+	}
+}
+
+// TestPollTickRearmsOnlyFromTick asserts the same contract for pollTickMsg
+// (nil-client / failed-poll path).
+func TestPollTickRearmsOnlyFromTick(t *testing.T) {
+	m := resizeModel(t, NewAppModel(nil), 100, 30)
+
+	updated, cmd := m.Update(pollTickMsg{FromTick: false})
+	m = updated.(Model)
+	if cmd != nil {
+		t.Fatalf("manual pollTickMsg re-armed a command (%T)", cmd)
+	}
+
+	updated, cmd = m.Update(pollTickMsg{FromTick: true})
+	m = updated.(Model)
+	if !isTickCmd(cmd) {
+		t.Fatalf("tick pollTickMsg did not re-arm exactly one 2s tick chain (cmd=%v)", cmd)
+	}
+}
+
+// TestConnDownMarkerAndRecovery: a failing registry poll flags the model and
+// the top bar renders "server unreachable"; the next successful poll clears
+// both.
+func TestConnDownMarkerAndRecovery(t *testing.T) {
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "boom", http.StatusBadGateway)
+	}))
+	defer failSrv.Close()
+
+	m := resizeModel(t, NewAppModel(&Client{BaseURL: failSrv.URL, HTTP: failSrv.Client()}), 100, 30)
+	m.updateScansList([]api.ScanSummary{{ID: "s1", Target: "http://127.0.0.1", Status: api.StatusRunning}})
+
+	msg := pollResultMsg(m.client, false)
+	slm, ok := msg.(ScanListMsg)
+	if !ok || slm.Err == nil {
+		t.Fatalf("failing poll produced %T (%+v), want ScanListMsg with Err", msg, msg)
+	}
+	updated, cmd := m.Update(slm)
+	m = updated.(Model)
+	if !m.connDown {
+		t.Fatal("failed poll did not set connDown")
+	}
+	if cmd != nil {
+		t.Fatalf("failed manual poll re-armed a command: %T", cmd)
+	}
+	// The previously known list survives a failed poll untouched.
+	if len(m.lastScans) != 1 || m.lastScans[0].ID != "s1" {
+		t.Fatalf("failed poll clobbered the list: %+v", m.lastScans)
+	}
+	if view := m.View(); !strings.Contains(view, "server unreachable") {
+		t.Fatalf("view missing server-unreachable marker:\n%s", view)
+	}
+
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"scans":[{"id":"s1","target":"http://127.0.0.1","status":"running"}]}`)
+	}))
+	defer okSrv.Close()
+	m.client = &Client{BaseURL: okSrv.URL, HTTP: okSrv.Client()}
+
+	msg = pollResultMsg(m.client, false)
+	slm = msg.(ScanListMsg)
+	if slm.Err != nil {
+		t.Fatalf("healthy poll errored: %v", slm.Err)
+	}
+	updated, _ = m.Update(slm)
+	m = updated.(Model)
+	if m.connDown {
+		t.Fatal("successful poll did not clear connDown")
+	}
+	if view := m.View(); strings.Contains(view, "server unreachable") {
+		t.Fatal("unreachable marker still rendered after recovery")
 	}
 }

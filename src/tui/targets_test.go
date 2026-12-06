@@ -20,11 +20,8 @@ func sampleTarget() KGTarget {
 			{Finding: "SQL injection in /login", Status: "confirmed", Severity: "high"},
 			{Finding: "Server header disclosure", Status: "informational", Severity: "informational"},
 		},
-		Credentials: []struct {
-			Username string `json:"username"`
-			Password string `json:"password"`
-		}{{Username: "alice", Password: "s3cr3t-pw"}},
-		Tokens: []string{strings.Repeat("tok", 30)},
+		Credentials: []KGCredential{{Username: "alice", Password: "s3cr3t-pw"}},
+		Tokens:      []string{strings.Repeat("tok", 30)},
 	}
 }
 

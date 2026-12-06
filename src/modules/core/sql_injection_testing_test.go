@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -428,5 +429,81 @@ func TestSQLInjectionTesting_FormBodyKeepsOriginalFields(t *testing.T) {
 	}
 	if got := captured.Get("remember"); got != "yes" {
 		t.Errorf("Expected untouched field remember=yes, got %q", got)
+	}
+}
+
+// TestSQLInjectionTesting_Results pins the typed ResultProvider contract:
+// Execute keeps its legacy row slice, and Results() mirrors the same rows as
+// typed findings with the severity mapping applied.
+func TestSQLInjectionTesting_Results(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("id")
+		switch {
+		case q == "1":
+			_, _ = io.WriteString(w, "User profile: Alice")
+		case strings.HasPrefix(q, "'"):
+			_, _ = io.WriteString(w, "SQL syntax error: unexpected token")
+		default:
+			_, _ = io.WriteString(w, "User profile not found")
+		}
+	}))
+	defer server.Close()
+
+	m := NewSQLInjectionTesting(server.URL + "/?id=1")
+	results, err := m.Execute(context.Background())
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if len(results) == 0 {
+		t.Fatalf("expected findings from the mock server, got none")
+	}
+
+	// Execute output keeps the legacy shape: a plain row slice.
+	rowsJSON, err := json.Marshal(results)
+	if err != nil {
+		t.Fatalf("marshal legacy rows failed: %v", err)
+	}
+	var legacyRows []map[string]any
+	if err := json.Unmarshal(rowsJSON, &legacyRows); err != nil {
+		t.Fatalf("Execute output is no longer a row slice: %v (%s)", err, rowsJSON)
+	}
+
+	res, err := m.Results()
+	if err != nil {
+		t.Fatalf("Results failed: %v", err)
+	}
+	if res.Status != "ok" {
+		t.Errorf("Status = %q, want ok", res.Status)
+	}
+	if !strings.Contains(res.Summary, "SQL injection testing on") || !strings.Contains(res.Summary, m.Target) {
+		t.Errorf("Summary = %q, want the module headline with the target", res.Summary)
+	}
+	if len(res.Findings) != len(legacyRows) {
+		t.Fatalf("findings = %d rows, want one per legacy row (%d)", len(res.Findings), len(legacyRows))
+	}
+
+	vulnerable := 0
+	for i, f := range res.Findings {
+		if f.Status != fmt.Sprint(legacyRows[i]["status"]) {
+			t.Errorf("finding %d status = %q, want legacy %q", i, f.Status, legacyRows[i]["status"])
+		}
+		if f.Status == "vulnerable" {
+			vulnerable++
+			if f.Severity != "high" {
+				t.Errorf("vulnerable finding severity = %q, want high", f.Severity)
+			}
+		}
+		if f.Evidence == "" {
+			t.Errorf("finding %d carries no evidence text", i)
+		}
+	}
+	if vulnerable == 0 {
+		t.Fatalf("expected at least one vulnerable finding, got %+v", res.Findings)
+	}
+	if res.Data["target"] != m.Target {
+		t.Errorf("Data[target] = %v, want %q", res.Data["target"], m.Target)
+	}
+	if len(res.PoCs) == 0 {
+		t.Errorf("vulnerable SQL injection findings must carry recorded PoCs")
 	}
 }

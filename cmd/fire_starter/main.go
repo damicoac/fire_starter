@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"fire_starter/src/agent"
+	"fire_starter/src/executor"
 	"fire_starter/src/matrix"
 	"fire_starter/src/mcp"
+	core "fire_starter/src/modules/core"
 	"fire_starter/src/server"
 	"fire_starter/src/tui"
 	tea "github.com/charmbracelet/bubbletea"
@@ -25,24 +27,25 @@ import (
 // CLI flags live at package scope so applyFlagOverrides (and the replay
 // branch) can read them directly.
 var (
-	configPath  = flag.String("config", "", "Path to JSON config file")
-	target      = flag.String("target", "", "Target IP or URL to test")
-	provider    = flag.String("provider", "", "LLM provider (openai, anthropic, gemini, local)")
-	modelName   = flag.String("model", "", "Model ID to use")
-	baseURL     = flag.String("base-url", "", "Custom base URL for the provider")
-	maxIters    = flag.Int("max-iters", 0, "Maximum execution loop iterations")
-	verbose     = flag.Bool("verbose", false, "Enable verbose logging")
-	efficiency  = flag.Bool("efficiency", true, "Enable efficiency mode to skip low value targets (default true, use -efficiency=false to disable)")
-	mcpMode     = flag.Bool("mcp", false, "Run in Model Context Protocol (MCP) server mode via STDIO")
-	insecureTLS = flag.Bool("insecure-tls", false, "Skip TLS certificate verification (for self-signed lab endpoints only)")
-	oobHost     = flag.String("oob-host", "", "Public host[:port] of this scanner reachable by targets for out-of-band (OOB) callbacks; required for remote blind OOB testing")
-	fresh       = flag.Bool("fresh", false, "start a clean assessment: clear persisted engagement state (phase, tools, sitemap, findings) for the target before running")
-	replayPath  = flag.String("replay", "", "Path to a findings SQLite DB; re-issue stored PoC requests and report which findings still reproduce (no LLM required)")
-	serveMode   = flag.Bool("serve", false, "run the headless REST API server (no TUI)")
-	serveAddr   = flag.String("addr", "127.0.0.1:8765", "listen address for -serve (and the embedded API server's guard)")
-	serverURL   = flag.String("server", "", "drive a remote fire_starter API server from the TUI, e.g. http://127.0.0.1:8765")
-	apiToken    = flag.String("api-token", "", "API bearer token required for non-loopback binds (env: FIRE_STARTER_API_TOKEN)")
-	scanWorker  = flag.Bool("scan-worker", false, "internal: run one scan as a worker subprocess (used by the API server)")
+	configPath   = flag.String("config", "", "Path to JSON config file")
+	target       = flag.String("target", "", "Target IP or URL to test")
+	provider     = flag.String("provider", "", "LLM provider (openai, anthropic, gemini, local)")
+	modelName    = flag.String("model", "", "Model ID to use")
+	baseURL      = flag.String("base-url", "", "Custom base URL for the provider")
+	maxIters     = flag.Int("max-iters", 0, "Maximum execution loop iterations")
+	verbose      = flag.Bool("verbose", false, "Enable verbose logging")
+	efficiency   = flag.Bool("efficiency", true, "Enable efficiency mode to skip low value targets (default true, use -efficiency=false to disable)")
+	mcpMode      = flag.Bool("mcp", false, "Run in Model Context Protocol (MCP) server mode via STDIO")
+	insecureTLS  = flag.Bool("insecure-tls", false, "Skip TLS certificate verification (for self-signed lab endpoints only)")
+	oobHost      = flag.String("oob-host", "", "Public host[:port] of this scanner reachable by targets for out-of-band (OOB) callbacks; required for remote blind OOB testing")
+	fresh        = flag.Bool("fresh", false, "start a clean assessment: clear persisted engagement state (phase, tools, sitemap, findings) for the target before running")
+	replayPath   = flag.String("replay", "", "Path to a findings SQLite DB; re-issue stored PoC requests and report which findings still reproduce (no LLM required)")
+	serveMode    = flag.Bool("serve", false, "run the headless REST API server (no TUI)")
+	serveAddr    = flag.String("addr", "127.0.0.1:8765", "listen address for -serve (and the embedded API server's guard)")
+	serverURL    = flag.String("server", "", "drive a remote fire_starter API server from the TUI, e.g. http://127.0.0.1:8765")
+	apiToken     = flag.String("api-token", "", "API bearer token required for non-loopback binds (env: FIRE_STARTER_API_TOKEN)")
+	maxScansFlag = flag.Int("max-scans", 2, "maximum concurrent API-driven scans")
+	scanWorker   = flag.Bool("scan-worker", false, "internal: run one scan as a worker subprocess (used by the API server)")
 )
 
 func main() {
@@ -92,11 +95,11 @@ func main() {
 			log.Warnf("Failed to init SQLite database: %v", err)
 		}
 
-		decisions, err := matrix.LoadDecisions("src/matrix/decisions.json")
+		decisions, err := executor.LoadDecisions()
 		if err != nil {
 			log.Fatalf("Failed to load decisions: %v", err)
 		}
-		executor, err := matrix.NewRealExecutor(decisions)
+		executor, err := executor.New(decisions)
 		if err != nil {
 			log.Fatalf("Failed to initialize executor: %v", err)
 		}
@@ -108,12 +111,30 @@ func main() {
 		// no declared engagement scope, so we fail closed and only accept
 		// loopback targets; with -config the allowed set is ip_whitelist
 		// plus every IP the configured target resolves to.
-		allow := agent.LoopbackScopeAllow()
+		guard := agent.LoopbackScopeGuard()
 		if *configPath != "" {
-			allow = agent.ConfigScopeAllow(cfg)
+			guard = agent.ConfigScopeGuard(cfg)
+		}
+		server := mcp.NewMCPServer(kg, executor, guard)
+
+		// Install TLS posture and the connect-time dial guard once, before
+		// ServeSTDIO: the dial guard re-checks every resolved address the
+		// shared transport actually connects to, closing the DNS-rebinding
+		// window the check-time payload guard cannot see.
+		// -insecure-tls applies in MCP mode exactly as in run mode: the
+		// config file's tls_skip_verify is the default and an explicitly
+		// passed flag overrides it.
+		mcpTLS := cfg.TLSSkipVerify
+		if flagSet("insecure-tls") {
+			mcpTLS = *insecureTLS
+		}
+		if err := core.ConfigureTransport(core.TransportConfig{
+			InsecureSkipVerify: mcpTLS,
+			GuardDial:          guard.DialGuard(),
+		}); err != nil {
+			log.Fatalf("Failed to configure transport: %v", err)
 		}
 
-		server := mcp.NewMCPServer(kg, executor, allow)
 		if err := server.ServeSTDIO(os.Stdin, os.Stdout); err != nil {
 			log.Fatalf("MCP Server error: %v", err)
 		}
@@ -163,7 +184,7 @@ func main() {
 		addr = *serveAddr
 		bindHost = bindHostFromAddr(addr)
 	}
-	srv, err := server.New(server.WithHost(bindHost), server.WithToken(token))
+	srv, err := server.New(server.WithHost(bindHost), server.WithToken(token), server.WithMaxScans(*maxScansFlag))
 	if err != nil {
 		log.Fatalf("API server: %v", err)
 	}
@@ -181,7 +202,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("API listen on %s: %v", addr, err)
 	}
-	httpSrv := &http.Server{Handler: srv.Handler()}
+	httpSrv := &http.Server{
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 	go func() {
 		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Errorf("API server: %v", err)
@@ -206,7 +231,7 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx) // stops all worker subprocesses
-	_ = httpSrv.Close()
+	_ = httpSrv.Shutdown(shutdownCtx)
 }
 
 // applyFlagOverrides applies the explicitly passed CLI flags onto the loaded

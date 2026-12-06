@@ -2,9 +2,11 @@ package matrix
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -985,4 +987,106 @@ func TestResetTargetState(t *testing.T) {
 		t.Fatalf("no-op reset changed target_state, got %v", got)
 	}
 	expectSeeds(map[string]bool{"b.example.com": true})
+}
+
+// TestExecWithRetry pins the retry policy: busy errors retry up to three
+// attempts with the 250ms/1s sleeps, non-busy errors return immediately on
+// the first attempt, and exhaustion returns the last error.
+func TestExecWithRetry(t *testing.T) {
+	t.Run("retries busy then succeeds", func(t *testing.T) {
+		calls := 0
+		err := execWithRetry(func() error {
+			calls++
+			if calls < 3 {
+				return errors.New("database is locked")
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("execWithRetry must succeed after busy retries, got %v", err)
+		}
+		if calls != 3 {
+			t.Fatalf("calls = %d, want 3", calls)
+		}
+	})
+
+	t.Run("does not retry non-busy errors", func(t *testing.T) {
+		calls := 0
+		err := execWithRetry(func() error {
+			calls++
+			return errors.New("disk I/O error")
+		})
+		if err == nil {
+			t.Fatalf("non-busy failure must be returned")
+		}
+		if calls != 1 {
+			t.Fatalf("calls = %d, want 1 (non-busy errors must not retry)", calls)
+		}
+	})
+
+	t.Run("exhaustion returns last error", func(t *testing.T) {
+		calls := 0
+		err := execWithRetry(func() error {
+			calls++
+			return errors.New("DATABASE TABLE IS LOCKED")
+		})
+		if err == nil || !isBusy(err) {
+			t.Fatalf("exhaustion must return the last busy error, got %v", err)
+		}
+		if calls != 3 {
+			t.Fatalf("calls = %d, want 3 attempts", calls)
+		}
+	})
+
+	t.Run("isBusy matches only sqlite lock errors", func(t *testing.T) {
+		if !isBusy(errors.New("database is locked")) || !isBusy(errors.New("database table is locked")) {
+			t.Fatalf("canonical sqlite busy/locked messages must be recognized")
+		}
+		if isBusy(nil) || isBusy(errors.New("no such table: vuln")) || isBusy(errors.New("callback is locked")) {
+			t.Fatalf("non-contention errors must not count as busy")
+		}
+	})
+}
+
+// TestLogVulnerabilityWithStatusSurvivesConcurrentWriter pins the B2
+// contention rule: while a second independent connection holds the write
+// lock, LogVulnerabilityWithStatus must still succeed — the raised
+// busy_timeout plus the busy retry ride out the contention instead of
+// dropping the write.
+func TestLogVulnerabilityWithStatusSurvivesConcurrentWriter(t *testing.T) {
+	tempDir := t.TempDir()
+	dbPath := filepath.Join(tempDir, "busy_retry.db")
+
+	ResetDBForTest()
+	t.Cleanup(ResetDBForTest)
+	if _, err := InitDB(dbPath); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	blocker, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatalf("open second connection: %v", err)
+	}
+	defer blocker.Close()
+	tx, err := blocker.Begin()
+	if err != nil {
+		t.Fatalf("begin blocker transaction: %v", err)
+	}
+	// First write on the deferred transaction acquires the write lock.
+	if _, err := tx.Exec("INSERT INTO schema_version (version) VALUES (999)"); err != nil {
+		t.Fatalf("blocker write: %v", err)
+	}
+
+	// Release the lock while the write below is contending on it.
+	time.AfterFunc(300*time.Millisecond, func() {
+		_ = tx.Commit()
+	})
+
+	err = LogVulnerabilityWithStatus("vid-busy", "busy.example.com", "SQL Injection", "poc", "no", VulnerabilityStatusCandidate, VulnerabilitySeverityUnknown, VulnEvidence{})
+	if err != nil {
+		t.Fatalf("LogVulnerabilityWithStatus must survive a contending writer, got %v", err)
+	}
+	if _, ok, err := VulnerabilityStatusByID("vid-busy"); err != nil || !ok {
+		t.Fatalf("logged row missing after retry: ok=%v err=%v", ok, err)
+	}
 }

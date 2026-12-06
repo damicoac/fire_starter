@@ -1,4 +1,4 @@
-package matrix
+package executor
 
 import "testing"
 

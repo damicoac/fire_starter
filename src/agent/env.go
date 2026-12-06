@@ -4,15 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
-	"net/url"
+	"runtime/debug"
 	"strings"
 	"time"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/log"
 
+	"fire_starter/src/executor"
 	"fire_starter/src/matrix"
+	"fire_starter/src/scope"
 )
 
 // agentEnv carries the dependencies shared by the orchestration loop, the
@@ -20,15 +21,14 @@ import (
 // the former long parameter lists on runTargetAgent and
 // runVulnerabilityHelperSubAgent.
 //
-// currentTarget tracks the target the active loop is operating on so
-// dispatchToolCall can resolve knowledge-graph queries against the right
-// target. It is mutated only by runTargetAgent and
-// runVulnerabilityHelperSubAgent, which restore the previous value on return.
-// vulnLogged mirrors the helper sub-agent's "finding logged" outcome and is
-// reset by every helper run. httpRequestState holds the run-level
-// decision_http_request gate bookkeeping: burned gate keys survive target
-// switches while the has-executed flag and fingerprints are reseeded for
-// each target loop.
+// The target a loop is operating on is threaded as an explicit currentTarget
+// parameter through dispatchToolCall and its callees (no mutable env field):
+// knowledge-graph queries, DB attribution, and helper evidence checks must
+// never scope to a stale target. vulnLogged mirrors the helper sub-agent's
+// "finding logged" outcome and is reset by every helper run.
+// httpRequestState holds the run-level decision_http_request gate
+// bookkeeping: burned gate keys survive target switches while the
+// has-executed flag and fingerprints are reseeded for each target loop.
 // helperProcessed remembers findings already validated by a helper sub-agent
 // during this run so post-loop processing does not repeat them.
 // runStartedAt is the UTC instant the orchestration run began; post-loop
@@ -39,13 +39,13 @@ type agentEnv struct {
 	cfg              Config
 	model            fantasy.LanguageModel
 	kg               *matrix.KnowledgeGraph
-	executor         *matrix.RealExecutor
+	executor         *executor.Real
 	initialTarget    string
 	allowlist        map[string]bool
+	scopeGuard       *scope.Guard
 	toolStageByName  map[string]matrix.Phase
 	globalIters      *int
 	payloadHashes    map[string]bool
-	currentTarget    string
 	vulnLogged       bool
 	httpRequestState *httpRequestGateState
 	helperProcessed  map[string]bool
@@ -55,14 +55,21 @@ type agentEnv struct {
 	// current helper session; log_vulnerability may not confirm a finding
 	// until at least one verification run succeeded.
 	evidenceToolRuns int
+
+	// persistErrors counts failed SQLite writes during the run (e.g. payload
+	// executions lost to lock contention after retries). The final report
+	// surfaces the count so silent evidence loss is visible to the operator.
+	persistErrors int
 }
 
 // dispatchToolCall executes a single tool call and returns the result text for
 // the LLM transcript. It is the single dispatch site shared by the per-target
 // agent loop and the vulnerability helper sub-agent: the target loop passes an
 // empty origVulnID, while the helper passes the vuln_id of the finding under
-// validation so log_vulnerability updates the original record.
-func dispatchToolCall(ctx context.Context, env *agentEnv, call fantasy.ToolCallContent, origVulnID string) (string, error) {
+// validation so log_vulnerability updates the original record. currentTarget
+// is the target the calling loop operates on; it scopes knowledge-graph
+// queries, vulnerability attribution, and helper evidence checks.
+func dispatchToolCall(ctx context.Context, env *agentEnv, call fantasy.ToolCallContent, origVulnID string, currentTarget string) (string, error) {
 	helperMode := origVulnID != ""
 
 	// Helpers validate findings; only the orchestrator target loop may
@@ -84,11 +91,11 @@ func dispatchToolCall(ctx context.Context, env *agentEnv, call fantasy.ToolCallC
 	case "advance_target_phase":
 		return dispatchAdvanceTargetPhase(env, call, helperMode), nil
 	case "log_vulnerability":
-		return dispatchLogVulnerability(env, call, origVulnID, helperMode), nil
+		return dispatchLogVulnerability(env, call, origVulnID, helperMode, currentTarget), nil
 	case "query_knowledge_graph":
-		return dispatchQueryKnowledgeGraph(env, call, env.currentTarget), nil
+		return dispatchQueryKnowledgeGraph(env, call, currentTarget), nil
 	}
-	return dispatchTechniqueTool(ctx, env, call, helperMode), nil
+	return dispatchTechniqueTool(ctx, env, call, helperMode, currentTarget), nil
 }
 
 // dispatchAdvanceTargetPhase advances a target to the next red team phase. The
@@ -142,34 +149,22 @@ func blockedByUnresolvedCandidates(kg *matrix.KnowledgeGraph, normalizedTarget s
 
 // dispatchLogVulnerability logs or updates a resolved finding. Helper mode
 // reuses the original vuln_id so the existing record is updated in place.
-func dispatchLogVulnerability(env *agentEnv, call fantasy.ToolCallContent, origVulnID string, helperMode bool) string {
+// Provenance is resolved here against the live knowledge graph and passed
+// explicitly; there is no package-global resolver hook.
+func dispatchLogVulnerability(env *agentEnv, call fantasy.ToolCallContent, origVulnID string, helperMode bool, currentTarget string) string {
 	var args map[string]any
 	if err := json.Unmarshal([]byte(call.Input), &args); err != nil {
 		return "TOOL_ERROR: Invalid JSON input."
 	}
-	wireProvenanceResolver(env.kg)
 	if helperMode {
-		return logHelperVulnerability(env, origVulnID, args)
+		return logHelperVulnerability(env, currentTarget, origVulnID, args)
 	}
 	return logTargetLoopVulnerability(env, args)
 }
 
-// wireProvenanceResolver points the matrix tool-provenance hook at this
-// session's knowledge graph so logged findings carry the ATT&CK technique of
-// the tool that produced them. Reassigned on every dispatch (cheap) so tests
-// with multiple knowledge graphs always use the live one.
-func wireProvenanceResolver(kg *matrix.KnowledgeGraph) {
-	if kg == nil {
-		return
-	}
-	matrix.SetProvenanceResolver(func(vulnID, targetDomain, finding string) string {
-		return matrix.ResolveAttackTechnique(kg, vulnID, targetDomain, finding)
-	})
-}
-
 // logHelperVulnerability updates the original vulnerability record, keeping
 // the vuln_id assigned when the candidate finding was first queued.
-func logHelperVulnerability(env *agentEnv, origVulnID string, args map[string]any) string {
+func logHelperVulnerability(env *agentEnv, currentTarget string, origVulnID string, args map[string]any) string {
 	targetStr, okTarget := args["target"].(string)
 	fnd, okFnd := args["finding"].(string)
 	testCode, okTest := args["test_code"].(string)
@@ -196,12 +191,14 @@ func logHelperVulnerability(env *agentEnv, origVulnID string, args map[string]an
 	if status == matrix.VulnerabilityStatusConfirmed && env.evidenceToolRuns == 0 {
 		return "TOOL_ERROR: cannot mark confirmed without at least one successful verification tool run this session; re-verify or use status informational/disprove."
 	}
-	// The row was queued for env.currentTarget, so its target_domain must not
-	// move: persisting the raw LLM target here was the last non-host-scoped
-	// writer and broke helper re-resolution keyed on the queued host.
-	// targetStr stays for input validation and response text only.
-	persistedTarget := matrix.HostScopeTarget(env.currentTarget)
-	if err := matrix.LogVulnerabilityWithStatus(origVulnID, persistedTarget, fnd, testCode, exploitable, status, severity, matrix.VulnEvidence{CVSSVector: cvssVector}); err != nil {
+	// The row was queued for the calling loop's target, so its target_domain
+	// must not move: persisting the raw LLM target here was the last
+	// non-host-scoped writer and broke helper re-resolution keyed on the
+	// queued host. targetStr stays for input validation and response text
+	// only.
+	persistedTarget := matrix.HostScopeTarget(currentTarget)
+	attackTechnique := matrix.ResolveAttackTechnique(env.kg, origVulnID, persistedTarget, fnd)
+	if err := matrix.LogVulnerabilityWithStatus(origVulnID, persistedTarget, fnd, testCode, exploitable, status, severity, matrix.VulnEvidence{CVSSVector: cvssVector, AttackTechnique: attackTechnique}); err != nil {
 		return fmt.Sprintf("TOOL_ERROR: failed to log vulnerability: %v", err)
 	}
 
@@ -231,7 +228,8 @@ func logTargetLoopVulnerability(env *agentEnv, args map[string]any) string {
 	if validationErr := validateVulnerabilityLogInput(vulnID, hostTarget, finding, testCode, exploitable, status, severity); validationErr != nil {
 		return fmt.Sprintf("TOOL_ERROR: %v", validationErr)
 	}
-	if err := matrix.LogVulnerabilityWithStatus(vulnID, hostTarget, finding, testCode, exploitable, status, severity, matrix.VulnEvidence{}); err != nil {
+	attackTechnique := matrix.ResolveAttackTechnique(env.kg, vulnID, hostTarget, finding)
+	if err := matrix.LogVulnerabilityWithStatus(vulnID, hostTarget, finding, testCode, exploitable, status, severity, matrix.VulnEvidence{AttackTechnique: attackTechnique}); err != nil {
 		return fmt.Sprintf("TOOL_ERROR: failed to log vulnerability: %v", err)
 	}
 	env.kg.RemoveVulnerability(targetStr, finding)
@@ -311,8 +309,17 @@ func isVerificationTarget(runTarget, helperTarget string) bool {
 
 // dispatchTechniqueTool executes a registered technique module. The payload is
 // whitelist-checked, deduplicated, and run across the selected session
-// variants; intelligence is extracted from every successful execution.
-func dispatchTechniqueTool(ctx context.Context, env *agentEnv, call fantasy.ToolCallContent, helperMode bool) string {
+// variants; intelligence is extracted from every successful execution. A
+// panicking module is contained here — the panic converts into a tool error
+// the LLM can read and the stack lands in the debug log, so one defective
+// module cannot kill the whole worker process mid-engagement.
+func dispatchTechniqueTool(ctx context.Context, env *agentEnv, call fantasy.ToolCallContent, helperMode bool, currentTarget string) (res string) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Debugf("tool panic stack: %s", debug.Stack())
+			res = fmt.Sprintf("TOOL_ERROR: tool panicked: %v", r)
+		}
+	}()
 	var args map[string]any
 	if call.Input != "" {
 		if err := json.Unmarshal([]byte(call.Input), &args); err != nil {
@@ -322,8 +329,15 @@ func dispatchTechniqueTool(ctx context.Context, env *agentEnv, call fantasy.Tool
 
 	payload := mergeToolPayload(args)
 
-	if len(env.allowlist) > 0 && !isPayloadAllowedByIPWhitelist(payload, env.allowlist) {
-		return "TOOL_ERROR: blocked by IP whitelist policy. Allowed IPs: " + allowlistedIPsSummary(env.allowlist)
+	// Scope enforcement is always-on in production (configureTargetScope
+	// installs the guard): every target-bearing value in the payload must
+	// resolve inside the engagement scope, and hostnames that resolve to
+	// nothing fail closed. A nil guard (direct env literals in tests) skips
+	// the check.
+	if env.scopeGuard != nil {
+		if err := env.scopeGuard.AllowPayload(payload); err != nil {
+			return "TOOL_ERROR: blocked by scope policy: " + err.Error() + ". Allowed IPs: " + strings.Join(env.scopeGuard.AllowedIPs(), ", ")
+		}
 	}
 
 	payloadBytes, err := json.Marshal(payload)
@@ -338,27 +352,25 @@ func dispatchTechniqueTool(ctx context.Context, env *agentEnv, call fantasy.Tool
 	isExec, _ := matrix.IsPayloadExecuted(payloadHash, targetUsed)
 	if env.payloadHashes[payloadHash] || isExec {
 		if helperMode {
-			// A previously successful run of the exact payload is itself
-			// verification evidence: without this, a helper re-verifying a
-			// payload the orchestrator already executed could never satisfy
-			// the confirm gate and would be forced to disprove real findings.
-			if isVerificationTarget(targetUsed, env.currentTarget) {
-				env.evidenceToolRuns++
-			}
-			return "=== TOOL EXECUTION SUMMARY ===\n[Session: default] This exact tool and payload already executed successfully earlier in this engagement; the cached success counts as verification evidence for this helper session. Vary the parameters for further verification."
+			// A cached success — in-session or stale persisted
+			// payload-hash hit — does NOT count as verification evidence:
+			// the confirm gate (logHelperVulnerability) only accepts a
+			// fresh successful run from this session against the finding's
+			// target, so a stale DB row can never satisfy it.
+			return "=== TOOL EXECUTION SUMMARY ===\n[Session: default] This exact tool and payload already executed successfully earlier in this engagement; cached successes do not count as verification evidence — run a fresh verification (vary the parameters) against the finding's target, or use status informational/disprove."
 		}
 		return "TOOL_ERROR: You have already successfully executed this tool with this exact payload. Please choose a different target, a different tool, different parameters, or advance the phase."
 	}
 
 	sessionsToTest := selectSessions(env, call.ToolName, args, targetUsed)
 
-	summaries := executeToolAcrossSessions(ctx, env, call, payload, targetUsed, sessionsToTest, payloadHash, helperMode)
+	summaries := executeToolAcrossSessions(ctx, env, call, payload, targetUsed, sessionsToTest, payloadHash, helperMode, currentTarget)
 	return fmt.Sprintf("=== TOOL EXECUTION SUMMARY ===\n%s", strings.Join(summaries, "\n\n"))
 }
 
 // executeToolAcrossSessions runs one tool payload against every selected
 // session variant and collects per-session summaries.
-func executeToolAcrossSessions(ctx context.Context, env *agentEnv, call fantasy.ToolCallContent, payload map[string]any, targetUsed string, sessionsToTest []string, payloadHash string, helperMode bool) []string {
+func executeToolAcrossSessions(ctx context.Context, env *agentEnv, call fantasy.ToolCallContent, payload map[string]any, targetUsed string, sessionsToTest []string, payloadHash string, helperMode bool, currentTarget string) []string {
 	var allSummaries []string
 
 	for _, sess := range sessionsToTest {
@@ -381,14 +393,17 @@ func executeToolAcrossSessions(ctx context.Context, env *agentEnv, call fantasy.
 			continue
 		}
 
-		if helperMode && isVerificationTarget(targetUsed, env.currentTarget) {
+		if helperMode && isVerificationTarget(targetUsed, currentTarget) {
 			// Successful technique-tool runs against the finding's target are
 			// the verification evidence a helper must produce before it may
 			// confirm a finding.
 			env.evidenceToolRuns++
 		}
 		env.payloadHashes[payloadHash] = true
-		_ = matrix.RecordPayloadExecuted(payloadHash, call.ToolName, targetUsed)
+		if err := matrix.RecordPayloadExecuted(payloadHash, call.ToolName, targetUsed); err != nil {
+			env.persistErrors++
+			log.Warnf("Failed to persist executed payload hash %s (tool=%s target=%s): %v", payloadHash, call.ToolName, targetUsed, err)
+		}
 		markToolExecuted(env.kg, iterPayload, call.ToolName)
 
 		var beforeGraph matrix.KnowledgeSnapshot
@@ -407,7 +422,7 @@ func executeToolAcrossSessions(ctx context.Context, env *agentEnv, call fantasy.
 			summary = fmt.Sprintf("Tool executed successfully; LLM extraction failed (%v), structural intelligence extracted.", extractErr)
 		}
 
-		if err := matrix.LogExecution(env.initialTarget, resultData); err != nil {
+		if err := matrix.LogExecution(targetUsed, resultData); err != nil {
 			log.Warnf("Failed to log execution to SQLite: %v", err)
 		}
 
@@ -416,7 +431,7 @@ func executeToolAcrossSessions(ctx context.Context, env *agentEnv, call fantasy.
 		} else {
 			afterGraph := env.kg.Snapshot()
 			if call.ToolName == "decision_http_request" {
-				applyHTTPRequestGate(env)
+				applyHTTPRequestGate(env, currentTarget)
 			}
 			log.Infof("KNOWLEDGE_GRAPH_UPDATE tool=%s session=%s delta=%s snapshot=%s", call.ToolName, sess, snapshotDelta(beforeGraph, afterGraph), summarizeSnapshot(afterGraph))
 			log.Infof("TOOL_EXECUTION_SUMMARY tool=%s target=%s session=%s summary=%q", call.ToolName, targetUsed, sess, summary)
@@ -494,64 +509,6 @@ func allowlistedIPsSummary(allowlist map[string]bool) string {
 	}
 	sortStrings(ips)
 	return strings.Join(ips, ", ")
-}
-
-// isPayloadAllowedByIPWhitelist checks every host-ish field of a payload
-// against the engagement's IP allowlist. An empty allowlist allows anything;
-// a payload whose hosts cannot be resolved to any IP is rejected.
-func isPayloadAllowedByIPWhitelist(payload map[string]any, allowlist map[string]bool) bool {
-	if len(allowlist) == 0 {
-		return true
-	}
-	collect := func(value any, out map[string]bool) {
-		switch v := value.(type) {
-		case string:
-			parsed := strings.TrimSpace(v)
-			if parsed == "" {
-				return
-			}
-			if strings.Contains(parsed, "://") {
-				if u, err := url.Parse(parsed); err == nil {
-					parsed = u.Hostname()
-				}
-			}
-			if ip := net.ParseIP(parsed); ip != nil {
-				s := ip.String()
-				if s != "0.0.0.0" && s != "::" {
-					out[s] = true
-				}
-			} else {
-				ips, err := net.LookupIP(parsed)
-				if err == nil {
-					for _, ip := range ips {
-						s := ip.String()
-						if s != "0.0.0.0" && s != "::" {
-							out[s] = true
-						}
-					}
-				}
-			}
-		}
-	}
-
-	ips := make(map[string]bool)
-	collect(payload["ip"], ips)
-	collect(payload["target"], ips)
-	collect(payload["url"], ips)
-	if nested, ok := payload["payload"].(map[string]any); ok {
-		collect(nested["ip"], ips)
-		collect(nested["target"], ips)
-		collect(nested["url"], ips)
-	}
-	if len(ips) == 0 {
-		return false
-	}
-	for ip := range ips {
-		if !allowlist[ip] {
-			return false
-		}
-	}
-	return true
 }
 
 // requiresCredentialValidation reports whether a finding describes a

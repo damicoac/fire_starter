@@ -31,6 +31,50 @@ type ThreadConfigurable interface {
 	SetThreads(count int)
 }
 
+// FindingRow is one structured finding in a typed module result.
+type FindingRow struct {
+	Detail   string `json:"detail"`
+	Severity string `json:"severity"`
+	Status   string `json:"status"`
+	Evidence string `json:"evidence"`
+}
+
+// ResultProvider is implemented by modules that can report a typed result.
+// The executor consults it after a successful Execute; modules without the
+// provider keep the legacy map[string]any envelope.
+type ResultProvider interface {
+	Results() (*ModuleResult, error)
+}
+
+// ModuleResult is the typed result a provider module reports for its last
+// Execute run. Data carries technique-specific extras (counts, parameters,
+// matched URLs, scoped cookies) so downstream consumers — including the
+// knowledge-graph structural extractor — keep every value the legacy module
+// result objects exposed.
+type ModuleResult struct {
+	Status   string           `json:"status"` // ok | error | unreachable
+	Summary  string           `json:"summary"`
+	Findings []FindingRow     `json:"findings,omitempty"`
+	Data     map[string]any   `json:"data,omitempty"`
+	PoCs     []ProofOfConcept `json:"pocs,omitempty"`
+}
+
+// SeverityFromFindingStatus maps a module finding status onto the severity
+// vocabulary used across the platform (critical/high/medium/low/informational/
+// unknown). Modules do not rate severity themselves: a vulnerable finding
+// defaults to high, non-findings stay informational, everything else is
+// unknown.
+func SeverityFromFindingStatus(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "vulnerable":
+		return "high"
+	case "informational", "secure":
+		return "informational"
+	default:
+		return "unknown"
+	}
+}
+
 type ModuleWrapper struct {
 	Module      any
 	ExecuteFunc func(ctx context.Context) (any, error)

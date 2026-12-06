@@ -39,7 +39,9 @@ func fetchOOBCallback(s string) {
 	callbackURL := marker + rest[:end]
 	hostPort := rest[:end]
 	slash := strings.Index(hostPort, "/")
-	if slash <= 0 || !isAllDigits(hostPort[slash+1:]) {
+	// Interaction ids are hex (32 chars) since the crypto/rand hardening;
+	// accept any non-empty path segment so the scripted target fetches both.
+	if slash <= 0 || hostPort[slash+1:] == "" {
 		return
 	}
 	resp, err := oobCallbackClient.Get(callbackURL)
@@ -56,18 +58,6 @@ func isOOBURLTerminator(c byte) bool {
 		return true
 	}
 	return false
-}
-
-func isAllDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 // mustFactory resolves a registered module factory or fails the test.

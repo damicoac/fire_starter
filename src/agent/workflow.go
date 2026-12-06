@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -16,8 +18,10 @@ import (
 	"charm.land/fantasy/providers/openai"
 	"github.com/charmbracelet/log"
 
+	"fire_starter/src/executor"
 	"fire_starter/src/matrix"
 	core "fire_starter/src/modules/core"
+	"fire_starter/src/scope"
 )
 
 func initializeModel(ctx context.Context, cfg Config) (fantasy.LanguageModel, error) {
@@ -46,6 +50,37 @@ func initializeModel(ctx context.Context, cfg Config) (fantasy.LanguageModel, er
 	return provider.LanguageModel(ctx, cfg.Model)
 }
 
+// retryableGenErrorTokens lists the lowercase substrings in provider errors
+// that indicate a transient failure worth retrying: throttling/quota
+// responses, timeouts, and connection-level hiccups.
+var retryableGenErrorTokens = []string{
+	"429", "rate limit", "quota", "resource_exhausted",
+	"timeout", "connection reset", "eof", "temporary",
+}
+
+// fiveXXStatusToken matches a bare 500-599 status code in an error string.
+var fiveXXStatusToken = regexp.MustCompile(`\b5\d{2}\b`)
+
+// isRetryableGenErrorMessage classifies an error string: true means retrying
+// the generation may plausibly succeed; anything else (auth failures,
+// malformed requests) fails fast instead of burning the retry budget.
+func isRetryableGenErrorMessage(msg string) bool {
+	msg = strings.ToLower(msg)
+	for _, token := range retryableGenErrorTokens {
+		if strings.Contains(msg, token) {
+			return true
+		}
+	}
+	return fiveXXStatusToken.MatchString(msg)
+}
+
+func isRetryableGenError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return isRetryableGenErrorMessage(err.Error())
+}
+
 func generateWithRetry(ctx context.Context, model fantasy.LanguageModel, call fantasy.Call, maxRetries int) (*fantasy.Response, error) {
 	var resp *fantasy.Response
 	var err error
@@ -60,6 +95,11 @@ func generateWithRetry(ctx context.Context, model fantasy.LanguageModel, call fa
 		}
 		if attempt < maxRetries {
 			errLower := strings.ToLower(err.Error())
+			if !isRetryableGenErrorMessage(errLower) {
+				// Non-transient failure: retrying cannot fix it, so surface
+				// the error immediately.
+				return nil, err
+			}
 			isRateLimit := strings.Contains(errLower, "429") || strings.Contains(errLower, "rate limit") || strings.Contains(errLower, "quota") || strings.Contains(errLower, "resource_exhausted")
 			maxWait := 6 * time.Second
 			if isRateLimit {
@@ -68,15 +108,18 @@ func generateWithRetry(ctx context.Context, model fantasy.LanguageModel, call fa
 					backoff = 2 * time.Second
 				}
 			}
-			log.Warnf("LLM generation error (attempt %d/%d): %v. Retrying in %v...", attempt+1, maxRetries, err, backoff)
+			// ±20% jitter so concurrent workers retrying the same provider do
+			// not wake in lockstep and re-trigger the throttling.
+			sleep := time.Duration(float64(backoff) * (0.8 + 0.4*rand.Float64()))
+			log.Warnf("LLM generation error (attempt %d/%d): %v. Retrying in %v...", attempt+1, maxRetries, err, sleep)
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(backoff):
-				backoff *= 2
-				if backoff > maxWait {
-					backoff = maxWait
-				}
+			case <-time.After(sleep):
+			}
+			backoff *= 2
+			if backoff > maxWait {
+				backoff = maxWait
 			}
 		}
 	}
@@ -100,30 +143,15 @@ func normalizeBaseURL(provider string, baseURL string) string {
 	}
 }
 
-// loadDecisions reads and parses the technique catalog backing the executor.
-func loadDecisions() ([]matrix.Decision, error) {
-	decisionsFile := "src/matrix/decisions.json"
-	bytes, err := matrix.ReadDecisionsFile(decisionsFile)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read decisions.json: %w", err)
-	}
-
-	var data matrix.DecisionData
-	if err := json.Unmarshal(bytes, &data); err != nil {
-		return nil, fmt.Errorf("error parsing decisions JSON: %w", err)
-	}
-	return data.Decisions, nil
-}
-
 // newAgentEnv builds the shared run environment: the technique catalog, the
 // module executor, the knowledge graph (with persisted target state restored),
 // and the engagement scope. On success the caller owns closing env.kg.
 func newAgentEnv(target string, cfg Config, onKGUpdate func(*matrix.KnowledgeGraph)) (*agentEnv, error) {
-	decisions, err := loadDecisions()
+	decisions, err := executor.LoadDecisions()
 	if err != nil {
 		return nil, err
 	}
-	executor, err := matrix.NewRealExecutor(decisions)
+	executor, err := executor.New(decisions)
 	if err != nil {
 		return nil, fmt.Errorf("failed to init executor: %w", err)
 	}
@@ -173,15 +201,21 @@ func newAgentEnv(target string, cfg Config, onKGUpdate func(*matrix.KnowledgeGra
 		env.toolStageByName[t.Name] = matrix.Phase(t.Phase)
 	}
 
-	restorePersistedTargets(env)
+	if err := restorePersistedTargets(env); err != nil {
+		env.kg.Close()
+		return nil, err
+	}
 	configureTargetScope(env)
 	return env, nil
 }
 
 // restorePersistedTargets reloads previously recorded target state from
-// SQLite into the knowledge graph. Persistence is best-effort: failures are
-// logged and the run continues with an empty graph.
-func restorePersistedTargets(env *agentEnv) {
+// SQLite into the knowledge graph. Failure is fatal: resuming with a silent
+// empty graph would re-attack targets the engagement already covered, so
+// init/load errors propagate to the caller (which closes the graph and fails
+// the run). Only the fresh-run state clear stays best-effort: the run is
+// starting clean either way.
+func restorePersistedTargets(env *agentEnv) error {
 	// db_path from the config (default fire_starter.db); zero-value env
 	// literals in tests fall back to the CWD-relative default.
 	dbPath := env.cfg.DBPath
@@ -189,8 +223,7 @@ func restorePersistedTargets(env *agentEnv) {
 		dbPath = "fire_starter.db"
 	}
 	if _, err := matrix.InitDB(dbPath); err != nil {
-		log.Warnf("Failed to init SQLite database: %v", err)
-		return
+		return fmt.Errorf("failed to init SQLite database: %w", err)
 	}
 	if env.cfg.FreshRun {
 		if err := matrix.ResetTargetState(env.initialTarget); err != nil {
@@ -201,11 +234,10 @@ func restorePersistedTargets(env *agentEnv) {
 	}
 	storedStates, err := matrix.LoadTargetStates()
 	if err != nil {
-		log.Warnf("failed to load persisted target states: %v", err)
-		return
+		return fmt.Errorf("failed to load persisted target states: %w", err)
 	}
 	if len(storedStates) == 0 {
-		return
+		return nil
 	}
 	// Sort by domain ascending so a bare-host row ("h.com" is a
 	// lexicographic prefix of "h.com/admin") restores through the faithful
@@ -263,6 +295,7 @@ func restorePersistedTargets(env *agentEnv) {
 		}
 	}
 	log.Infof("Restored %d target state(s) from persistent storage. (run with -fresh to start clean)", len(storedStates))
+	return nil
 }
 
 // restoreFoldLegacyTargetState folds a legacy path-keyed target_state row
@@ -444,44 +477,14 @@ func configureTargetScope(env *agentEnv) {
 	kg.SetContextValue("ip_whitelist", cfg.IPWhitelist)
 	kg.SetContextValue("rules_of_engagement", cfg.RulesOfEngagement)
 	env.allowlist = allowlist
+	env.scopeGuard = ConfigScopeGuard(cfg)
 }
 
 // extractIPsFromTarget resolves a target string (URL, IP literal, or host) to
-// its routable IP addresses, excluding unspecified addresses.
+// its routable IP addresses, excluding unspecified addresses. Thin delegate
+// to the shared scope package.
 func extractIPsFromTarget(target string) []string {
-	trimmed := strings.TrimSpace(target)
-	if trimmed == "" {
-		return nil
-	}
-	parsed := strings.TrimSpace(trimmed)
-	if strings.Contains(trimmed, "://") {
-		if u, err := url.Parse(trimmed); err == nil {
-			parsed = u.Hostname()
-		}
-	}
-	if ip := net.ParseIP(parsed); ip != nil {
-		if ip.String() == "0.0.0.0" || ip.String() == "::" {
-			return nil
-		}
-		return []string{ip.String()}
-	}
-	ips, err := net.LookupIP(parsed)
-	if err != nil {
-		return nil
-	}
-	seen := make(map[string]bool)
-	result := make([]string, 0, len(ips))
-	for _, ip := range ips {
-		s := ip.String()
-		if s == "0.0.0.0" || s == "::" {
-			continue
-		}
-		if !seen[s] {
-			seen[s] = true
-			result = append(result, s)
-		}
-	}
-	return result
+	return scope.ResolveIPs(target)
 }
 
 // deriveDefaultTargetDomains derives the scoped domain set from the initial
@@ -532,11 +535,15 @@ func orderTargetsByScore(kg *matrix.KnowledgeGraph, pending []string) []string {
 // runOrchestrationLoop schedules the target agent loop over every pending
 // target the knowledge graph discovers, ordered by target score descending,
 // until the iteration budget is spent. It returns the set of targets that
-// were scheduled during this run.
-func runOrchestrationLoop(ctx context.Context, env *agentEnv) map[string]bool {
+// were scheduled during this run; a cancelled context aborts scheduling and
+// returns the context error alongside the partial set.
+func runOrchestrationLoop(ctx context.Context, env *agentEnv) (map[string]bool, error) {
 	processedTargets := make(map[string]bool)
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return processedTargets, err
+		}
 		if reachedIterationLimit(*env.globalIters, env.cfg.MaxIters) {
 			log.Warnf("Global run loop reached MaxIters (%d). Stopping target scheduling.", env.cfg.MaxIters)
 			break
@@ -549,6 +556,9 @@ func runOrchestrationLoop(ctx context.Context, env *agentEnv) map[string]bool {
 		}
 
 		for _, tVal := range pendingTargets {
+			if err := ctx.Err(); err != nil {
+				return processedTargets, err
+			}
 			if reachedIterationLimit(*env.globalIters, env.cfg.MaxIters) {
 				log.Warnf("Global run loop reached MaxIters (%d). Skipping remaining pending targets.", env.cfg.MaxIters)
 				break
@@ -560,7 +570,7 @@ func runOrchestrationLoop(ctx context.Context, env *agentEnv) map[string]bool {
 			}
 		}
 	}
-	return processedTargets
+	return processedTargets, nil
 }
 
 // buildGlobalHelperTools assembles the toolset for post-loop helper runs:
@@ -589,6 +599,10 @@ func buildGlobalHelperTools(env *agentEnv) []fantasy.Tool {
 // during the target loops are skipped, so stale rows cannot re-enter helper
 // processing.
 func runPostLoopHelpers(ctx context.Context, env *agentEnv, processed map[string]bool) {
+	if ctx.Err() != nil {
+		log.Infof("post-loop helper processing cancelled: %v", ctx.Err())
+		return
+	}
 	if reachedIterationLimit(*env.globalIters, env.cfg.MaxIters) {
 		log.Warnf("Skipping post-loop vulnerability helper processing because MaxIters (%d) was reached.", env.cfg.MaxIters)
 		return
@@ -602,6 +616,10 @@ func runPostLoopHelpers(ctx context.Context, env *agentEnv, processed map[string
 
 	activeTools := buildGlobalHelperTools(env)
 	for _, v := range preVulns {
+		if ctx.Err() != nil {
+			log.Infof("post-loop helper processing cancelled: %v", ctx.Err())
+			return
+		}
 		if v.Status != matrix.VulnerabilityStatusCandidate {
 			continue
 		}
@@ -633,10 +651,19 @@ func runPostLoopHelpers(ctx context.Context, env *agentEnv, processed map[string
 // RunAgent executes the full autonomous assessment: it initializes the model,
 // builds the shared run environment, drives the target orchestration loop,
 // validates remaining candidate findings with helper sub-agents, and writes
-// the final report.
+// the final report. A cancelled context aborts the run with the context
+// error and skips the report write.
 func RunAgent(ctx context.Context, target string, cfg Config, onKGUpdate func(*matrix.KnowledgeGraph)) (string, error) {
-	// Apply the TLS opt-in before any module can issue requests.
-	core.SetTransportInsecureSkipVerify(cfg.TLSSkipVerify)
+	// Apply TLS opt-in and the connect-time scope dial guard once, before any
+	// module can issue requests. The dial guard re-checks every resolved
+	// address at connect time, closing the DNS-rebinding TOCTOU left open by
+	// check-time payload inspection alone.
+	if err := core.ConfigureTransport(core.TransportConfig{
+		InsecureSkipVerify: cfg.TLSSkipVerify,
+		GuardDial:          ConfigScopeGuard(cfg).DialGuard(),
+	}); err != nil {
+		return "", err
+	}
 
 	model, err := initializeModel(ctx, cfg)
 	if err != nil {
@@ -650,8 +677,14 @@ func RunAgent(ctx context.Context, target string, cfg Config, onKGUpdate func(*m
 	defer env.kg.Close()
 	env.model = model
 
-	processedTargets := runOrchestrationLoop(ctx, env)
+	processedTargets, err := runOrchestrationLoop(ctx, env)
+	if err != nil {
+		return "", err
+	}
 	runPostLoopHelpers(ctx, env, processedTargets)
-
+	if ctx.Err() != nil {
+		// Cancelled: the run never completed, so no report is written.
+		return "", ctx.Err()
+	}
 	return generateFinalReport(ctx, env), nil
 }

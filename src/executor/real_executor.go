@@ -1,4 +1,4 @@
-package matrix
+package executor
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	modules "fire_starter/src/modules/core"
 )
 
-type RealExecutor struct {
+type Real struct {
 	registry          *ToolRegistry
 	toolByName        map[string]ToolDefinition
 	sessionAwareTools map[string]bool
@@ -35,7 +35,7 @@ func payloadString(payload map[string]any, key, fallback string) string {
 	}
 	return s
 }
-func NewRealExecutor(decisions []Decision) (*RealExecutor, error) {
+func New(decisions []Decision) (*Real, error) {
 	registry := NewToolRegistry(decisions)
 	toolByName := make(map[string]ToolDefinition, len(decisions))
 	sessionAwareTools := make(map[string]bool, len(decisions))
@@ -64,28 +64,28 @@ func NewRealExecutor(decisions []Decision) (*RealExecutor, error) {
 			}
 		}
 	}
-	return &RealExecutor{registry: registry, toolByName: toolByName, sessionAwareTools: sessionAwareTools}, nil
+	return &Real{registry: registry, toolByName: toolByName, sessionAwareTools: sessionAwareTools}, nil
 }
 
-func (e *RealExecutor) IsSessionAware(toolName string) bool {
+func (e *Real) IsSessionAware(toolName string) bool {
 	if e == nil || e.sessionAwareTools == nil {
 		return false
 	}
 	return e.sessionAwareTools[toolName]
 }
 
-func (e *RealExecutor) Tools() []ToolDefinition {
+func (e *Real) Tools() []ToolDefinition {
 	return e.registry.ListTools()
 }
 
 // SetOOBPublicHost configures the externally reachable out-of-band callback
 // host that is injected into module payloads as "oob_host" before factory
 // lookup. An empty value (the default) keeps the loopback-safe OOB behavior.
-func (e *RealExecutor) SetOOBPublicHost(host string) {
+func (e *Real) SetOOBPublicHost(host string) {
 	e.oobPublicHost = strings.TrimSpace(host)
 }
 
-func (e *RealExecutor) ExecuteByToolName(ctx context.Context, toolName string, payload map[string]any, onLog func(string)) (string, error) {
+func (e *Real) ExecuteByToolName(ctx context.Context, toolName string, payload map[string]any, onLog func(string)) (string, error) {
 	tool, ok := e.toolByName[toolName]
 	if !ok {
 		return "", fmt.Errorf("tool %s not found", toolName)
@@ -102,7 +102,7 @@ func (e *RealExecutor) ExecuteByToolName(ctx context.Context, toolName string, p
 	return e.executeDecision(ctx, decision, payload, onLog)
 }
 
-func (e *RealExecutor) executeDecision(ctx context.Context, decision Decision, payload map[string]any, onLog func(string)) (string, error) {
+func (e *Real) executeDecision(ctx context.Context, decision Decision, payload map[string]any, onLog func(string)) (string, error) {
 	stage := decisionPhase(decision.Phase)
 	onLog(fmt.Sprintf("Mapped decision technique '%s' to node stage '%s'", decision.Technique, stage))
 
@@ -196,19 +196,34 @@ func (e *RealExecutor) executeDecision(ctx context.Context, decision Decision, p
 		if err != nil {
 			return fmt.Sprintf("%s failed: %v", technique, err), err
 		}
-		resultOutput[technique+"_results"] = results
 
-		if pp, ok := module.GetUnderlying().(modules.PoCProvider); ok {
-			pocs := pp.GetPoCs()
-			if len(pocs) > 0 {
-				resultOutput["reproduction_steps"] = pocs
+		// Typed result contract: modules implementing ResultProvider report a
+		// structured ModuleResult after execution; the map[string]any
+		// envelope is the legacy path kept for modules without the provider.
+		if provider, ok := module.GetUnderlying().(modules.ResultProvider); ok {
+			moduleResult, resErr := provider.Results()
+			if resErr != nil {
+				return fmt.Sprintf("%s failed: %v", technique, resErr), resErr
 			}
-		} else if hasBaseModule, ok := module.GetUnderlying().(interface{ GetBaseModule() *modules.BaseModule }); ok {
-			base := hasBaseModule.GetBaseModule()
-			if base != nil {
-				pocs := base.GetPoCs()
+			resultOutput[technique+"_results"] = moduleResult
+			if len(moduleResult.PoCs) > 0 {
+				resultOutput["reproduction_steps"] = moduleResult.PoCs
+			}
+		} else {
+			resultOutput[technique+"_results"] = results
+
+			if pp, ok := module.GetUnderlying().(modules.PoCProvider); ok {
+				pocs := pp.GetPoCs()
 				if len(pocs) > 0 {
 					resultOutput["reproduction_steps"] = pocs
+				}
+			} else if hasBaseModule, ok := module.GetUnderlying().(interface{ GetBaseModule() *modules.BaseModule }); ok {
+				base := hasBaseModule.GetBaseModule()
+				if base != nil {
+					pocs := base.GetPoCs()
+					if len(pocs) > 0 {
+						resultOutput["reproduction_steps"] = pocs
+					}
 				}
 			}
 		}
@@ -226,13 +241,17 @@ func (e *RealExecutor) executeDecision(ctx context.Context, decision Decision, p
 
 // decisionPhase resolves the engagement phase for a decision from its
 // declared phase, falling back to reconnaissance for unknown or empty values.
+// The accepted values mirror matrix.Phase and its constants; executor cannot
+// import matrix (matrix resolves ATT&CK IDs through executor), so the phase
+// vocabulary is spelled out here. matrix.IsValidPhase accepts exactly the
+// same set, and the startup drift check rejects decisions outside it.
 func decisionPhase(phase string) string {
-	switch Phase(phase) {
-	case PhasePreEngagement, PhaseReconnaissance, PhaseScanning, PhaseVulnerabilityAnalysis,
-		PhaseExploitation, PhasePostExploitation, PhaseReporting:
+	switch phase {
+	case "pre-engagement", "reconnaissance", "scanning-enumeration",
+		"vulnerability-analysis", "exploitation", "post-exploitation", "reporting":
 		return phase
 	default:
-		return string(PhaseReconnaissance)
+		return "reconnaissance"
 	}
 }
 
@@ -249,7 +268,7 @@ func decisionPhase(phase string) string {
 //	for m := range declared {
 //	    if _, ok := modules.GetModuleFactory(m); !ok { ... module missing for decision ... }
 //	}
-func (e *RealExecutor) RegisteredTechniques() map[string]bool {
+func (e *Real) RegisteredTechniques() map[string]bool {
 	out := make(map[string]bool, len(e.toolByName))
 	for _, tool := range e.toolByName {
 		out[strings.ToLower(strings.TrimSpace(tool.Technique))] = true

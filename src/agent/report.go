@@ -384,6 +384,10 @@ func generateFinalReport(ctx context.Context, env *agentEnv) string {
 
 	writeMachineReadableExports(vulns, filepath.Dir(env.cfg.ReportPath))
 
+	if env.persistErrors > 0 {
+		finalReport += fmt.Sprintf("\npersistence failures: %d\n", env.persistErrors)
+	}
+
 	return finalReport
 }
 

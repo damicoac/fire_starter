@@ -24,6 +24,7 @@ var (
 
 	sectionTitleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("86")).Bold(true)
 	mutedStyle          = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
+	warnStyle           = lipgloss.NewStyle().Foreground(lipgloss.Color("214")).Bold(true)
 	footerStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("248")).Padding(0, 1)
 	activeFilterStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("205")).Bold(true).Padding(0, 1)
 	inactiveFilterStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("248")).Background(lipgloss.Color("237")).Padding(0, 1)

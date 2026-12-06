@@ -13,6 +13,8 @@ import (
 
 	"github.com/charmbracelet/log"
 	_ "github.com/mattn/go-sqlite3"
+
+	"fire_starter/src/executor"
 )
 
 var (
@@ -78,8 +80,8 @@ func InitDB(dbPath string) (*sql.DB, error) {
 	if _, err := db.Exec("PRAGMA journal_mode=WAL;"); err != nil {
 		log.Warnf("SQLite PRAGMA journal_mode=WAL failed: %v", err)
 	}
-	if _, err := db.Exec("PRAGMA busy_timeout=5000;"); err != nil {
-		log.Warnf("SQLite PRAGMA busy_timeout=5000 failed: %v", err)
+	if _, err := db.Exec("PRAGMA busy_timeout=30000;"); err != nil {
+		log.Warnf("SQLite PRAGMA busy_timeout=30000 failed: %v", err)
 	}
 	if _, err := db.Exec("PRAGMA synchronous=NORMAL;"); err != nil {
 		log.Warnf("SQLite PRAGMA synchronous=NORMAL failed: %v", err)
@@ -95,6 +97,44 @@ func InitDB(dbPath string) (*sql.DB, error) {
 	dbInstance = db
 	dbPathUsed = dbPath
 	return dbInstance, nil
+}
+
+// isBusy reports whether err is an SQLite lock-contention error. The
+// mattn/go-sqlite3 driver surfaces them as plain error strings: SQLITE_BUSY
+// maps to "database is locked" and SQLITE_LOCKED to "database table is
+// locked". Matching those two driver messages (case-insensitively) keeps the
+// check precise — generic strings containing "lock" or "busy" (e.g. unrelated
+// I/O errors) must not trigger a retry.
+func isBusy(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "database table is locked")
+}
+
+// execWithRetry runs fn up to three times, retrying only SQLite
+// lock-contention errors (see isBusy). Sleeps 250ms after the first failure
+// and 1s after the second; the callers are the single-writer agent loop, so
+// blocking sleeps are safe and give a contending process time to release its
+// lock. Exhaustion returns the last error.
+func execWithRetry(fn func() error) error {
+	var err error
+	for attempt := range 3 {
+		if attempt > 0 {
+			if attempt == 1 {
+				time.Sleep(250 * time.Millisecond)
+			} else {
+				time.Sleep(1 * time.Second)
+			}
+		}
+		err = fn()
+		if !isBusy(err) {
+			return err
+		}
+	}
+	return err
 }
 
 // runMigrations creates the schema_version bookkeeping table (if needed) and
@@ -508,25 +548,19 @@ func LogVulnerabilityWithStatus(vulnID string, targetDomain string, finding stri
 		}
 	}
 
-	// Attack-technique provenance: empty evidence IDs are resolved from the
-	// most recent tool run recorded for this finding, when a resolver is wired.
+	// Attack-technique provenance comes exclusively from the caller: the
+	// dispatch paths resolve the ATT&CK technique against the live knowledge
+	// graph and pass it via evidence.AttackTechnique. No package-global hook.
 	attackTechnique := evidence.AttackTechnique
-	if attackTechnique == "" {
-		provenanceMu.RLock()
-		resolver := provenanceResolver
-		provenanceMu.RUnlock()
-		if resolver != nil {
-			attackTechnique = resolver(vulnID, targetDomain, finding)
-		}
-	}
 
 	// Rule: a candidate write never modifies a resolved row. The automatic
 	// re-extraction writer (AddTestCase, always 'candidate') must not clobber
 	// a row an agent deliberately moved to a terminal status; each identity
 	// column keeps its existing value in that case. Deliberate transitions
 	// (candidate→terminal, terminal→terminal) take the normal update path.
-	_, err = db.Exec(
-		"INSERT INTO vuln ("+vulnColumns+")"+`
+	return execWithRetry(func() error {
+		_, err := db.Exec(
+			"INSERT INTO vuln ("+vulnColumns+")"+`
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(vuln_id) DO UPDATE SET
 			date_time = CASE WHEN vuln.status != 'candidate' AND excluded.status = 'candidate' THEN vuln.date_time ELSE excluded.date_time END,
@@ -541,27 +575,11 @@ func LogVulnerabilityWithStatus(vulnID string, targetDomain string, finding stri
 			cvss_vector = CASE WHEN excluded.cvss_vector != '' THEN excluded.cvss_vector ELSE vuln.cvss_vector END,
 			cvss_score = CASE WHEN excluded.cvss_vector != '' THEN excluded.cvss_score ELSE vuln.cvss_score END,
 			attack_technique = CASE WHEN excluded.attack_technique != '' THEN excluded.attack_technique ELSE vuln.attack_technique END`,
-		vulnID, time.Now().UTC(), targetDomain, finding, testCode, exploitable, status, severity,
-		evidence.PoCResponse, evidence.PoCStatus, cvssVector, cvssScore, attackTechnique,
-	)
-	return err
-}
-
-// provenanceResolver, when installed, returns the MITRE ATT&CK technique for a
-// finding by resolving the most recent tool run recorded for it.
-var (
-	provenanceMu       sync.RWMutex
-	provenanceResolver func(vulnID, targetDomain, finding string) string
-)
-
-// SetProvenanceResolver installs the tool-provenance hook consulted by
-// LogVulnerabilityWithStatus when a finding carries no explicit
-// AttackTechnique. The agent layer wires this to the live knowledge graph;
-// findings logged without a resolver keep an empty attack_technique.
-func SetProvenanceResolver(fn func(vulnID, targetDomain, finding string) string) {
-	provenanceMu.Lock()
-	defer provenanceMu.Unlock()
-	provenanceResolver = fn
+			vulnID, time.Now().UTC(), targetDomain, finding, testCode, exploitable, status, severity,
+			evidence.PoCResponse, evidence.PoCStatus, cvssVector, cvssScore, attackTechnique,
+		)
+		return err
+	})
 }
 
 // ResolveAttackTechnique maps a finding to its ATT&CK technique by locating
@@ -585,7 +603,7 @@ func ResolveAttackTechnique(kg *KnowledgeGraph, vulnID string, targetDomain stri
 			if tc.VulnID != vulnID && !strings.EqualFold(strings.TrimSpace(tc.Description), strings.TrimSpace(finding)) {
 				continue
 			}
-			if id := AttackIDForTool(tc.ToolName); id != "" {
+			if id := executor.AttackIDForTool(tc.ToolName); id != "" {
 				return id
 			}
 		}
@@ -728,11 +746,13 @@ func RecordPayloadExecuted(payloadHash, toolName, target string) error {
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec(
-		`INSERT OR IGNORE INTO executed_payloads (payload_hash, tool_name, target, executed_at) VALUES (?, ?, ?, ?)`,
-		payloadHash, toolName, target, time.Now().UTC(),
-	)
-	return err
+	return execWithRetry(func() error {
+		_, err := db.Exec(
+			`INSERT OR IGNORE INTO executed_payloads (payload_hash, tool_name, target, executed_at) VALUES (?, ?, ?, ?)`,
+			payloadHash, toolName, target, time.Now().UTC(),
+		)
+		return err
+	})
 }
 
 type StoredTargetState struct {
@@ -760,8 +780,9 @@ func SaveTargetState(st StoredTargetState) error {
 	toolsBytes, _ := json.Marshal(st.ExecutedTools)
 	credsBytes, _ := json.Marshal(st.Credentials)
 	servicesBytes, _ := json.Marshal(st.PortServices)
-	_, err = db.Exec(
-		`INSERT INTO target_state (target_domain, type, current_phase, score, open_ports, tokens, executed_tools, credentials, port_services, site_map, last_updated)
+	return execWithRetry(func() error {
+		_, err := db.Exec(
+			`INSERT INTO target_state (target_domain, type, current_phase, score, open_ports, tokens, executed_tools, credentials, port_services, site_map, last_updated)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(target_domain) DO UPDATE SET
 			type = excluded.type,
@@ -774,9 +795,10 @@ func SaveTargetState(st StoredTargetState) error {
 			port_services = excluded.port_services,
 			site_map = excluded.site_map,
 			last_updated = excluded.last_updated`,
-		st.TargetDomain, st.Type, st.CurrentPhase, st.Score, string(portsBytes), string(tokensBytes), string(toolsBytes), string(credsBytes), string(servicesBytes), st.SiteMapJSON, time.Now().UTC(),
-	)
-	return err
+			st.TargetDomain, st.Type, st.CurrentPhase, st.Score, string(portsBytes), string(tokensBytes), string(toolsBytes), string(credsBytes), string(servicesBytes), st.SiteMapJSON, time.Now().UTC(),
+		)
+		return err
+	})
 }
 
 // SaveTargetExecutedTools persists only a target's executed-tool list, without
@@ -826,15 +848,17 @@ func upsertTargetStateColumn(targetDomain, column, jsonValue string) error {
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec(
-		fmt.Sprintf(`INSERT INTO target_state (target_domain, type, current_phase, score, open_ports, tokens, %s, last_updated)
+	return execWithRetry(func() error {
+		_, err := db.Exec(
+			fmt.Sprintf(`INSERT INTO target_state (target_domain, type, current_phase, score, open_ports, tokens, %s, last_updated)
 		 VALUES (?, 'url', 'reconnaissance', 0, '[]', '[]', ?, ?)
 		 ON CONFLICT(target_domain) DO UPDATE SET
 			%s = excluded.%s,
 			last_updated = excluded.last_updated`, column, column, column),
-		targetDomain, jsonValue, time.Now().UTC(),
-	)
-	return err
+			targetDomain, jsonValue, time.Now().UTC(),
+		)
+		return err
+	})
 }
 
 // LoadTargetStates loads all persisted target states from SQLite

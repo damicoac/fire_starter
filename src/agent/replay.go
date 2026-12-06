@@ -68,8 +68,11 @@ type replayRow struct {
 // reported as verdicts, not errors.
 func RunReplay(dbPath string, insecureTLS bool) (string, error) {
 	// Mirror run mode's transport handling so self-signed lab endpoints can
-	// be replayed with -insecure-tls.
-	core.SetTransportInsecureSkipVerify(insecureTLS)
+	// be replayed with -insecure-tls. No dial guard: replay egress is
+	// host-scoped per finding inside replayFinding.
+	if err := core.ConfigureTransport(core.TransportConfig{InsecureSkipVerify: insecureTLS}); err != nil {
+		return "", fmt.Errorf("failed to configure transport: %w", err)
+	}
 
 	if _, err := matrix.InitDB(dbPath); err != nil {
 		return "", fmt.Errorf("failed to open findings database: %w", err)

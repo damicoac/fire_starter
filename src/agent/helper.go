@@ -90,12 +90,13 @@ func appendTextParts(out *strings.Builder, textParts []string) {
 }
 
 // runHelperToolCalls dispatches every tool call of a helper turn and wraps the
-// results in a single tool message for the transcript.
-func runHelperToolCalls(ctx context.Context, env *agentEnv, toolCalls []fantasy.ToolCallContent, origVulnID string) fantasy.Message {
+// results in a single tool message for the transcript. currentTarget is the
+// target the helper validates; it scopes every dispatched tool call.
+func runHelperToolCalls(ctx context.Context, env *agentEnv, toolCalls []fantasy.ToolCallContent, origVulnID string, currentTarget string) fantasy.Message {
 	var toolResultParts []fantasy.MessagePart
 	for _, tc := range toolCalls {
 		log.Infof("Helper tool call: %s", tc.ToolName)
-		res, _ := dispatchToolCall(ctx, env, tc, origVulnID)
+		res, _ := dispatchToolCall(ctx, env, tc, origVulnID, currentTarget)
 		toolResultParts = append(toolResultParts, fantasy.ToolResultPart{
 			ToolCallID: tc.ToolCallID,
 			Output:     fantasy.ToolResultOutputContentText{Text: res},
@@ -114,10 +115,6 @@ func runHelperToolCalls(ctx context.Context, env *agentEnv, toolCalls []fantasy.
 // interrupted run (context cancelled or LLM generation failure): the
 // candidate is left untouched — callers must not record it as validated.
 func runVulnerabilityHelperSubAgent(ctx context.Context, env *agentEnv, currentTarget string, finding string, origVulnID string, activeTools []fantasy.Tool) (string, bool) {
-	prevTarget := env.currentTarget
-	env.currentTarget = currentTarget
-	defer func() { env.currentTarget = prevTarget }()
-
 	env.vulnLogged = false
 	env.evidenceToolRuns = 0
 
@@ -163,24 +160,29 @@ func runVulnerabilityHelperSubAgent(ctx context.Context, env *agentEnv, currentT
 			break
 		}
 
-		history = append(history, runHelperToolCalls(ctx, env, toolCalls, origVulnID))
+		history = append(history, runHelperToolCalls(ctx, env, toolCalls, origVulnID, currentTarget))
 
 		appendTextParts(&out, textParts)
 	}
 
 	if interrupted {
 		log.Warnf("Helper interrupted before resolution; leaving candidate for re-validation: %s", origVulnID)
-	} else {
-		if !env.vulnLogged {
-			log.Infof("Helper exhausted iterations without confirmed or informational finding, marking disproven for vuln_id=%s", origVulnID)
-			_ = matrix.MarkVulnerabilityDisproven(origVulnID)
-		}
-
-		// The queued finding reached a terminal resolution either way; prune
-		// the graph string so it is neither re-queued nor re-published in
-		// dumps.
-		env.kg.RemoveVulnerability(currentTarget, finding)
+		return out.String(), interrupted
 	}
 
+	if !env.vulnLogged {
+		log.Infof("Helper exhausted iterations without confirmed or informational finding, marking disproven for vuln_id=%s", origVulnID)
+		if err := matrix.MarkVulnerabilityDisproven(origVulnID); err != nil {
+			// The DB flip failed: the finding must not vanish from both the
+			// queue and the database, so keep the graph string queued for
+			// reprocessing (the row stays a candidate).
+			log.Warnf("Failed to mark vuln_id=%s disproven: %v; keeping candidate queued for reprocessing", origVulnID, err)
+			return out.String(), interrupted
+		}
+	}
+
+	// The queued finding reached a terminal resolution either way; prune the
+	// graph string so it is neither re-queued nor re-published in dumps.
+	env.kg.RemoveVulnerability(currentTarget, finding)
 	return out.String(), interrupted
 }

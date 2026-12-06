@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"testing"
+
+	"fire_starter/src/executor"
 )
 
 // TestBaseScoreFIRSTVectors pins the official CVSS 3.1 base-formula results
@@ -188,15 +190,19 @@ func TestResolveAttackTechnique(t *testing.T) {
 		t.Errorf("ResolveAttackTechnique for unknown finding = %q, want empty", got)
 	}
 
-	// The provenance hook fills attack_technique at persistence time.
-	SetProvenanceResolver(func(vulnID, targetDomain, finding string) string {
-		return ResolveAttackTechnique(kg, vulnID, targetDomain, finding)
-	})
-	defer SetProvenanceResolver(nil)
-
+	// Explicit provenance: the caller resolves the ATT&CK technique against
+	// the live knowledge graph and passes it via VulnEvidence; the DB helper
+	// persists exactly what it is given (no package-global hook).
 	if err := LogVulnerabilityWithStatus("vid-prov", "prov.example.com", "SQL injection finding", "poc", "no",
-		VulnerabilityStatusCandidate, VulnerabilitySeverityHigh, VulnEvidence{}); err != nil {
+		VulnerabilityStatusCandidate, VulnerabilitySeverityHigh, VulnEvidence{
+			AttackTechnique: ResolveAttackTechnique(kg, "vid-prov", "prov.example.com", "SQL injection finding"),
+		}); err != nil {
 		t.Fatalf("LogVulnerabilityWithStatus failed: %v", err)
+	}
+	// A row logged without an explicit technique keeps attack_technique empty.
+	if err := LogVulnerabilityWithStatus("vid-noevidence", "prov.example.com", "SQL injection finding", "poc", "no",
+		VulnerabilityStatusCandidate, VulnerabilitySeverityHigh, VulnEvidence{}); err != nil {
+		t.Fatalf("LogVulnerabilityWithStatus (no evidence) failed: %v", err)
 	}
 	vulns, err := GetVulnerabilities()
 	if err != nil {
@@ -204,7 +210,10 @@ func TestResolveAttackTechnique(t *testing.T) {
 	}
 	for _, v := range vulns {
 		if v.VulnID == "vid-prov" && v.AttackTechnique != "T1190" {
-			t.Errorf("attack_technique = %q, want T1190 from provenance hook", v.AttackTechnique)
+			t.Errorf("attack_technique = %q, want T1190 from explicit evidence", v.AttackTechnique)
+		}
+		if v.VulnID == "vid-noevidence" && v.AttackTechnique != "" {
+			t.Errorf("attack_technique = %q, want empty without explicit evidence", v.AttackTechnique)
 		}
 	}
 }
@@ -219,8 +228,8 @@ func TestAttackIDForTool(t *testing.T) {
 		"not_a_registered_tool":           "",
 	}
 	for tool, want := range cases {
-		if got := AttackIDForTool(tool); got != want {
-			t.Errorf("AttackIDForTool(%q) = %q, want %q", tool, got, want)
+		if got := executor.AttackIDForTool(tool); got != want {
+			t.Errorf("executor.AttackIDForTool(%q) = %q, want %q", tool, got, want)
 		}
 	}
 }
@@ -228,7 +237,7 @@ func TestAttackIDForTool(t *testing.T) {
 // TestDecisionsCatalogAttackIDs verifies every catalog entry carries a
 // well-formed ATT&CK ID and that each anchor-class ID matches the plan.
 func TestDecisionsCatalogAttackIDs(t *testing.T) {
-	decisions, err := LoadDecisions()
+	decisions, err := executor.LoadDecisions()
 	if err != nil {
 		t.Fatalf("LoadDecisions failed: %v", err)
 	}

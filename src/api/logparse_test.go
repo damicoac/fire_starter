@@ -4,69 +4,43 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseLogLineMarkers(t *testing.T) {
+	now := time.Date(2026, 12, 5, 13, 45, 7, 0, time.UTC)
 	cases := []struct {
 		name     string
 		line     string
 		category LogCategory
-		contains string
 	}{
-		{"red team loop", "RED_TEAM_LOOP iteration 3 phase recon", LogCategoryGeneral, "RED_TEAM_LOOP"},
-		{"tool selected", "TOOL_SELECTED tool=http_probe", LogCategoryTools, "TOOL_SELECTED"},
-		{"helper call", "Helper tool call: nmap", LogCategoryTools, "HELPER_TOOL_CALL"},
-		{"helper success", "Helper tool execution success: nmap", LogCategoryTools, "HELPER_TOOL_SUCCESS"},
-		{"tool error", "http_probe failed: TOOL_ERROR connection refused", LogCategoryErrors, "ERROR"},
-		{"plain", "scanning host 10.0.0.1", LogCategoryGeneral, "scanning host"},
-		{"error word", "request returned error 500", LogCategoryErrors, "error"},
-		{"fatal word", "process fatal exit", LogCategoryErrors, "fatal"},
-		{"analysis failed", "Analysis failed: timeout", LogCategoryErrors, "Analysis failed"},
+		{"red team loop", "RED_TEAM_LOOP iteration 3 phase recon", LogCategoryGeneral},
+		{"tool selected", "TOOL_SELECTED tool=http_probe", LogCategoryTools},
+		{"helper call", "Helper tool call: nmap", LogCategoryTools},
+		{"helper success", "Helper tool execution success: nmap", LogCategoryTools},
+		{"chat message", `LLM_CHAT_MESSAGE role=assistant text="hi"`, LogCategoryChat},
+		{"tool error", "http_probe failed: TOOL_ERROR connection refused", LogCategoryErrors},
+		{"plain", "scanning host 10.0.0.1", LogCategoryGeneral},
+		{"error word", "request returned error 500", LogCategoryErrors},
+		{"fatal word", "process fatal exit", LogCategoryErrors},
+		{"analysis failed", "Analysis failed: timeout", LogCategoryErrors},
+		{"tool summary", `TOOL_EXECUTION_SUMMARY tool=http_probe target=127.0.0.1 summary="ok"`, LogCategoryTools},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			entry := ParseLogLine(tc.line)
+			entry := ParseLogLine(tc.line, now)
 			if entry.Category != tc.category {
 				t.Fatalf("category = %q, want %q", entry.Category, tc.category)
 			}
-			if !strings.Contains(entry.Text, tc.contains) {
-				t.Fatalf("text %q missing %q", entry.Text, tc.contains)
+			// Raw-text contract: plain timestamp prefix + the untouched line,
+			// no ANSI escape bytes anywhere (presentation lives in the TUI).
+			if entry.Text != "13:45:07 "+tc.line {
+				t.Fatalf("text = %q, want plain timestamp + raw line", entry.Text)
+			}
+			if strings.ContainsRune(entry.Text, '\x1b') {
+				t.Fatalf("text carries ANSI escapes: %q", entry.Text)
 			}
 		})
-	}
-}
-
-func TestParseLogLineChatUnquote(t *testing.T) {
-	entry := ParseLogLine(`LLM_CHAT_MESSAGE role=assistant text="line one\nline two \"quoted\""`)
-	if entry.Category != LogCategoryChat {
-		t.Fatalf("category = %q, want chat", entry.Category)
-	}
-	for _, want := range []string{"line one", "line two", "quoted"} {
-		if !strings.Contains(entry.Text, want) {
-			t.Fatalf("text %q missing %q", entry.Text, want)
-		}
-	}
-}
-
-func TestParseLogLineChatUnquoteFailureFallsBack(t *testing.T) {
-	entry := ParseLogLine(`LLM_CHAT_MESSAGE role=assistant text="unterminated`)
-	if entry.Category != LogCategoryChat {
-		t.Fatalf("category = %q, want chat", entry.Category)
-	}
-	if !strings.Contains(entry.Text, "LLM_CHAT_MESSAGE") {
-		t.Fatalf("text %q missing raw marker", entry.Text)
-	}
-}
-
-func TestParseLogLineToolSummary(t *testing.T) {
-	entry := ParseLogLine(`TOOL_EXECUTION_SUMMARY tool=http_probe target=127.0.0.1 summary="status 200\nbody ok"`)
-	if entry.Category != LogCategoryTools {
-		t.Fatalf("category = %q, want tools", entry.Category)
-	}
-	for _, want := range []string{"http_probe", "127.0.0.1", "status 200", "body ok"} {
-		if !strings.Contains(entry.Text, want) {
-			t.Fatalf("text %q missing %q", entry.Text, want)
-		}
 	}
 }
 

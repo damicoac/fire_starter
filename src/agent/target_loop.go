@@ -461,18 +461,18 @@ func appendIntelligenceSummary(env *agentEnv, history []fantasy.Message, current
 // of the current target while it is in the vulnerability-analysis or
 // exploitation phase, feeding each result back into the transcript. Findings
 // already validated earlier in the run are skipped via env.helperProcessed.
-func runHelperQueue(ctx context.Context, env *agentEnv, history []fantasy.Message, activeTools []fantasy.Tool) []fantasy.Message {
-	currentPhase := env.kg.GetTargetPhase(env.currentTarget)
+func runHelperQueue(ctx context.Context, env *agentEnv, history []fantasy.Message, activeTools []fantasy.Tool, currentTarget string) []fantasy.Message {
+	currentPhase := env.kg.GetTargetPhase(currentTarget)
 	if currentPhase != matrix.PhaseVulnerabilityAnalysis && currentPhase != matrix.PhaseExploitation {
 		return history
 	}
-	for _, v := range collectHelperVulnQueue(env.currentTarget, env.kg) {
-		key := fmt.Sprintf("%s|%s", normalizeTarget(env.currentTarget), v.Finding)
+	for _, v := range collectHelperVulnQueue(currentTarget, env.kg) {
+		key := fmt.Sprintf("%s|%s", normalizeTarget(currentTarget), v.Finding)
 		if env.helperProcessed[key] {
 			continue
 		}
 
-		helperOutput, helperInterrupted := runVulnerabilityHelperSubAgent(ctx, env, env.currentTarget, v.Finding, v.VulnID, activeTools)
+		helperOutput, helperInterrupted := runVulnerabilityHelperSubAgent(ctx, env, currentTarget, v.Finding, v.VulnID, activeTools)
 		if !helperInterrupted {
 			// Only a finished helper counts as validation; an interrupted
 			// one leaves the candidate queued as if it never ran, so a
@@ -482,27 +482,36 @@ func runHelperQueue(ctx context.Context, env *agentEnv, history []fantasy.Messag
 		if strings.TrimSpace(helperOutput) != "" {
 			history = append(history, fantasy.Message{
 				Role:    "system",
-				Content: []fantasy.MessagePart{fantasy.TextPart{Text: fmt.Sprintf("Helper sub-agent result for target '%s' finding '%s':\n%s", env.currentTarget, v.Finding, helperOutput)}},
+				Content: []fantasy.MessagePart{fantasy.TextPart{Text: fmt.Sprintf("Helper sub-agent result for target '%s' finding '%s':\n%s", currentTarget, v.Finding, helperOutput)}},
 			})
 		}
 	}
 	return history
 }
 
-// splitSubmitToolCall separates a target_completed call from the remaining
-// tool calls of a response.
-func splitSubmitToolCall(toolCalls []fantasy.ToolCallContent) (*fantasy.ToolCallContent, []fantasy.ToolCallContent) {
+// splitSubmitToolCall separates the target_completed call from the remaining
+// tool calls of a response. When the model emits several target_completed
+// calls only the last one is honored as the submit; the earlier duplicates
+// are returned separately so the caller can still answer each of them with a
+// tool_result — a tool call left unanswered makes strict providers reject
+// the entire next turn.
+func splitSubmitToolCall(toolCalls []fantasy.ToolCallContent) (*fantasy.ToolCallContent, []fantasy.ToolCallContent, []fantasy.ToolCallContent) {
 	var submitTc *fantasy.ToolCallContent
-	var otherTcs []fantasy.ToolCallContent
+	var otherTcs, duplicateSubmits []fantasy.ToolCallContent
 	for _, tc := range toolCalls {
-		if tc.ToolName == "target_completed" {
-			tcCopy := tc
-			submitTc = &tcCopy
-		} else {
+		if tc.ToolName != "target_completed" {
 			otherTcs = append(otherTcs, tc)
+			continue
 		}
+		tcCopy := tc
+		if submitTc != nil {
+			// A later target_completed supersedes the earlier one; the
+			// superseded call still needs a tool_result so it isn't orphaned.
+			duplicateSubmits = append(duplicateSubmits, *submitTc)
+		}
+		submitTc = &tcCopy
 	}
-	return submitTc, otherTcs
+	return submitTc, otherTcs, duplicateSubmits
 }
 
 // handleSubmitToolCall enforces the completion controls for target_completed:
@@ -530,7 +539,6 @@ func handleSubmitToolCall(ctx context.Context, env *agentEnv, currentTarget stri
 // dispatchToolCall, spawns helper sub-agents for candidate findings, and
 // finishes the target when it completes or the iteration budget runs out.
 func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) error {
-	env.currentTarget = currentTarget
 	env.httpRequestState.reseedForTarget(env.kg, currentTarget)
 	env.payloadHashes = make(map[string]bool)
 
@@ -538,6 +546,9 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 	consecutiveLLMErrors := 0
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if env.globalIters == nil || reachedIterationLimit(*env.globalIters, env.cfg.MaxIters) {
 			break
 		}
@@ -552,7 +563,7 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 		log.Debugf("Phase controls: can_complete=%t reason=%s", canCompleteNow, submitReason)
 		activeTools := appendControlTools(env, techniqueTools, canCompleteNow)
 
-		history = runHelperQueue(ctx, env, history, activeTools)
+		history = runHelperQueue(ctx, env, history, activeTools, currentTarget)
 
 		history = appendIntelligenceSummary(env, history, currentTarget)
 
@@ -588,11 +599,20 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 			continue
 		}
 
-		submitTc, otherTcs := splitSubmitToolCall(toolCalls)
+		submitTc, otherTcs, duplicateSubmits := splitSubmitToolCall(toolCalls)
 
 		var toolResultParts []fantasy.MessagePart
+		// Superseded target_completed calls never reach dispatch, but every
+		// tool call the assistant emitted still needs a tool_result or
+		// strict providers reject the next turn as orphaned.
+		for _, dup := range duplicateSubmits {
+			toolResultParts = append(toolResultParts, fantasy.ToolResultPart{
+				ToolCallID: dup.ToolCallID,
+				Output:     fantasy.ToolResultOutputContentText{Text: "duplicate target_completed ignored"},
+			})
+		}
 		for _, tc := range otherTcs {
-			res, _ := dispatchToolCall(ctx, env, tc, "")
+			res, _ := dispatchToolCall(ctx, env, tc, "", currentTarget)
 			toolResultParts = append(toolResultParts, fantasy.ToolResultPart{
 				ToolCallID: tc.ToolCallID,
 				Output:     fantasy.ToolResultOutputContentText{Text: res},

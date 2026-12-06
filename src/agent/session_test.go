@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"fire_starter/src/executor"
 	"fire_starter/src/matrix"
 )
 
@@ -15,11 +16,11 @@ import (
 // resolves against the actual module registry.
 func newSessionTestEnv(t *testing.T, kg *matrix.KnowledgeGraph) *agentEnv {
 	t.Helper()
-	decisions, err := matrix.LoadDecisions()
+	decisions, err := executor.LoadDecisions()
 	if err != nil {
 		t.Fatalf("LoadDecisions failed: %v", err)
 	}
-	executor, err := matrix.NewRealExecutor(decisions)
+	executor, err := executor.New(decisions)
 	if err != nil {
 		t.Fatalf("NewRealExecutor failed: %v", err)
 	}
@@ -28,7 +29,7 @@ func newSessionTestEnv(t *testing.T, kg *matrix.KnowledgeGraph) *agentEnv {
 
 // sessionAwareToolName returns any registered tool the executor treats as
 // session-aware.
-func sessionAwareToolName(t *testing.T, executor *matrix.RealExecutor) string {
+func sessionAwareToolName(t *testing.T, executor *executor.Real) string {
 	t.Helper()
 	for _, tool := range executor.Tools() {
 		if executor.IsSessionAware(tool.Name) {

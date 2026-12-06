@@ -218,16 +218,18 @@ func listenStream(ch <-chan tea.Msg) tea.Cmd {
 
 func (m Model) listenStreamCmd() tea.Cmd { return listenStream(m.streamCh) }
 
-// pollScansCmd is the self-perpetuating registry poll (every 2s).
+// pollScansCmd is the self-perpetuating registry poll (every 2s). Its result
+// carries FromTick so Update re-arms exactly one chain.
 func pollScansCmd(c *Client) tea.Cmd {
 	return tea.Tick(2*time.Second, func(time.Time) tea.Msg {
-		return pollResultMsg(c)
+		return pollResultMsg(c, true)
 	})
 }
 
-// pollScansNowCmd refreshes the registry immediately (the r key).
+// pollScansNowCmd refreshes the registry immediately (the r key). FromTick is
+// false: the handler must not re-arm the tick chain on top of the live one.
 func pollScansNowCmd(c *Client) tea.Cmd {
-	return func() tea.Msg { return pollResultMsg(c) }
+	return func() tea.Msg { return pollResultMsg(c, false) }
 }
 
 // requestCtx bounds one non-stream API call so a stalled server cannot kill
@@ -237,17 +239,17 @@ func requestCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 10*time.Second)
 }
 
-func pollResultMsg(c *Client) tea.Msg {
+func pollResultMsg(c *Client, fromTick bool) tea.Msg {
 	if c == nil {
-		return pollTickMsg{}
+		return pollTickMsg{FromTick: fromTick}
 	}
 	ctx, cancel := requestCtx()
 	defer cancel()
 	scans, err := c.ListScans(ctx)
 	if err != nil {
-		return pollTickMsg{}
+		return ScanListMsg{FromTick: fromTick, Err: err}
 	}
-	return ScanListMsg{Scans: scans}
+	return ScanListMsg{Scans: scans, FromTick: fromTick}
 }
 
 // CreateScanCmd submits a new scan config.

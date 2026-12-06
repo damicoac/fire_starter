@@ -8,7 +8,9 @@ import (
 	stdlog "log"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	"fire_starter/src/agent"
 	"fire_starter/src/api"
@@ -30,11 +32,18 @@ func RunScanWorker(configPath string, out io.Writer) error {
 		return fmt.Errorf("load config: %w", err)
 	}
 
+	// emitMu serializes every out.Write: the emit closure is shared by the
+	// result/error emits, the KG callback, and the eventWriter that
+	// redirects charm/stdlib log output — concurrent emitters must not
+	// interleave partial protocol lines.
+	var emitMu sync.Mutex
 	emit := func(ev api.WorkerEvent) {
 		b, err := json.Marshal(ev)
 		if err != nil {
 			return
 		}
+		emitMu.Lock()
+		defer emitMu.Unlock()
 		_, _ = out.Write(append(b, '\n'))
 	}
 
@@ -49,6 +58,16 @@ func RunScanWorker(configPath string, out io.Writer) error {
 		b, err := kg.ToJSONWithoutTestCases("")
 		if err != nil {
 			return
+		}
+		// Stamp the protocol version via the shared DTO. Resilience over
+		// correctness: if parse or re-marshal fails, emit the raw bytes —
+		// a degraded snapshot beats no snapshot.
+		if snap, perr := api.ParseKGSnapshot(b); perr != nil {
+			log.Warnf("kg snapshot parse failed; emitting raw bytes: %v", perr)
+		} else if mb, merr := snap.Marshal(); merr != nil {
+			log.Warnf("kg snapshot marshal failed; emitting raw bytes: %v", merr)
+		} else {
+			b = mb
 		}
 		emit(api.WorkerEvent{Type: api.EventKG, Data: b})
 	}
@@ -75,7 +94,7 @@ func (w *eventWriter) Write(p []byte) (int, error) {
 		if !ok {
 			continue
 		}
-		w.emit(api.WorkerEvent{Type: api.EventLog, Entry: api.ParseLogLine(text)})
+		w.emit(api.WorkerEvent{Type: api.EventLog, Entry: api.ParseLogLine(text, time.Now())})
 	}
 	return len(p), nil
 }

@@ -115,6 +115,51 @@ func TestRunVulnerabilityHelperSubAgentBudgetExhaustionMarksDisproven(t *testing
 	}
 }
 
+// TestRunVulnerabilityHelperSubAgentDisprovenDBFailureKeepsCandidate pins the
+// B3 rule: when MarkVulnerabilityDisproven fails, the helper must NOT prune
+// the knowledge-graph string — a finding that vanishes from both the queue
+// and the database can never be re-validated, so the failed DB flip keeps it
+// queued (the DB row stays a candidate) for reprocessing.
+func TestRunVulnerabilityHelperSubAgentDisprovenDBFailureKeepsCandidate(t *testing.T) {
+	matrix.ResetDBForTest()
+	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "helper_disproven_fail.db")); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+
+	kg := matrix.NewKnowledgeGraph()
+	defer kg.Close()
+	target := "h.com"
+	finding := "Reflected XSS in search parameter"
+	vulnID := matrix.GenerateVulnID(target, finding)
+	kg.AddVulnerability(target, finding)
+	if err := matrix.LogVulnerabilityWithStatus(
+		vulnID,
+		target,
+		finding,
+		"candidate poc placeholder",
+		"no",
+		matrix.VulnerabilityStatusCandidate,
+		matrix.VulnerabilitySeverityUnknown,
+		matrix.VulnEvidence{},
+	); err != nil {
+		t.Fatalf("LogVulnerabilityWithStatus failed: %v", err)
+	}
+
+	// Close the DB so the disproven flip fails (budget-exhausted helper with
+	// MaxIters=1 reaches the mark-disproven branch without calling the model).
+	matrix.ResetDBForTest()
+
+	env := &agentEnv{kg: kg, model: &failingModel{}, globalIters: new(int)}
+	*env.globalIters = 1
+	env.cfg.MaxIters = 1
+	if _, interrupted := runVulnerabilityHelperSubAgent(context.Background(), env, target, finding, vulnID, nil); interrupted {
+		t.Fatalf("a failed disproven flip is not an interruption")
+	}
+	if tgt, ok := kg.GetTarget(target); !ok || len(tgt.Vulnerabilities) != 1 {
+		t.Fatalf("failed disproven flip must keep the candidate queued in the KG, got %#v", tgt)
+	}
+}
+
 // TestBuildAllowlistResolvesHostnameEntries pins the fail-closed allowlist
 // rule: a hostname ip_whitelist entry must contribute its resolved addresses
 // instead of silently leaving the allowlist empty (which allows all egress).
@@ -159,7 +204,7 @@ func TestLogHelperVulnerabilityCVSSVectorOverride(t *testing.T) {
 	}
 
 	env := &agentEnv{evidenceToolRuns: 1}
-	if got := logHelperVulnerability(env, vulnID, args); strings.Contains(got, "TOOL_ERROR") {
+	if got := logHelperVulnerability(env, "db.example.com", vulnID, args); strings.Contains(got, "TOOL_ERROR") {
 		t.Fatalf("logHelperVulnerability with cvss_vector = %q, want success", got)
 	}
 
@@ -209,7 +254,7 @@ func TestIsVerificationTarget(t *testing.T) {
 }
 
 // TestLogHelperVulnerabilityPersistsHostScopedTarget pins the row-identity
-// rule: a helper confirms a finding queued for env.currentTarget, so the
+// rule: a helper confirms a finding queued for the calling loop's target, so the
 // persisted target_domain must stay that host even when the helper's LLM
 // supplies a path-bearing target string.
 func TestLogHelperVulnerabilityPersistsHostScopedTarget(t *testing.T) {
@@ -220,7 +265,7 @@ func TestLogHelperVulnerabilityPersistsHostScopedTarget(t *testing.T) {
 
 	finding := "Reflected XSS in search parameter"
 	vulnID := matrix.GenerateVulnID("h.com", finding)
-	env := &agentEnv{currentTarget: "h.com", evidenceToolRuns: 1}
+	env := &agentEnv{evidenceToolRuns: 1}
 	args := map[string]any{
 		"target":      "https://h.com/admin",
 		"finding":     finding,
@@ -230,7 +275,7 @@ func TestLogHelperVulnerabilityPersistsHostScopedTarget(t *testing.T) {
 		"severity":    matrix.VulnerabilitySeverityHigh,
 	}
 
-	if got := logHelperVulnerability(env, vulnID, args); strings.Contains(got, "TOOL_ERROR") {
+	if got := logHelperVulnerability(env, "h.com", vulnID, args); strings.Contains(got, "TOOL_ERROR") {
 		t.Fatalf("logHelperVulnerability = %q, want success", got)
 	}
 
@@ -301,7 +346,7 @@ func TestQueryKnowledgeGraphCredentialsScopedToCurrentTarget(t *testing.T) {
 	kg.AddCredential("a.example.com", "alice", "pw-a")
 	kg.AddCredential("b.example.com", "bob", "pw-b")
 
-	env := &agentEnv{kg: kg, currentTarget: "a.example.com"}
+	env := &agentEnv{kg: kg}
 	res := dispatchQueryKnowledgeGraph(env, queryCall(t, `{"query_type":"credentials"}`), "a.example.com")
 	if strings.Contains(res, "bob") || strings.Contains(res, "pw-b") {
 		t.Fatalf("credentials query leaked other target's credentials: %s", res)
@@ -322,7 +367,7 @@ func TestQueryKnowledgeGraphTokensScopedToCurrentTarget(t *testing.T) {
 	kg.AddToken("a.example.com", "default", "session=cookie-a")
 	kg.AddToken("b.example.com", "default", "session=cookie-b")
 
-	env := &agentEnv{kg: kg, currentTarget: "a.example.com"}
+	env := &agentEnv{kg: kg}
 
 	noArg := dispatchQueryKnowledgeGraph(env, queryCall(t, `{"query_type":"tokens"}`), "a.example.com")
 	if strings.Contains(noArg, "cookie-b") || !strings.Contains(noArg, "cookie-a") {
@@ -345,7 +390,7 @@ func TestQueryKnowledgeGraphTopologyStillCrossTarget(t *testing.T) {
 	defer kg.Close()
 	kg.AddIP("10.1.1.1")
 
-	env := &agentEnv{kg: kg, currentTarget: "a.example.com"}
+	env := &agentEnv{kg: kg}
 	res := dispatchQueryKnowledgeGraph(env, queryCall(t, `{"query_type":"ips"}`), "a.example.com")
 	if strings.Contains(res, "TOOL_ERROR") || !strings.Contains(res, "10.1.1.1") {
 		t.Fatalf("ips query = %q, want cross-target topology answer", res)
@@ -381,7 +426,7 @@ func TestQueryKnowledgeGraphVulnerabilitiesRedactsSecrets(t *testing.T) {
 		t.Fatalf("LogVulnerabilityWithStatus failed: %v", err)
 	}
 
-	env := &agentEnv{kg: kg, currentTarget: "a.example.com"}
+	env := &agentEnv{kg: kg}
 	res := dispatchQueryKnowledgeGraph(env, queryCall(t, `{"query_type":"vulnerabilities"}`), "a.example.com")
 	if !strings.Contains(res, "REDACTED") {
 		t.Fatalf("vulnerabilities query missing REDACTED markers: %s", res)

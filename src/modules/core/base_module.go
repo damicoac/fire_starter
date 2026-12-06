@@ -3,6 +3,8 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -232,7 +234,17 @@ type OOBManager struct {
 	Server       *http.Server
 	Interactions map[string][]OOBInteraction
 	Mu           sync.Mutex
+	// OnLog, when non-nil, receives diagnostics for registrations dropped at
+	// the interaction cap and for forged/unknown callbacks rejected by the
+	// listener. It is an observability seam: no logger package is imported.
+	OnLog func(string)
 }
+
+// oobMaxInteractions bounds the distinct registered interaction ids held in
+// memory. It is a var (not a const) so tests can shrink it; production value
+// is 10,000 — beyond that, GenerateOOBPayload declines to register and
+// callers treat the empty payload as no-OOB.
+var oobMaxInteractions = 10000
 
 // normalizeOOBHost canonicalizes a configured public OOB host for port
 // detection and callback URL construction: a leading scheme (http://,
@@ -300,19 +312,35 @@ func (m *OOBManager) StartOOBReceiver(listenAddr string) error {
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := strings.Trim(r.URL.Path, "/")
-		if id != "" {
-			interaction := OOBInteraction{
-				ID:        id,
-				Protocol:  "http",
-				RemoteIP:  r.RemoteAddr,
-				Path:      r.URL.Path,
-				UserAgent: r.UserAgent(),
-				Timestamp: time.Now(),
-			}
-			m.Mu.Lock()
-			m.Interactions[id] = append(m.Interactions[id], interaction)
-			m.Mu.Unlock()
+		if id == "" {
+			// No interaction id in the path: nothing to attribute, mint no
+			// evidence.
+			w.WriteHeader(http.StatusNotFound)
+			return
 		}
+		// Only callbacks for a registered interaction id are legit evidence;
+		// anything else is forged or stale and must not mint a hit.
+		m.Mu.Lock()
+		_, known := m.Interactions[id]
+		m.Mu.Unlock()
+		if !known {
+			if m.OnLog != nil {
+				m.OnLog(fmt.Sprintf("rejected forged/unknown OOB callback: id %q path %q remote %s", id, r.URL.Path, r.RemoteAddr))
+			}
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		interaction := OOBInteraction{
+			ID:        id,
+			Protocol:  "http",
+			RemoteIP:  r.RemoteAddr,
+			Path:      r.URL.Path,
+			UserAgent: r.UserAgent(),
+			Timestamp: time.Now(),
+		}
+		m.Mu.Lock()
+		m.Interactions[id] = append(m.Interactions[id], interaction)
+		m.Mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprintf(w, "OK")
 	})
@@ -368,7 +396,31 @@ func (m *OOBManager) GenerateOOBPayload() (string, string) {
 			host = net.JoinHostPort(host, port)
 		}
 	}
-	id := fmt.Sprintf("%d", time.Now().UnixNano())
+	// Interaction ids are unpredictable: 16 bytes from crypto/rand, hex
+	// encoded (32 chars). A target that leaks the payload only enables a
+	// callback for that single pre-registered id; guessing ids is infeasible.
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", ""
+	}
+	id := hex.EncodeToString(buf)
+
+	// Register the id so the listener can distinguish legit callbacks from
+	// forged ones, bounded at oobMaxInteractions distinct entries so an
+	// internet stuffer cannot balloon the map.
+	m.Mu.Lock()
+	if m.Interactions == nil {
+		m.Interactions = make(map[string][]OOBInteraction)
+	}
+	if _, exists := m.Interactions[id]; !exists && len(m.Interactions) >= oobMaxInteractions {
+		if m.OnLog != nil {
+			m.OnLog(fmt.Sprintf("dropped OOB interaction registration at cap %d: id %s", oobMaxInteractions, id))
+		}
+		m.Mu.Unlock()
+		return "", ""
+	}
+	m.Interactions[id] = []OOBInteraction{}
+	m.Mu.Unlock()
 	return fmt.Sprintf("%s/%s", host, id), id
 }
 

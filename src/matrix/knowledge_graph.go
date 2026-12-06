@@ -19,6 +19,8 @@ import (
 	"charm.land/fantasy"
 	"github.com/charmbracelet/log"
 	"golang.org/x/net/publicsuffix"
+
+	"fire_starter/src/executor"
 )
 
 // GenerateVulnID generates a deterministic hash for a vulnerability based on its target and description.
@@ -1591,7 +1593,7 @@ func (kg *KnowledgeGraph) AddTestCase(tc TestCase) {
 
 	// Persist the first PoC's response evidence so the finding row carries
 	// defensible, replayable proof alongside its request.
-	evidence := VulnEvidence{AttackTechnique: AttackIDForTool(tc.ToolName)}
+	evidence := VulnEvidence{AttackTechnique: executor.AttackIDForTool(tc.ToolName)}
 	if len(tc.PoCs) > 0 {
 		evidence.PoCResponse = tc.PoCs[0].Response
 		evidence.PoCStatus = tc.PoCs[0].StatusCode

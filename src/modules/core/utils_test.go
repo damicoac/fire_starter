@@ -1,8 +1,12 @@
 package core
 
 import (
+	"context"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -87,12 +91,15 @@ func TestNewHTTPClient_IndependentCookieJars(t *testing.T) {
 	}
 }
 
-// TestTransportTLSVerification exercises the shared default transport against
-// a self-signed TLS server: verification is on by default (x509 error), and
-// SetTransportInsecureSkipVerify(true) opts into skipping verification. The
-// test runs non-parallel and restores the transport so parallel tests that
-// swap mocks via SetDefaultTransport are unaffected.
+// TestTransportTLSVerification exercises ConfigureTransport against a
+// self-signed TLS server: verification is on by default (x509 error), and
+// InsecureSkipVerify=true opts into skipping verification. The test runs
+// non-parallel and resets the set-once transport state afterwards so
+// parallel tests that swap mocks via SetDefaultTransport are unaffected.
 func TestTransportTLSVerification(t *testing.T) {
+	resetTransportForTest()
+	t.Cleanup(resetTransportForTest)
+
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -104,28 +111,118 @@ func TestTransportTLSVerification(t *testing.T) {
 		t.Fatal("expected x509 verification error against self-signed server with default transport, got nil")
 	}
 
-	SetTransportInsecureSkipVerify(true)
-	defer SetTransportInsecureSkipVerify(false)
-
-	// SetTransportInsecureSkipVerify no-ops on non-*http.Transport mocks; if
-	// a parallel test left a mock installed the request below would fail —
-	// guard by re-checking the concrete type.
-	rt := getDefaultTransport()
-	if _, ok := rt.(*http.Transport); !ok {
-		t.Skip("default transport replaced by a mock; skipping insecure-verify leg")
+	if err := ConfigureTransport(TransportConfig{InsecureSkipVerify: true}); err != nil {
+		t.Fatalf("ConfigureTransport(insecure): %v", err)
 	}
 
-	skipClient := &http.Client{Transport: rt, Timeout: 10 * time.Second}
+	skipClient := &http.Client{Transport: getDefaultTransport(), Timeout: 10 * time.Second}
 	resp, err := skipClient.Get(srv.URL)
 	if err != nil {
 		t.Fatalf("expected success with InsecureSkipVerify=true, got: %v", err)
 	}
 	resp.Body.Close()
 
-	// Toggling back off restores verification on the shared transport.
-	SetTransportInsecureSkipVerify(false)
-	rt = getDefaultTransport()
-	if tr, ok := rt.(*http.Transport); !ok || tr.TLSClientConfig == nil || tr.TLSClientConfig.InsecureSkipVerify {
-		t.Fatal("expected verification re-enabled after SetTransportInsecureSkipVerify(false)")
+	tr, ok := getDefaultTransport().(*http.Transport)
+	if !ok || tr.TLSClientConfig == nil || !tr.TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("expected configured transport to carry InsecureSkipVerify=true")
+	}
+
+	// Reset restores the pristine (verifying) transport.
+	resetTransportForTest()
+	tr, ok = getDefaultTransport().(*http.Transport)
+	if !ok || tr.TLSClientConfig == nil || tr.TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("expected verification restored (InsecureSkipVerify=false) after resetTransportForTest")
+	}
+}
+
+// TestConfigureTransportDialGuardClosesTOCTOU pins the connect-time
+// enforcement contract: a GuardDial rejecting the httptest server's IP makes
+// every request through the configured transport fail with the guard error —
+// the check runs on the resolved dial address, so no DNS-rebinding window
+// remains.
+func TestConfigureTransportDialGuardClosesTOCTOU(t *testing.T) {
+	resetTransportForTest()
+	t.Cleanup(resetTransportForTest)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	host := srv.Listener.Addr().(*net.TCPAddr).IP.String()
+	guardErr := fmt.Errorf("scope violation for %s", host)
+	if err := ConfigureTransport(TransportConfig{
+		GuardDial: func(ctx context.Context, network, addr string) error {
+			return guardErr
+		},
+	}); err != nil {
+		t.Fatalf("ConfigureTransport: %v", err)
+	}
+
+	client := &http.Client{Transport: getDefaultTransport(), Timeout: 10 * time.Second}
+	_, err := client.Get(srv.URL)
+	if err == nil {
+		t.Fatal("expected dial to be blocked by the guard, got success")
+	}
+	if !strings.Contains(err.Error(), guardErr.Error()) {
+		t.Fatalf("expected the guard error text in %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), host) {
+		t.Fatalf("expected the resolved dial address %s in %q", host, err.Error())
+	}
+}
+
+// TestConfigureTransportSetOnce pins the set-once contract: a repeat call
+// with the identical configuration is a no-op, while a differing
+// configuration is refused with an error instead of re-wiring the shared
+// transport.
+func TestConfigureTransportSetOnce(t *testing.T) {
+	resetTransportForTest()
+	t.Cleanup(resetTransportForTest)
+
+	if err := ConfigureTransport(TransportConfig{InsecureSkipVerify: true}); err != nil {
+		t.Fatalf("first ConfigureTransport: %v", err)
+	}
+	first := getDefaultTransport()
+
+	// Identical configuration: accepted, transport untouched.
+	if err := ConfigureTransport(TransportConfig{InsecureSkipVerify: true}); err != nil {
+		t.Fatalf("identical ConfigureTransport should be a no-op, got: %v", err)
+	}
+	if getDefaultTransport() != first {
+		t.Error("identical reconfiguration must not swap the transport")
+	}
+
+	// Differing TLS posture: refused.
+	if err := ConfigureTransport(TransportConfig{InsecureSkipVerify: false}); err == nil {
+		t.Fatal("differing ConfigureTransport must error, got nil")
+	}
+	if getDefaultTransport() != first {
+		t.Error("refused reconfiguration must not swap the transport")
+	}
+
+	// Guard-dial identity is judged by function pointer: same pointer is a
+	// no-op, a different pointer (or dropping the guard) is refused.
+	resetTransportForTest()
+	guard := func(ctx context.Context, network, addr string) error { return nil }
+	if err := ConfigureTransport(TransportConfig{GuardDial: guard}); err != nil {
+		t.Fatalf("ConfigureTransport with guard: %v", err)
+	}
+	withGuard := getDefaultTransport()
+	if err := ConfigureTransport(TransportConfig{GuardDial: guard}); err != nil {
+		t.Fatalf("same-pointer reconfiguration should be a no-op, got: %v", err)
+	}
+	if getDefaultTransport() != withGuard {
+		t.Error("same-pointer reconfiguration must not swap the transport")
+	}
+	different := func(ctx context.Context, network, addr string) error { return nil }
+	if err := ConfigureTransport(TransportConfig{GuardDial: different}); err == nil {
+		t.Fatal("differing guard-dial function must error, got nil")
+	}
+	if err := ConfigureTransport(TransportConfig{}); err == nil {
+		t.Fatal("dropping the guard dial must error, got nil")
+	}
+	if getDefaultTransport() != withGuard {
+		t.Error("refused reconfiguration must not swap the transport")
 	}
 }

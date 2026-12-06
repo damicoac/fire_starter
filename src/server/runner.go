@@ -100,14 +100,25 @@ func (r subprocessRunner) pumpStdout(cmd *exec.Cmd, stdout io.Reader, emit func(
 	}
 	waitErr := cmd.Wait()
 	if !terminated {
-		detail := "exit status unknown"
-		if waitErr != nil {
-			detail = waitErr.Error()
-		} else {
-			detail = fmt.Sprintf("exit code %d", cmd.ProcessState.ExitCode())
-		}
-		emit(api.WorkerEvent{Type: api.EventError, Error: "worker exited without terminal event: " + detail})
+		emit(api.WorkerEvent{Type: api.EventError, Error: stdoutFailureDetail(scanner.Err(), waitErr, cmd.ProcessState)})
 	}
+}
+
+// stdoutFailureDetail builds the error text synthesized for a worker that
+// produced no terminal event. A non-nil scanErr (e.g. bufio.ErrTooLong when
+// a KG line outgrew the scanner buffer) is a stream failure, not a clean
+// exit, and must lead the detail so it is not misdiagnosed.
+func stdoutFailureDetail(scanErr error, waitErr error, ps *os.ProcessState) string {
+	reason := "exit status unknown"
+	if waitErr != nil {
+		reason = waitErr.Error()
+	} else if ps != nil {
+		reason = fmt.Sprintf("exit code %d", ps.ExitCode())
+	}
+	if scanErr != nil {
+		return fmt.Sprintf("worker exited without terminal event: stdout stream error: %v; %s", scanErr, reason)
+	}
+	return "worker exited without terminal event: " + reason
 }
 
 // processStopper stops the worker: SIGTERM, stopGrace to exit, then SIGKILL.
