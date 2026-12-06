@@ -180,7 +180,7 @@ export function render(root) {
   const sig =
     list.map((sc) =>
       `${sc.id}:${sc.status}:${elapsedOf(sc, now)}:${sc.id === s.selectedScanId ? 1 : 0}`
-    ).join('|') + `#${s.connDown ? 'down' : 'up'}#${s.scans.length}`;
+    ).join('|') + `#${s.connDown ? 'down' : 'up'}#${s.scans.length}#${s.scansFilter}`;
   if (sig === prevSig) return;
   prevSig = sig;
   listEl.innerHTML = listHTML(list, now, s);

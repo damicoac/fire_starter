@@ -14,6 +14,7 @@ const GLYPHS = {
 
 let refs = null;
 let lastDocSig = null;
+let lastMDRef = null;
 
 function chipHTML(s) {
   if (!s.followedScanId) return '<span class="f-muted">no scan followed</span>';
@@ -104,6 +105,7 @@ export function mount(root) {
   doc.addEventListener('scroll', updateScrollPct);
 
   lastDocSig = null;
+  lastMDRef = null;
 }
 
 export function render(root) {
@@ -112,10 +114,12 @@ export function render(root) {
 
   refs.chip.innerHTML = chipHTML(s);
 
-  const sig = `${s.reportMD}\u0000${s.finishedReportLine}\u0000${s.reportLoading}`;
-  if (sig !== lastDocSig) {
+  const sig = `${s.reportMD.length}\u0000${s.finishedReportLine}\u0000${s.reportLoading}`;
+  const changed = s.reportMD !== lastMDRef || sig !== lastDocSig;
+  if (changed) {
     refs.doc.innerHTML = docHTML(s);
     lastDocSig = sig;
+    lastMDRef = s.reportMD;
   }
 
   // One-shot scroll-to-top after the agent finished and the report loaded.

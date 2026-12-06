@@ -115,9 +115,16 @@ async function loadReportIfReady(id) {
 export async function loadReport(id) {
   if (!id) return;
   setState({ reportLoading: true }, 'report');
-  const r = await api.getReport(id);
-  if (getState().followedScanId !== id) return;
-  setState({ reportLoading: false, reportMD: r.ready ? r.markdown : '', reportMissed: !r.ready }, 'report');
+  try {
+    const r = await api.getReport(id);
+    if (getState().followedScanId !== id) return;
+    setState({ reportLoading: false, reportMD: r.ready ? r.markdown : '', reportMissed: !r.ready }, 'report');
+  } catch (e) {
+    // 401/403 already flipped the auth prompt via onAuthError; 0 = transport.
+    // Never leave reportLoading stuck, and never reject: callers are
+    // fire-and-forget (SSE finished, report-tab activation).
+    if (getState().followedScanId === id) setState({ reportLoading: false, reportMissed: true }, 'report');
+  }
 }
 
 export async function stopScan(id) {

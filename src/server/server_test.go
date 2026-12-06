@@ -110,7 +110,9 @@ func newTestServer(t *testing.T) (*Server, *fakeRunner, *httptest.Server) {
 	t.Helper()
 	t.Chdir(t.TempDir())
 	fr := &fakeRunner{}
-	srv, err := New(WithRunner(fr))
+	// WithWebHandler(nil): API-only tests stay independent of the embedded
+	// web client (per the option's documented intent).
+	srv, err := New(WithRunner(fr), WithWebHandler(nil))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

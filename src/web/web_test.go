@@ -36,6 +36,8 @@ func TestHandlerServesIndex(t *testing.T) {
 	}
 }
 
+// TestHandlerMissingAsset404 pins the 404 contract (no SPA fallback) and the
+// no-cache mark on the 404 path.
 func TestHandlerMissingAsset404(t *testing.T) {
 	srv := httptest.NewServer(Handler())
 	t.Cleanup(srv.Close)
@@ -45,9 +47,13 @@ func TestHandlerMissingAsset404(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GET %s: %v", p, err)
 		}
-		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
 		if resp.StatusCode != http.StatusNotFound {
 			t.Fatalf("GET %s: status = %d, want 404 (no SPA fallback)", p, resp.StatusCode)
+		}
+		if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
+			t.Fatalf("GET %s: cache-control = %q, want no-cache (body: %.40s)", p, cc, string(body))
 		}
 	}
 }

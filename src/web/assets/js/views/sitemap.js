@@ -3,9 +3,8 @@
 // filter state so toggling `v` preserves everything.
 
 import { getState, setState, getSortedTargets, getTargetVulns, SITEMAP_FILTERS } from '/js/state.js';
-import { escapeHTML, phaseColorVar } from '/js/format.js';
+import { escapeHTML } from '/js/format.js';
 import { mountNetworkMap } from '/js/netmap.js';
-import { focusTab } from '/js/actions.js';
 
 const NO_DATA_EMPTY = 'No site map data discovered yet.';
 const NO_FILTER_MATCH = 'No nodes match the current filter.';
@@ -13,6 +12,7 @@ const NO_FILTER_MATCH = 'No nodes match the current filter.';
 let netmap = null; // { update, fit, zoomBy, destroy }
 let prevSig = '';
 let prevGraphSig = '';
+let prevTreeKg = null; // snapshot identity for the tree cheap-path signature
 
 // ── helpers (ports of src/tui/sitemap.go) ─────────────────────────────────
 
@@ -212,15 +212,6 @@ export function mount(root) {
         if (btn.dataset.layout) setState({ sitemapGraphLayout: btn.dataset.layout }, 'click');
         break;
       }
-      case 'expand-all': {
-        const { target } = activeTarget();
-        if (!target) break;
-        // clear only the auto-collapsed depth>=3 additions
-        const set = collapseSetOf(getState(), target.value);
-        for (const p of [...set]) set.delete(p);
-        setState({ collapsedNodes: new Map(getState().collapsedNodes) }, 'click');
-        break;
-      }
     }
   });
 
@@ -246,7 +237,7 @@ export function render(root) {
     destroyNetmap(body);
     body.className = '';
     body.innerHTML = `<div class="empty-state">${NO_DATA_EMPTY}</div>`;
-    renderDetail(body, null, s);
+    renderDetail(body, null);
     return;
   }
 
@@ -255,7 +246,7 @@ export function render(root) {
   } else {
     renderTree(body, s, target);
   }
-  renderDetail(body, s, s);
+  renderDetail(body, s);
 }
 
 function renderHeader(root, s, targets, target, idx) {
@@ -395,7 +386,10 @@ function renderTree(body, s, target) {
     return;
   }
 
-  const sig = s.sitemapFilter + '|' + target.value + '|' + [...collapseSetOf(s, target.value)].sort().join(',') + '|' + rows.length + '|' + s.selectedNodePath;
+  // Snapshot identity term: the backend mutates node fields in place, so a
+  // new kg object with the same row count must still force a rebuild.
+  const sig = (s.kg === prevTreeKg ? 'same' : 'new') + '|' + s.sitemapFilter + '|' + target.value + '|' + [...collapseSetOf(s, target.value)].sort().join(',') + '|' + rows.length + '|' + s.selectedNodePath;
+  prevTreeKg = s.kg;
   if (sig === prevSig && pane.querySelector('.tree-row')) {
     // cheap path: just move the selection highlight
     pane.querySelectorAll('.tree-row.selected').forEach((el) => el.classList.remove('selected'));
@@ -445,7 +439,7 @@ function cssEscape(s) {
 
 // ── node detail inspector (shared by graph & tree) ────────────────────────
 
-function renderDetail(body, s, _state) {
+function renderDetail(body, s) {
   const detail = body.querySelector('.detail-pane');
   if (!detail) return;
   const st = getState();
@@ -515,7 +509,3 @@ function sevBadgeClass(s) {
     default: return 'b-gray b-dark';
   }
 }
-
-// silence unused import guard (focusTab kept for future jump actions)
-void focusTab;
-void phaseColorVar;

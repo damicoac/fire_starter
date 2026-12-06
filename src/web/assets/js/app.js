@@ -91,9 +91,6 @@ function renderAll(reason) {
   activate(want);
   const view = views[activeName];
   if (view && view.render && activeRoot) view.render(activeRoot);
-  if (reason === 'tab' && activeName === 'targets' && views.targets.focusFilter) {
-    // tab focus, not filter hotkey — do not steal focus automatically
-  }
 }
 
 // ── keyboard router ───────────────────────────────────────────────────────
@@ -213,10 +210,11 @@ function onKeyDown(e) {
     case '4': focusTab('sitemap'); break;
     case '5': focusTab('findings'); break;
     case '6': focusTab('report'); break;
-    case 'Tab': cycleTab(e.shiftKey ? -1 : 1); break;
+    case 'Tab': e.preventDefault(); cycleTab(e.shiftKey ? -1 : 1); break;
     case 'ArrowUp': case 'k': moveSelection(-1); break;
     case 'ArrowDown': case 'j': moveSelection(1); break;
     case ' ': case 'l': case 'ArrowRight':
+      e.preventDefault();
       if (tab === 'sitemap') sitemap.toggleExpand();
       else if (tab === 'scans') followSelectedScan();
       break;

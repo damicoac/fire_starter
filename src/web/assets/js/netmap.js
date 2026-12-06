@@ -197,7 +197,13 @@ export function mountNetworkMap(containerEl, callbacks) {
     b.dataset.ctl = ctl;
     b.dataset.val = val;
     if (title) b.title = title;
-    b.addEventListener('click', () => call('onControl', ctl, val));
+    b.addEventListener('click', (e) => {
+      // The sitemap root delegates [data-ctl] clicks; without stopping
+      // propagation here the scope pills would be toggled twice (set by this
+      // listener, then reverted by the root's toggleScope) and become no-ops.
+      e.stopPropagation();
+      call('onControl', ctl, val);
+    });
     return b;
   }
 
@@ -296,19 +302,6 @@ export function mountNetworkMap(containerEl, callbacks) {
   }
   function isUserCollapsed(host, path) {
     return host === activeHost() && curModel.collapsed.has(path);
-  }
-
-  /** Cheap structural signature of the targets snapshot (per-target object
-   * identity + scalar fields). A fresh KG snapshot creates new DTO objects,
-   * so identity alone catches live updates; scalars guard against copies. */
-  function targetsSignature(targets) {
-    let sig = targets.length + ';';
-    for (const t of targets) {
-      sig += (t && t.value) + '~' + (t ? t.score | 0 : 0) + '~' +
-        ((t && t.current_phase) || '') + '~' + (t && t.site_map ? 1 : 0) + '~' +
-        (t && Array.isArray(t.vulnerability_records) ? t.vulnerability_records.length : 0) + ';';
-    }
-    return sig;
   }
 
   function computeBuildKey() {
@@ -883,14 +876,17 @@ export function mountNetworkMap(containerEl, callbacks) {
   let drag = null;
   svg.addEventListener('pointerdown', (e) => {
     if (destroyed || e.button !== 0) return;
+    // No setPointerCapture here: capture would retarget the synthesized
+    // click to the svg, so node/±N badge clicks would never fire (they must
+    // reach the node <g> handlers). Capture is taken once panning starts.
     drag = { x: e.clientX, y: e.clientY, tx, ty, panned: false, id: e.pointerId };
-    try { svg.setPointerCapture(e.pointerId); } catch { /* detached */ }
   });
   svg.addEventListener('pointermove', (e) => {
     if (!drag) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (!drag.panned && Math.hypot(dx, dy) > 3) {
       drag.panned = true;
+      try { svg.setPointerCapture(e.pointerId); } catch { /* detached */ }
       svg.classList.add('panning');
       hideTip();
     }
