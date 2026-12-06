@@ -21,6 +21,7 @@ import (
 	"fire_starter/src/agent"
 	"fire_starter/src/api"
 	"fire_starter/src/matrix"
+	"fire_starter/src/web"
 )
 
 const (
@@ -99,6 +100,8 @@ type Server struct {
 	reportsDir string
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
+	corsOrigin string       // opt-in Access-Control-Allow-Origin; "" = no CORS
+	webHandler http.Handler // static web client; nil disables UI serving
 }
 
 // Option configures a Server at construction.
@@ -114,12 +117,24 @@ func WithReportsDir(dir string) Option { return func(s *Server) { s.reportsDir =
 // the default.
 func WithMaxScans(n int) Option { return func(s *Server) { s.maxScans = n } }
 
+// WithCORSOrigin opts in to cross-origin browser access from the given
+// origin (e.g. "http://localhost:3000"), or "*" for any origin. Empty (the
+// default) emits no CORS headers.
+func WithCORSOrigin(origin string) Option {
+	return func(s *Server) { s.corsOrigin = strings.TrimSpace(origin) }
+}
+
+// WithWebHandler overrides the static web-client handler; nil disables
+// serving the embedded UI (tests that only exercise the API use this).
+func WithWebHandler(h http.Handler) Option { return func(s *Server) { s.webHandler = h } }
+
 // New builds a Server. It refuses a non-loopback bind host without a token:
 // the API can start scans against arbitrary targets.
 func New(opts ...Option) (*Server, error) {
 	s := &Server{
 		scans:      make(map[string]*scan),
 		reportsDir: "reports",
+		webHandler: web.Handler(), // embedded web client; WithWebHandler(nil) opts out
 	}
 	s.rootCtx, s.rootCancel = context.WithCancel(context.Background())
 	for _, opt := range opts {
@@ -505,7 +520,14 @@ func (s *Server) summaryLocked(sc *scan, includeResult bool) api.ScanSummary {
 	return sum
 }
 
-// Handler returns the authenticated HTTP handler.
+// Handler returns the authenticated HTTP handler. When a web client handler
+// is configured it serves GET / (catch-all); specific /healthz and /api/v1/...
+// patterns always win over it. Bearer auth (when a token is set) guards only
+// /api/ paths: the static UI and /healthz stay publicly readable so the
+// browser can load the SPA and prompt for the token on the first 401. When a
+// CORS origin is configured, matching cross-origin requests get the CORS
+// response headers and /api/ preflights are answered 204 before auth (browser
+// preflights never carry credentials).
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -520,19 +542,60 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/scans/{id}/kg", s.handleKG)
 	mux.HandleFunc("GET /api/v1/scans/{id}/report", s.handleReport)
 	mux.HandleFunc("GET /api/v1/scans/{id}/events", s.handleEvents)
+	if s.webHandler != nil {
+		mux.Handle("GET /", s.webHandler)
+	}
 
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		token := s.token
-		s.mu.Unlock()
-		if token != "" && r.URL.Path != "/healthz" {
-			if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
+	// auth guards /api/ only; the static UI stays public.
+	auth := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.mu.Lock()
+			token := s.token
+			s.mu.Unlock()
+			if token != "" && strings.HasPrefix(r.URL.Path, "/api/") {
+				if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+
+	// cors wraps the handler only when an origin was configured; the default
+	// (empty) emits zero CORS headers.
+	cors := func(next http.Handler) http.Handler {
+		if s.corsOrigin == "" {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origin := r.Header.Get("Origin")
+			allowed := s.corsOrigin == "*" || (origin != "" && origin == s.corsOrigin)
+			// Origin-dependent responses vary per Origin whenever a specific
+			// origin is configured (with "*" every response is identical).
+			if s.corsOrigin != "*" {
+				w.Header().Add("Vary", "Origin")
+			}
+			if allowed {
+				if s.corsOrigin == "*" {
+					w.Header().Set("Access-Control-Allow-Origin", "*")
+				} else {
+					w.Header().Set("Access-Control-Allow-Origin", origin)
+				}
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+				w.Header().Set("Access-Control-Max-Age", "600")
+			}
+			// Preflights omit Authorization, so answer them before auth.
+			if r.Method == http.MethodOptions && strings.HasPrefix(r.URL.Path, "/api/") {
+				w.WriteHeader(http.StatusNoContent)
 				return
 			}
-		}
-		mux.ServeHTTP(w, r)
-	})
+			next.ServeHTTP(w, r)
+		})
+	}
+
+	return cors(auth(mux))
 }
 
 func (s *Server) handleCreateScan(w http.ResponseWriter, r *http.Request) {

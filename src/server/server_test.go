@@ -1161,3 +1161,170 @@ func TestCreateScanBodyLimit(t *testing.T) {
 		t.Fatal("runner must not run for an oversized body")
 	}
 }
+
+// TestStaticUIPublicWithToken verifies the Bearer guard covers only /api/
+// paths: the embedded web client stays readable without a token, while every
+// /api/ path (known or not) requires one.
+func TestStaticUIPublicWithToken(t *testing.T) {
+	t.Chdir(t.TempDir())
+	srv, err := New(WithRunner(&fakeRunner{}), WithToken("sekret"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	resp, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / with token enabled: status = %d, want 200", resp.StatusCode)
+	}
+
+	// /api/ without a token: 401 whether or not the route exists.
+	for _, path := range []string{"/api/v1/scans", "/api/v1/missing"} {
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("GET %s without token: status = %d, want 401", path, resp.StatusCode)
+		}
+	}
+
+	// /api/ with the right token routes normally: unknown path 404s.
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/missing", nil)
+	req.Header.Set("Authorization", "Bearer sekret")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET with token: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /api/v1/missing with token: status = %d, want 404", resp.StatusCode)
+	}
+}
+
+// TestCORSOriginHeaders covers opt-in CORS: matching origins get the headers,
+// mismatched origins get none, preflights answer 204 before auth, and the
+// default configuration emits zero CORS headers.
+func TestCORSOriginHeaders(t *testing.T) {
+	t.Chdir(t.TempDir())
+	origin := "http://localhost:3000"
+	srv, err := New(WithRunner(&fakeRunner{}), WithToken("sekret"), WithCORSOrigin(origin))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	// Matching origin on a real API GET gets the CORS headers.
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/scans", nil)
+	req.Header.Set("Origin", origin)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET with origin: %v", err)
+	}
+	resp.Body.Close()
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != origin {
+		t.Fatalf("Access-Control-Allow-Origin = %q, want %q", got, origin)
+	}
+	if vary := resp.Header.Get("Vary"); vary != "Origin" {
+		t.Fatalf("Vary = %q, want Origin", vary)
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET without token: status = %d, want 401 (CORS headers do not bypass auth)", resp.StatusCode)
+	}
+
+	// Preflight OPTIONS /api/v1/scans answers 204 without a bearer token.
+	pre, err := http.NewRequest(http.MethodOptions, ts.URL+"/api/v1/scans", nil)
+	if err != nil {
+		t.Fatalf("OPTIONS request: %v", err)
+	}
+	pre.Header.Set("Origin", origin)
+	pre.Header.Set("Access-Control-Request-Method", "POST")
+	resp, err = http.DefaultClient.Do(pre)
+	if err != nil {
+		t.Fatalf("OPTIONS: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("OPTIONS preflight: status = %d, want 204", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != origin {
+		t.Fatalf("preflight Access-Control-Allow-Origin = %q, want %q", got, origin)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Methods"); got != "GET, POST, DELETE, OPTIONS" {
+		t.Fatalf("preflight Access-Control-Allow-Methods = %q", got)
+	}
+
+	// Non-matching origin: no CORS headers at all.
+	req2, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/scans", nil)
+	req2.Header.Set("Origin", "http://evil.example")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatalf("GET with foreign origin: %v", err)
+	}
+	resp2.Body.Close()
+	if got := resp2.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("foreign origin got Access-Control-Allow-Origin = %q, want none", got)
+	}
+
+	// No Origin header (same-origin request): no CORS headers, but Vary: Origin
+	// is still set so shared caches never serve a cross-origin-shaped response.
+	resp3, err := http.Get(ts.URL + "/api/v1/scans")
+	if err != nil {
+		t.Fatalf("GET same-origin: %v", err)
+	}
+	resp3.Body.Close()
+	if got := resp3.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("same-origin request got Access-Control-Allow-Origin = %q, want none", got)
+	}
+	if vary := resp3.Header.Get("Vary"); vary != "Origin" {
+		t.Fatalf("same-origin request Vary = %q, want Origin", vary)
+	}
+}
+
+// TestNoCorsHeadersByDefault pins the default: without -cors-origin the
+// server emits zero CORS headers even for requests carrying an Origin.
+func TestNoCorsHeadersByDefault(t *testing.T) {
+	_, _, ts := newTestServer(t)
+
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/scans", nil)
+	req.Header.Set("Origin", "http://localhost:3000")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	resp.Body.Close()
+	for _, h := range []string{"Access-Control-Allow-Origin", "Access-Control-Allow-Methods", "Access-Control-Allow-Headers", "Access-Control-Max-Age"} {
+		if got := resp.Header.Get(h); got != "" {
+			t.Fatalf("default config set %s = %q, want none", h, got)
+		}
+	}
+}
+
+// TestWildcardCorsOrigin covers the "*" origin form.
+func TestWildcardCorsOrigin(t *testing.T) {
+	t.Chdir(t.TempDir())
+	srv, err := New(WithRunner(&fakeRunner{}), WithCORSOrigin("*"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/scans", nil)
+	req.Header.Set("Origin", "http://anything.example")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	resp.Body.Close()
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "*" {
+		t.Fatalf("Access-Control-Allow-Origin = %q, want *", got)
+	}
+}

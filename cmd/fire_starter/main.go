@@ -44,6 +44,7 @@ var (
 	serveAddr    = flag.String("addr", "127.0.0.1:8765", "listen address for -serve (and the embedded API server's guard)")
 	serverURL    = flag.String("server", "", "drive a remote fire_starter API server from the TUI, e.g. http://127.0.0.1:8765")
 	apiToken     = flag.String("api-token", "", "API bearer token required for non-loopback binds (env: FIRE_STARTER_API_TOKEN)")
+	corsOrigin   = flag.String("cors-origin", "", "Allow cross-origin API requests from this origin (e.g. http://localhost:3000 or *)")
 	maxScansFlag = flag.Int("max-scans", 2, "maximum concurrent API-driven scans")
 	scanWorker   = flag.Bool("scan-worker", false, "internal: run one scan as a worker subprocess (used by the API server)")
 )
@@ -184,7 +185,7 @@ func main() {
 		addr = *serveAddr
 		bindHost = bindHostFromAddr(addr)
 	}
-	srv, err := server.New(server.WithHost(bindHost), server.WithToken(token), server.WithMaxScans(*maxScansFlag))
+	srv, err := server.New(server.WithHost(bindHost), server.WithToken(token), server.WithMaxScans(*maxScansFlag), server.WithCORSOrigin(*corsOrigin))
 	if err != nil {
 		log.Fatalf("API server: %v", err)
 	}
@@ -216,6 +217,7 @@ func main() {
 
 	if *serveMode {
 		log.Infof("fire_starter API listening on %s", apiBaseURL)
+		log.Infof("Web UI available at %s/", apiBaseURL)
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 		<-sig
