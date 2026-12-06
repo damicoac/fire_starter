@@ -6,13 +6,11 @@
 # so reports/ and finding exports are used in place.
 #
 # Usage:
-#   ./deploy-container.sh [--data-dir DIR] [--port N] [--token T] [--no-rebuild] [-- <binary args...>]
+#   ./deploy-container.sh [--data-dir DIR] [--port N] [--no-rebuild] [-- <binary args...>]
 #
 #   --data-dir DIR   host dir mounted at /data (default: the directory this
 #                    script is launched from, i.e. $PWD)
 #   --port N         host port (default 8765; container always listens on 8765)
-#   --token T        API token (else $FIRE_STARTER_API_TOKEN, else generated
-#                    and persisted to <data-dir>/.fire_starter_api_token)
 #   --no-rebuild     reuse the existing fire-starter:latest image
 #   -- EXTRA...      appended as fire_starter args (e.g. -- -max-scans 4)
 #
@@ -24,7 +22,6 @@ set -euo pipefail
 
 PORT=8765
 DATA_DIR="$PWD"
-TOKEN_ARG=""
 NO_REBUILD=0
 EXTRA_ARGS=()
 
@@ -32,7 +29,6 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --data-dir) DATA_DIR="${2:?--data-dir needs a value}"; shift 2 ;;
     --port) PORT="${2:?--port needs a value}"; shift 2 ;;
-    --token) TOKEN_ARG="${2:?--token needs a value}"; shift 2 ;;
     --no-rebuild) NO_REBUILD=1; shift ;;
     --) shift; EXTRA_ARGS=("$@"); break ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
@@ -53,24 +49,6 @@ if [ ! -d "$DATA_DIR" ] || [ ! -w "$DATA_DIR" ]; then
   exit 1
 fi
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
-
-# Token: --token > $FIRE_STARTER_API_TOKEN > generated + persisted
-TOKEN_FILE="$DATA_DIR/.fire_starter_api_token"
-TOKEN_PRINTED=0
-if [ -n "$TOKEN_ARG" ]; then
-  TOKEN="$TOKEN_ARG"
-elif [ -n "${FIRE_STARTER_API_TOKEN:-}" ]; then
-  TOKEN="$FIRE_STARTER_API_TOKEN"
-else
-  if [ -s "$TOKEN_FILE" ]; then
-    TOKEN="$(cat "$TOKEN_FILE")"
-  else
-    TOKEN="$(openssl rand -hex 32)"
-    umask 177; printf '%s\n' "$TOKEN" > "$TOKEN_FILE"; umask 022
-    echo "generated API token (persisted to $TOKEN_FILE): $TOKEN"
-    TOKEN_PRINTED=1
-  fi
-fi
 
 # Replace any previous instance
 container stop fire-starter >/dev/null 2>&1 || true
@@ -134,7 +112,6 @@ container run -d --name fire-starter \
   --volume "$DATA_DIR":/data \
   --workdir /data \
   --uid "$(id -u)" --gid "$(id -g)" \
-  -e FIRE_STARTER_API_TOKEN="$TOKEN" \
   -e FIRE_STARTER_DB_URI="$DB_URI" \
   "${ENV_PASSTHROUGH[@]+${ENV_PASSTHROUGH[@]}}" \
   fire-starter:latest -serve -addr 0.0.0.0:8765 "${EXTRA_ARGS[@]+${EXTRA_ARGS[@]}}"
@@ -153,9 +130,4 @@ fi
 
 echo "fire_starter is up: http://localhost:$PORT"
 echo "db: ${DB_URI//$DB_PASS/******}"
-if [ "$TOKEN_PRINTED" -eq 1 ]; then
-  echo "API token: $TOKEN (saved in $TOKEN_FILE)"
-else
-  echo "API token: $TOKEN_FILE (or --token / \$FIRE_STARTER_API_TOKEN)"
-fi
 echo "logs: container logs fire-starter"

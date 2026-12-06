@@ -294,7 +294,7 @@ func TestStreamAuthRejectionTerminal(t *testing.T) {
 	if !ok || errMsg.Gen != 9 {
 		t.Fatalf("msg = %#v", msgs[1])
 	}
-	if !strings.Contains(errMsg.Error, "stream rejected") || !strings.Contains(errMsg.Error, "token") {
+	if !strings.Contains(errMsg.Error, "stream rejected") {
 		t.Fatalf("rejection error = %q", errMsg.Error)
 	}
 }

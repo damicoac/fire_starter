@@ -121,14 +121,11 @@ func newTestServer(t *testing.T) (*Server, *fakeRunner, *httptest.Server) {
 	return srv, fr, ts
 }
 
-func postScan(t *testing.T, ts *httptest.Server, body string, token string) *http.Response {
+func postScan(t *testing.T, ts *httptest.Server, body string) *http.Response {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/scans", strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("request: %v", err)
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -231,7 +228,7 @@ func readN(t *testing.T, url string, n int) []eventRec {
 func TestCreateScanAppliesDefaultsAndOverridesReportPath(t *testing.T) {
 	_, fr, ts := newTestServer(t)
 
-	resp := postScan(t, ts, `{"target":"http://127.0.0.1","provider":"openai"}`, "")
+	resp := postScan(t, ts, `{"target":"http://127.0.0.1","provider":"openai"}`)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("status = %d, want 201", resp.StatusCode)
 	}
@@ -265,7 +262,7 @@ func TestCreateScanAppliesDefaultsAndOverridesReportPath(t *testing.T) {
 
 func TestCreateScanExplicitFalseSurvives(t *testing.T) {
 	_, fr, ts := newTestServer(t)
-	resp := postScan(t, ts, `{"target":"x","efficiency_mode":false,"max_iters":7}`, "")
+	resp := postScan(t, ts, `{"target":"x","efficiency_mode":false,"max_iters":7}`)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
@@ -281,11 +278,11 @@ func TestCreateScanExplicitFalseSurvives(t *testing.T) {
 func TestCreateScanValidation(t *testing.T) {
 	_, fr, ts := newTestServer(t)
 
-	resp := postScan(t, ts, `{"target":"   "}`, "")
+	resp := postScan(t, ts, `{"target":"   "}`)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("empty target status = %d, want 400", resp.StatusCode)
 	}
-	resp = postScan(t, ts, `{invalid`, "")
+	resp = postScan(t, ts, `{invalid`)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid JSON status = %d, want 400", resp.StatusCode)
 	}
@@ -321,7 +318,7 @@ func TestListScansNewestFirst(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 	for _, target := range []string{"a", "b", "c"} {
-		resp := postScan(t, ts, fmt.Sprintf(`{"target":%q}`, target), "")
+		resp := postScan(t, ts, fmt.Sprintf(`{"target":%q}`, target))
 		if resp.StatusCode != http.StatusCreated {
 			t.Fatalf("create %s: status %d", target, resp.StatusCode)
 		}
@@ -350,7 +347,7 @@ func TestListScansNewestFirst(t *testing.T) {
 
 func TestGetScanAnd404(t *testing.T) {
 	_, _, ts := newTestServer(t)
-	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`, "")
+	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`)
 	sum := decodeSummary(t, resp)
 
 	resp2, err := http.Get(ts.URL + "/api/v1/scans/" + sum.ID)
@@ -378,7 +375,7 @@ func TestGetScanAnd404(t *testing.T) {
 
 func TestEventsReplayOrdering(t *testing.T) {
 	_, fr, ts := newTestServer(t)
-	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`, "")
+	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`)
 	sum := decodeSummary(t, resp)
 
 	fr.emitLast(api.WorkerEvent{Type: api.EventLog, Entry: api.LogEntry{Category: api.LogCategoryTools, Text: "one"}})
@@ -416,7 +413,7 @@ func TestEventsReplayOrdering(t *testing.T) {
 
 func TestEventsLiveDeliveryAndLateJoinReplay(t *testing.T) {
 	_, fr, ts := newTestServer(t)
-	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`, "")
+	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`)
 	sum := decodeSummary(t, resp)
 
 	// Late joiner replays everything emitted before it connected.
@@ -544,7 +541,7 @@ func TestStopRacingSpawnKillsWorker(t *testing.T) {
 
 func TestErrorTerminalEvent(t *testing.T) {
 	_, fr, ts := newTestServer(t)
-	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`, "")
+	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`)
 	sum := decodeSummary(t, resp)
 	fr.emitLast(api.WorkerEvent{Type: api.EventError, Error: "unreachable LLM"})
 
@@ -574,7 +571,7 @@ func TestErrorTerminalEvent(t *testing.T) {
 
 func TestStopScanLifecycle(t *testing.T) {
 	srv, fr, ts := newTestServer(t)
-	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`, "")
+	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`)
 	sum := decodeSummary(t, resp)
 
 	stopResp, err := http.Post(ts.URL+"/api/v1/scans/"+sum.ID+"/stop", "", nil)
@@ -608,7 +605,7 @@ func TestStopScanLifecycle(t *testing.T) {
 
 	// Deleting a running scan conflicts; after stop it succeeds.
 	srv2, _, ts2 := newTestServer(t)
-	resp2 := postScan(t, ts2, `{"target":"http://127.0.0.1"}`, "")
+	resp2 := postScan(t, ts2, `{"target":"http://127.0.0.1"}`)
 	sum2 := decodeSummary(t, resp2)
 	delReq, _ := http.NewRequest(http.MethodDelete, ts2.URL+"/api/v1/scans/"+sum2.ID, nil)
 	delResp, err := http.DefaultClient.Do(delReq)
@@ -658,7 +655,7 @@ func TestStopScanLifecycle(t *testing.T) {
 
 func TestKGLifecycle(t *testing.T) {
 	_, fr, ts := newTestServer(t)
-	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`, "")
+	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`)
 	sum := decodeSummary(t, resp)
 
 	pre, err := http.Get(ts.URL + "/api/v1/scans/" + sum.ID + "/kg")
@@ -689,7 +686,7 @@ func TestKGLifecycle(t *testing.T) {
 
 func TestReportLifecycle(t *testing.T) {
 	_, fr, ts := newTestServer(t)
-	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`, "")
+	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`)
 	sum := decodeSummary(t, resp)
 
 	pre, err := http.Get(ts.URL + "/api/v1/scans/" + sum.ID + "/report")
@@ -738,7 +735,7 @@ func TestReportLifecycle(t *testing.T) {
 
 func TestRingBufferCap(t *testing.T) {
 	_, fr, ts := newTestServer(t)
-	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`, "")
+	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`)
 	sum := decodeSummary(t, resp)
 
 	for i := range logRingCap + 5 {
@@ -760,7 +757,7 @@ func TestRingBufferCap(t *testing.T) {
 
 func TestShutdownStopsRunningScans(t *testing.T) {
 	srv, fr, ts := newTestServer(t)
-	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`, "")
+	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`)
 	sum := decodeSummary(t, resp)
 
 	if err := srv.Shutdown(context.Background()); err != nil {
@@ -778,99 +775,53 @@ func TestShutdownStopsRunningScans(t *testing.T) {
 	}
 }
 
-func TestAuthMiddleware(t *testing.T) {
+// TestAPIOpenWithoutAuth pins the open-access contract: every endpoint
+// serves without (or ignoring) Authorization credentials.
+func TestAPIOpenWithoutAuth(t *testing.T) {
 	t.Chdir(t.TempDir())
-	fr := &fakeRunner{}
-	srv, err := New(WithRunner(fr), WithToken("sekret"))
+	srv, err := New(WithRunner(&fakeRunner{}))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
+	t.Cleanup(ts.Close)
 
-	noAuth, err := http.Get(ts.URL + "/api/v1/scans")
+	resp, err := http.Get(ts.URL + "/api/v1/scans")
 	if err != nil {
-		t.Fatalf("GET: %v", err)
+		t.Fatalf("GET scans: %v", err)
 	}
-	noAuth.Body.Close()
-	if noAuth.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("no-token status = %d, want 401", noAuth.StatusCode)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("no-header GET /api/v1/scans: %d, want 200", resp.StatusCode)
 	}
-
-	bad, err := http.Get(ts.URL + "/api/v1/scans")
-	if err != nil {
-		t.Fatalf("GET: %v", err)
-	}
-	bad.Body.Close()
 
 	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/scans", nil)
-	req.Header.Set("Authorization", "Bearer wrong")
-	wrong, err := http.DefaultClient.Do(req)
+	req.Header.Set("Authorization", "Bearer garbage")
+	bogus, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("GET: %v", err)
+		t.Fatalf("GET with bogus header: %v", err)
 	}
-	wrong.Body.Close()
-	if wrong.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("wrong-token status = %d, want 401", wrong.StatusCode)
+	bogus.Body.Close()
+	if bogus.StatusCode != http.StatusOK {
+		t.Fatalf("bogus-header GET: %d, want 200 (header ignored)", bogus.StatusCode)
 	}
 
-	req2, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/scans", nil)
-	req2.Header.Set("Authorization", "Bearer sekret")
-	ok, err := http.DefaultClient.Do(req2)
+	ui, err := http.Get(ts.URL + "/")
 	if err != nil {
-		t.Fatalf("GET: %v", err)
+		t.Fatalf("GET /: %v", err)
 	}
-	ok.Body.Close()
-	if ok.StatusCode != http.StatusOK {
-		t.Fatalf("good-token status = %d, want 200", ok.StatusCode)
+	ui.Body.Close()
+	if ui.StatusCode != http.StatusOK {
+		t.Fatalf("GET /: %d, want 200", ui.StatusCode)
 	}
 
-	hz, err := http.Get(ts.URL + "/healthz")
+	missing, err := http.Get(ts.URL + "/api/v1/missing")
 	if err != nil {
-		t.Fatalf("GET healthz: %v", err)
+		t.Fatalf("GET missing: %v", err)
 	}
-	hz.Body.Close()
-	if hz.StatusCode != http.StatusOK {
-		t.Fatalf("healthz status = %d, want 200 (always open)", hz.StatusCode)
-	}
-
-	// SetToken("") disables auth again.
-	srv.SetToken("")
-	ok2, err := http.Get(ts.URL + "/api/v1/scans")
-	if err != nil {
-		t.Fatalf("GET: %v", err)
-	}
-	ok2.Body.Close()
-	if ok2.StatusCode != http.StatusOK {
-		t.Fatalf("after clearing token status = %d, want 200", ok2.StatusCode)
-	}
-}
-
-func TestNewRequiresTokenForNonLoopback(t *testing.T) {
-	t.Chdir(t.TempDir())
-	if _, err := New(WithRunner(&fakeRunner{}), WithHost("0.0.0.0")); err == nil {
-		t.Fatal("non-loopback without token must fail")
-	}
-	if _, err := New(WithRunner(&fakeRunner{}), WithHost("0.0.0.0"), WithToken("t")); err != nil {
-		t.Fatalf("non-loopback with token: %v", err)
-	}
-	for _, host := range []string{"", "localhost", "127.0.0.1", "127.9.9.9", "::1", "[::1]"} {
-		if _, err := New(WithRunner(&fakeRunner{}), WithHost(host)); err != nil {
-			t.Fatalf("loopback host %q must be allowed: %v", host, err)
-		}
-	}
-}
-
-func TestIsLoopbackHost(t *testing.T) {
-	for _, host := range []string{"", "localhost", "LOCALHOST", "127.0.0.1", "127.255.0.3", "::1", "[::1]"} {
-		if !isLoopbackHost(host) {
-			t.Errorf("isLoopbackHost(%q) = false, want true", host)
-		}
-	}
-	for _, host := range []string{"0.0.0.0", "10.0.0.1", "example.com", "[::]", "::", "fe80::1"} {
-		if isLoopbackHost(host) {
-			t.Errorf("isLoopbackHost(%q) = true, want false", host)
-		}
+	missing.Body.Close()
+	if missing.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /api/v1/missing: %d, want 404", missing.StatusCode)
 	}
 }
 
@@ -897,7 +848,7 @@ func TestMaxScansCap(t *testing.T) {
 	defer ts.Close()
 
 	for i := range 2 {
-		resp := postScan(t, ts, fmt.Sprintf(`{"target":"http://host%d.example"}`, i), "")
+		resp := postScan(t, ts, fmt.Sprintf(`{"target":"http://host%d.example"}`, i))
 		if resp.StatusCode != http.StatusCreated {
 			t.Fatalf("scan %d: status %d, want 201", i, resp.StatusCode)
 		}
@@ -908,7 +859,7 @@ func TestMaxScansCap(t *testing.T) {
 		t.Fatalf("err = %v, want ErrTooManyScans", err)
 	}
 	// The HTTP layer maps it to 503 with a JSON error body.
-	resp := postScan(t, ts, `{"target":"http://third.example"}`, "")
+	resp := postScan(t, ts, `{"target":"http://third.example"}`)
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", resp.StatusCode)
 	}
@@ -924,7 +875,7 @@ func TestMaxScansCap(t *testing.T) {
 	if err := srv.StopScan("s1"); err != nil {
 		t.Fatalf("StopScan: %v", err)
 	}
-	resp2 := postScan(t, ts, `{"target":"http://third.example"}`, "")
+	resp2 := postScan(t, ts, `{"target":"http://third.example"}`)
 	if resp2.StatusCode != http.StatusCreated {
 		t.Fatalf("after stop status = %d, want 201", resp2.StatusCode)
 	}
@@ -932,14 +883,14 @@ func TestMaxScansCap(t *testing.T) {
 
 func TestDuplicateTargetScan(t *testing.T) {
 	_, _, ts := newTestServer(t)
-	first := postScan(t, ts, `{"target":"http://Example.com:8080/login"}`, "")
+	first := postScan(t, ts, `{"target":"http://Example.com:8080/login"}`)
 	if first.StatusCode != http.StatusCreated {
 		t.Fatalf("first status = %d, want 201", first.StatusCode)
 	}
 	sum := decodeSummary(t, first)
 
 	// Different URL, same host scope → 409 naming the existing scan.
-	dup := postScan(t, ts, `{"target":"https://example.com:8080/other?q=1"}`, "")
+	dup := postScan(t, ts, `{"target":"https://example.com:8080/other?q=1"}`)
 	if dup.StatusCode != http.StatusConflict {
 		t.Fatalf("duplicate status = %d, want 409", dup.StatusCode)
 	}
@@ -958,7 +909,7 @@ func TestDuplicateTargetScan(t *testing.T) {
 func TestPruneTerminalScans(t *testing.T) {
 	srv, fr, ts := newTestServer(t)
 	for i := range maxTerminalScans + 1 {
-		resp := postScan(t, ts, fmt.Sprintf(`{"target":"http://h%d.example"}`, i), "")
+		resp := postScan(t, ts, fmt.Sprintf(`{"target":"http://h%d.example"}`, i))
 		if resp.StatusCode != http.StatusCreated {
 			t.Fatalf("scan %d: status %d, want 201", i, resp.StatusCode)
 		}
@@ -993,7 +944,7 @@ func TestPruneTerminalScans(t *testing.T) {
 
 func TestListOmitsResultSingleCarriesIt(t *testing.T) {
 	_, fr, ts := newTestServer(t)
-	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`, "")
+	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`)
 	sum := decodeSummary(t, resp)
 	fr.emitLast(api.WorkerEvent{Type: api.EventFinished, Report: "Report successfully saved"})
 
@@ -1035,7 +986,7 @@ func TestSSEKeepaliveAndSubscriberRelease(t *testing.T) {
 	sseKeepaliveInterval = 50 * time.Millisecond
 	t.Cleanup(func() { sseKeepaliveInterval = orig })
 
-	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`, "")
+	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`)
 	sum := decodeSummary(t, resp)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
@@ -1155,7 +1106,7 @@ func TestStdoutFailureDetail(t *testing.T) {
 func TestCreateScanBodyLimit(t *testing.T) {
 	_, fr, ts := newTestServer(t)
 	big := `{"target":"http://big.example","note":"` + strings.Repeat("a", 1<<20) + `"}`
-	resp := postScan(t, ts, big, "")
+	resp := postScan(t, ts, big)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("oversized body status = %d, want 400", resp.StatusCode)
 	}
@@ -1164,59 +1115,13 @@ func TestCreateScanBodyLimit(t *testing.T) {
 	}
 }
 
-// TestStaticUIPublicWithToken verifies the Bearer guard covers only /api/
-// paths: the embedded web client stays readable without a token, while every
-// /api/ path (known or not) requires one.
-func TestStaticUIPublicWithToken(t *testing.T) {
-	t.Chdir(t.TempDir())
-	srv, err := New(WithRunner(&fakeRunner{}), WithToken("sekret"))
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	ts := httptest.NewServer(srv.Handler())
-	t.Cleanup(ts.Close)
-
-	resp, err := http.Get(ts.URL + "/")
-	if err != nil {
-		t.Fatalf("GET /: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET / with token enabled: status = %d, want 200", resp.StatusCode)
-	}
-
-	// /api/ without a token: 401 whether or not the route exists.
-	for _, path := range []string{"/api/v1/scans", "/api/v1/missing"} {
-		resp, err := http.Get(ts.URL + path)
-		if err != nil {
-			t.Fatalf("GET %s: %v", path, err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("GET %s without token: status = %d, want 401", path, resp.StatusCode)
-		}
-	}
-
-	// /api/ with the right token routes normally: unknown path 404s.
-	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/missing", nil)
-	req.Header.Set("Authorization", "Bearer sekret")
-	resp, err = http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("GET with token: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("GET /api/v1/missing with token: status = %d, want 404", resp.StatusCode)
-	}
-}
-
 // TestCORSOriginHeaders covers opt-in CORS: matching origins get the headers,
-// mismatched origins get none, preflights answer 204 before auth, and the
+// mismatched origins get none, preflights answer 204, and the
 // default configuration emits zero CORS headers.
 func TestCORSOriginHeaders(t *testing.T) {
 	t.Chdir(t.TempDir())
 	origin := "http://localhost:3000"
-	srv, err := New(WithRunner(&fakeRunner{}), WithToken("sekret"), WithCORSOrigin(origin))
+	srv, err := New(WithRunner(&fakeRunner{}), WithCORSOrigin(origin))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -1237,11 +1142,11 @@ func TestCORSOriginHeaders(t *testing.T) {
 	if vary := resp.Header.Get("Vary"); vary != "Origin" {
 		t.Fatalf("Vary = %q, want Origin", vary)
 	}
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("GET without token: status = %d, want 401 (CORS headers do not bypass auth)", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET with origin: status = %d, want 200", resp.StatusCode)
 	}
 
-	// Preflight OPTIONS /api/v1/scans answers 204 without a bearer token.
+	// Preflight OPTIONS /api/v1/scans answers 204.
 	pre, err := http.NewRequest(http.MethodOptions, ts.URL+"/api/v1/scans", nil)
 	if err != nil {
 		t.Fatalf("OPTIONS request: %v", err)

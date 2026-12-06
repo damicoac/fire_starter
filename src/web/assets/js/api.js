@@ -1,8 +1,6 @@
 // api.js — HTTP + SSE transport for the Fire Starter REST API.
-// Zero dependencies. The token lives in sessionStorage (never localStorage,
-// never URL query strings); baseURL may be "" for same-origin embedding.
+// Zero dependencies. baseURL may be "" for same-origin embedding.
 
-const TOKEN_KEY = 'fire_starter_token';
 const BASE_KEY = 'fire_starter_base_url';
 
 /** Normalize a user-typed server URL to origin form without trailing slash.
@@ -25,14 +23,7 @@ export class ApiError extends Error {
 export class ApiClient {
   constructor() {
     this.baseURL = sessionStorage.getItem(BASE_KEY) || '';
-    this.token = sessionStorage.getItem(TOKEN_KEY) || '';
     this.onAuthError = null; // set by app.js: (status) => void
-  }
-
-  setToken(tok) {
-    this.token = tok || '';
-    if (this.token) sessionStorage.setItem(TOKEN_KEY, this.token);
-    else sessionStorage.removeItem(TOKEN_KEY);
   }
 
   setBaseURL(url) {
@@ -47,7 +38,6 @@ export class ApiClient {
 
   async #fetchJSON(method, path, body) {
     const headers = {};
-    if (this.token) headers['Authorization'] = 'Bearer ' + this.token;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     let resp;
     try {
@@ -79,9 +69,7 @@ export class ApiClient {
   }
 
   async createScan(config) {
-    const headers = {};
-    if (this.token) headers['Authorization'] = 'Bearer ' + this.token;
-    headers['Content-Type'] = 'application/json';
+    const headers = { 'Content-Type': 'application/json' };
     let resp;
     try {
       resp = await fetch(this.#url('/api/v1/scans'), {
@@ -121,12 +109,9 @@ export class ApiClient {
   }
 
   async getReport(id) {
-    const headers = {};
-    if (this.token) headers['Authorization'] = 'Bearer ' + this.token;
     let resp;
     try {
       resp = await fetch(this.#url(`/api/v1/scans/${encodeURIComponent(id)}/report`), {
-        headers,
         signal: AbortSignal.timeout(10000),
       });
     } catch (e) {
@@ -167,7 +152,6 @@ export class ApiClient {
         let resp;
         try {
           const headers = { Accept: 'text/event-stream' };
-          if (this.token) headers['Authorization'] = 'Bearer ' + this.token;
           resp = await fetch(this.#url(`/api/v1/scans/${encodeURIComponent(id)}/events`), {
             headers,
             signal: ctrl.signal,

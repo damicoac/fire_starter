@@ -37,7 +37,6 @@ export const FINDINGS_STATUS_CYCLE = ['', 'confirmed', 'candidate', 'information
 const initialState = {
   // Connection / auth
   baseURL: '',            // '' = same-origin
-  token: '',
   connDown: false,        // last registry poll failed
   authRequired: false,    // a 401/403 was seen at least once
   statusBanner: '',       // transient global message ("" hides)

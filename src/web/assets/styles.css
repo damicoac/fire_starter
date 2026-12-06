@@ -211,7 +211,6 @@ html, body {
   cursor: pointer;
 }
 .top-server-btn:hover, .top-help-btn:hover { color: var(--fg); border-color: var(--pink); }
-.top-server-btn .lock { color: var(--green-soft); }
 .top-server-btn .warn-dot { color: var(--red); font-weight: 700; }
 
 /* ── Badges ──────────────────────────────────────────────── */

@@ -41,9 +41,8 @@ var (
 	fresh        = flag.Bool("fresh", false, "start a clean assessment: clear persisted engagement state (phase, tools, sitemap, findings) for the target before running")
 	replayPath   = flag.String("replay", "", "DSN of the findings Postgres database (default: FIRE_STARTER_DB_URI / DATABASE_URL / built-in default); re-issue stored PoC requests and report which findings still reproduce (no LLM required)")
 	serveMode    = flag.Bool("serve", false, "run the headless REST API server (no TUI)")
-	serveAddr    = flag.String("addr", "127.0.0.1:8765", "listen address for -serve (and the embedded API server's guard)")
+	serveAddr    = flag.String("addr", "127.0.0.1:8765", "listen address for -serve")
 	serverURL    = flag.String("server", "", "drive a remote fire_starter API server from the TUI, e.g. http://127.0.0.1:8765")
-	apiToken     = flag.String("api-token", "", "API bearer token required for non-loopback binds (env: FIRE_STARTER_API_TOKEN)")
 	corsOrigin   = flag.String("cors-origin", "", "Allow cross-origin API requests from this origin (e.g. http://localhost:3000 or *)")
 	maxScansFlag = flag.Int("max-scans", 2, "maximum concurrent API-driven scans")
 	scanWorker   = flag.Bool("scan-worker", false, "internal: run one scan as a worker subprocess (used by the API server)")
@@ -163,14 +162,9 @@ func main() {
 		log.SetLevel(log.DebugLevel)
 	}
 
-	token := *apiToken
-	if token == "" {
-		token = os.Getenv("FIRE_STARTER_API_TOKEN")
-	}
-
 	// Remote TUI-only client mode.
 	if *serverURL != "" {
-		client := &tui.Client{BaseURL: strings.TrimRight(*serverURL, "/"), Token: token}
+		client := &tui.Client{BaseURL: strings.TrimRight(*serverURL, "/")}
 		p := tea.NewProgram(tui.NewAppModel(client), tea.WithAltScreen(), tea.WithMouseCellMotion())
 		if _, err := p.Run(); err != nil {
 			fmt.Printf("Alas, there's been an error: %v", err)
@@ -181,12 +175,10 @@ func main() {
 
 	// Embedded (default) or headless (-serve) API server.
 	addr := "127.0.0.1:0" // embedded: ephemeral loopback port
-	bindHost := "127.0.0.1"
 	if *serveMode {
 		addr = *serveAddr
-		bindHost = bindHostFromAddr(addr)
 	}
-	srv, err := server.New(server.WithHost(bindHost), server.WithToken(token), server.WithMaxScans(*maxScansFlag), server.WithCORSOrigin(*corsOrigin))
+	srv, err := server.New(server.WithMaxScans(*maxScansFlag), server.WithCORSOrigin(*corsOrigin))
 	if err != nil {
 		log.Fatalf("API server: %v", err)
 	}
@@ -236,7 +228,7 @@ func main() {
 		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 		<-sig
 	} else {
-		client := &tui.Client{BaseURL: apiBaseURL, Token: token}
+		client := &tui.Client{BaseURL: apiBaseURL}
 		p := tea.NewProgram(tui.NewAppModel(client), tea.WithAltScreen(), tea.WithMouseCellMotion())
 		if _, err := p.Run(); err != nil {
 			fmt.Printf("Alas, there's been an error: %v", err)
@@ -309,18 +301,4 @@ func flagSet(name string) bool {
 		}
 	})
 	return set
-}
-
-// bindHostFromAddr extracts the host component of a listen address for the
-// loopback guard. The empty host (":8765") is a wildcard bind on every
-// interface, so it must be judged non-loopback, never empty==loopback.
-func bindHostFromAddr(addr string) string {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return addr
-	}
-	if host == "" {
-		return "0.0.0.0"
-	}
-	return host
 }

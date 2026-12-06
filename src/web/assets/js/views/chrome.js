@@ -144,7 +144,6 @@ function badgeHTML(text, cssVar) {
 
 function serverButtonHTML(st) {
   let extra = '';
-  if (st.token) extra += ' <span class="lock">🔒</span>';
   if (st.authRequired) extra += ' <span class="warn-dot">●</span>';
   return `<button class="top-server-btn" type="button">⚙ Server${extra}</button>`;
 }
@@ -258,19 +257,8 @@ function connectPanelHTML() {
         <input type="text" id="connect-url" value="${escapeHTML(st.baseURL || '')}"
                placeholder="http://host:port (blank = same-origin)" autocomplete="url" spellcheck="false">
       </div>
-      <div class="form-row">
-        <label class="f-label" for="connect-token">API Token</label>
-        <input type="password" id="connect-token" value="${escapeHTML(st.token || '')}"
-               placeholder="bearer token (stored in sessionStorage)" autocomplete="off" spellcheck="false">
-      </div>
-      <div class="form-row">
-        <label class="f-label" for="connect-reveal" style="flex:0 0 auto">Show token</label>
-        <input type="checkbox" id="connect-reveal">
-        <span class="f-muted">stored in sessionStorage, never persisted to disk</span>
-      </div>
     </div>
     <div class="form-actions">
-      <button class="btn" type="button" id="connect-clear">Clear Token</button>
       <button class="btn" type="button" id="connect-test">Connect &amp; Test</button>
     </div>
     <div class="form-err" id="connect-status"></div>`;
@@ -310,8 +298,7 @@ export function renderConnectModal() {
 
 function submitConnect() {
   const urlInput = document.getElementById('connect-url');
-  const tokenInput = document.getElementById('connect-token');
-  if (!urlInput || !tokenInput) return;
+  if (!urlInput) return;
   const status = document.getElementById('connect-status');
   if (status) status.textContent = '';
 
@@ -322,9 +309,8 @@ function submitConnect() {
   }
 
   const api = getApi();
-  api.setToken(tokenInput.value);
   api.setBaseURL(normalized);
-  setState({ token: tokenInput.value, baseURL: normalized }, 'connect');
+  setState({ baseURL: normalized }, 'connect');
 
   // testConnect() (coordinator): lists scans, toasts + closes this modal on
   // success, writes the failure to #connect-status otherwise.
@@ -336,25 +322,10 @@ function submitConnect() {
   }
 }
 
-function clearToken() {
-  getApi().setToken('');
-  setState({ token: '', authRequired: false }, 'connect');
-  const status = document.getElementById('connect-status');
-  if (status) status.textContent = '';
-}
-
 function onConnectPanelClick(e) {
   if (e.target.closest('#connect-test')) {
     submitConnect();
-    return;
   }
-  if (e.target.closest('#connect-clear')) clearToken();
-}
-
-function onConnectPanelChange(e) {
-  if (e.target.id !== 'connect-reveal') return;
-  const tokenInput = document.getElementById('connect-token');
-  if (tokenInput) tokenInput.type = e.target.checked ? 'text' : 'password';
 }
 
 // ── Mount + render ─────────────────────────────────────────────────────────
@@ -437,11 +408,10 @@ export function mountChrome() {
     });
   }
 
-  // Connect modal panel: delegated click + reveal-toggle handlers.
+  // Connect modal panel: delegated click handler.
   const connectPanel = document.getElementById('modal-connect-panel');
   if (connectPanel) {
     connectPanel.addEventListener('click', onConnectPanelClick);
-    connectPanel.addEventListener('change', onConnectPanelChange);
   }
 
   // Footer ShortHelp legend (static).

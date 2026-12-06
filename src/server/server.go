@@ -5,12 +5,10 @@ package server
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -95,8 +93,6 @@ type Server struct {
 	maxScans   int // cap on concurrently running scans; <=0 means default
 	runner     scanRunner
 	self       string
-	token      string
-	bindHost   string
 	reportsDir string
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
@@ -109,8 +105,6 @@ type Option func(*Server)
 
 func WithRunner(r scanRunner) Option   { return func(s *Server) { s.runner = r } }
 func WithSelf(path string) Option      { return func(s *Server) { s.self = path } }
-func WithToken(tok string) Option      { return func(s *Server) { s.token = tok } }
-func WithHost(host string) Option      { return func(s *Server) { s.bindHost = host } }
 func WithReportsDir(dir string) Option { return func(s *Server) { s.reportsDir = dir } }
 
 // WithMaxScans caps how many scans may run concurrently; values <= 0 keep
@@ -128,8 +122,8 @@ func WithCORSOrigin(origin string) Option {
 // serving the embedded UI (tests that only exercise the API use this).
 func WithWebHandler(h http.Handler) Option { return func(s *Server) { s.webHandler = h } }
 
-// New builds a Server. It refuses a non-loopback bind host without a token:
-// the API can start scans against arbitrary targets.
+// New builds a Server. The API can start scans against arbitrary targets,
+// so network-level access restriction is the caller's responsibility.
 func New(opts ...Option) (*Server, error) {
 	s := &Server{
 		scans:      make(map[string]*scan),
@@ -153,29 +147,7 @@ func New(opts ...Option) (*Server, error) {
 		}
 		s.runner = subprocessRunner{self: s.self}
 	}
-	if !isLoopbackHost(s.bindHost) && s.token == "" {
-		return nil, errors.New("binding a non-loopback address requires an API token (-api-token or FIRE_STARTER_API_TOKEN)")
-	}
 	return s, nil
-}
-
-// SetToken enables (or disables, with "") bearer auth after construction.
-func (s *Server) SetToken(tok string) {
-	s.mu.Lock()
-	s.token = tok
-	s.mu.Unlock()
-}
-
-// isLoopbackHost reports whether host is a loopback bind target: empty,
-// localhost, ::1, any 127.0.0.0/8 address, or another loopback IP.
-func isLoopbackHost(host string) bool {
-	host = strings.Trim(host, "[]")
-	host = strings.ToLower(host)
-	if host == "" || host == "localhost" || host == "::1" || strings.HasPrefix(host, "127.") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // StartScan validates the config, applies defaults, registers a new scan and
@@ -517,14 +489,11 @@ func (s *Server) summaryLocked(sc *scan, includeResult bool) api.ScanSummary {
 	return sum
 }
 
-// Handler returns the authenticated HTTP handler. When a web client handler
-// is configured it serves GET / (catch-all); specific /healthz and /api/v1/...
-// patterns always win over it. Bearer auth (when a token is set) guards only
-// /api/ paths: the static UI and /healthz stay publicly readable so the
-// browser can load the SPA and prompt for the token on the first 401. When a
-// CORS origin is configured, matching cross-origin requests get the CORS
-// response headers and /api/ preflights are answered 204 before auth (browser
-// preflights never carry credentials).
+// Handler returns the HTTP handler. When a web client handler is configured
+// it serves GET / (catch-all); specific /healthz and /api/v1/... patterns
+// always win over it. When a CORS origin is configured, matching
+// cross-origin requests get the CORS response headers and /api/ preflights
+// are answered 204 (browser preflights never carry credentials).
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -541,22 +510,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/scans/{id}/events", s.handleEvents)
 	if s.webHandler != nil {
 		mux.Handle("GET /", s.webHandler)
-	}
-
-	// auth guards /api/ only; the static UI stays public.
-	auth := func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			s.mu.Lock()
-			token := s.token
-			s.mu.Unlock()
-			if token != "" && strings.HasPrefix(r.URL.Path, "/api/") {
-				if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
-					http.Error(w, "unauthorized", http.StatusUnauthorized)
-					return
-				}
-			}
-			next.ServeHTTP(w, r)
-		})
 	}
 
 	// cors wraps the handler only when an origin was configured; the default
@@ -583,7 +536,8 @@ func (s *Server) Handler() http.Handler {
 				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 				w.Header().Set("Access-Control-Max-Age", "600")
 			}
-			// Preflights omit Authorization, so answer them before auth.
+			// Answer /api/ preflights before dispatch; browsers send OPTIONS
+			// without credentials.
 			if r.Method == http.MethodOptions && strings.HasPrefix(r.URL.Path, "/api/") {
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -592,7 +546,7 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 
-	return cors(auth(mux))
+	return cors(mux)
 }
 
 func (s *Server) handleCreateScan(w http.ResponseWriter, r *http.Request) {

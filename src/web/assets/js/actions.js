@@ -165,8 +165,8 @@ export async function createScan(cfg) {
   return summary;
 }
 
-/** Verify reachability + auth for the Connect modal. Closes the modal and
- * toasts on success; throws so the modal can show the error inline. */
+/** Verify reachability for the Connect modal. Closes the modal and toasts
+ * on success; throws so the modal can show the error inline. */
 export async function testConnect() {
   try {
     await api.listScans();
@@ -175,7 +175,7 @@ export async function testConnect() {
     throw e;
   }
   setState({ connDown: false, authRequired: false, activeModal: null }, 'connect');
-  toast('Connected' + (api.token ? ' (token set)' : ' (no token)'));
+  toast('Connected');
   await refreshScans();
   return true;
 }
