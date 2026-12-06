@@ -11,3 +11,4 @@ docs/superpowers/
 tmp_core_check/
 .gemini/
 operation/*.local*.json
+/reports/

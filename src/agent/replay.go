@@ -61,12 +61,12 @@ type replayRow struct {
 	Detail       string
 }
 
-// RunReplay loads the findings DB at dbPath, replays every finding that
+// RunReplay loads the findings DB at dbURI, replays every finding that
 // carries a stored PoC request, writes fire_starter_replay.md in the current
 // working directory, and returns the same table for stdout. A non-nil error
 // means the database could not be loaded; individual replay failures are
 // reported as verdicts, not errors.
-func RunReplay(dbPath string, insecureTLS bool) (string, error) {
+func RunReplay(dbURI string, insecureTLS bool) (string, error) {
 	// Mirror run mode's transport handling so self-signed lab endpoints can
 	// be replayed with -insecure-tls. No dial guard: replay egress is
 	// host-scoped per finding inside replayFinding.
@@ -74,7 +74,7 @@ func RunReplay(dbPath string, insecureTLS bool) (string, error) {
 		return "", fmt.Errorf("failed to configure transport: %w", err)
 	}
 
-	if _, err := matrix.InitDB(dbPath); err != nil {
+	if _, err := matrix.InitDB(dbURI); err != nil {
 		return "", fmt.Errorf("failed to open findings database: %w", err)
 	}
 	vulns, err := matrix.GetVulnerabilities()

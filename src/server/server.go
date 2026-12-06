@@ -274,9 +274,6 @@ func withDefaults(cfg agent.Config) agent.Config {
 	if cfg.MaxIters <= 0 {
 		cfg.MaxIters = 50
 	}
-	if cfg.DBPath == "" {
-		cfg.DBPath = "fire_starter.db"
-	}
 	if cfg.IPWhitelist == nil {
 		cfg.IPWhitelist = make([]string, 0)
 	}

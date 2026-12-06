@@ -1,7 +1,6 @@
 package matrix
 
 import (
-	"path/filepath"
 	"regexp"
 	"testing"
 
@@ -100,13 +99,7 @@ func TestParseCVSSVectorErrors(t *testing.T) {
 }
 
 func TestLogVulnerabilityWithStatusCVSSOverride(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "cvss_override.db")
-
-	ResetDBForTest()
-	if _, err := InitDB(dbPath); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	// A supplied vector is authoritative: severity "low" must be overridden
 	// with the computed severity, and the computed score stored.
@@ -161,13 +154,7 @@ func TestLogVulnerabilityWithStatusCVSSOverride(t *testing.T) {
 }
 
 func TestResolveAttackTechnique(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "attack_technique.db")
-
-	ResetDBForTest()
-	if _, err := InitDB(dbPath); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	kg := NewKnowledgeGraph()
 	defer kg.Close()

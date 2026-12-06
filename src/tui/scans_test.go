@@ -38,8 +38,8 @@ func TestScanFormPrefillsDefaultsAndMapsConfig(t *testing.T) {
 	if scanFormValue(f, "target") != "" || scanFormValue(f, "provider") != "openai" || scanFormValue(f, "model") != "gpt-4o" {
 		t.Fatalf("form prefill wrong: provider=%q model=%q", scanFormValue(f, "provider"), scanFormValue(f, "model"))
 	}
-	if scanFormValue(f, "max_iters") != "50" || scanFormValue(f, "efficiency_mode") != "true" || scanFormValue(f, "db_path") != "fire_starter.db" {
-		t.Fatalf("form numeric/bool/db prefill wrong: %q %q %q", scanFormValue(f, "max_iters"), scanFormValue(f, "efficiency_mode"), scanFormValue(f, "db_path"))
+	if scanFormValue(f, "max_iters") != "50" || scanFormValue(f, "efficiency_mode") != "true" || scanFormValue(f, "db_uri") != "" {
+		t.Fatalf("form numeric/bool/db prefill wrong: %q %q %q", scanFormValue(f, "max_iters"), scanFormValue(f, "efficiency_mode"), scanFormValue(f, "db_uri"))
 	}
 	if scanFormValue(f, "tls_skip_verify") != "false" || scanFormValue(f, "fresh_run") != "false" || scanFormValue(f, "verbose") != "false" {
 		t.Fatalf("form bool prefills must default false")
@@ -67,8 +67,8 @@ func TestScanFormPrefillsDefaultsAndMapsConfig(t *testing.T) {
 	if !cfg.EfficiencyMode {
 		t.Fatal("efficiency_mode = false, want true from prefill")
 	}
-	if cfg.DBPath != "fire_starter.db" {
-		t.Fatalf("db_path = %q", cfg.DBPath)
+	if cfg.DBURI != "" {
+		t.Fatalf("db_uri must stay empty by default (InitDB resolves), got %q", cfg.DBURI)
 	}
 	if len(cfg.TargetDomains) != 2 || cfg.TargetDomains[0] != "a.com" || cfg.TargetDomains[1] != "b.com" {
 		t.Fatalf("target_domains = %v", cfg.TargetDomains)

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,14 +16,10 @@ import (
 
 // seedExportFixtures logs one fully-evidenced confirmed finding, one
 // informational finding, and one candidate (which must stay out of the
-// exports) into a fresh temp database.
+// exports) into the shared test database.
 func seedExportFixtures(t *testing.T) {
 	t.Helper()
-	matrix.ResetDBForTest()
-	t.Cleanup(matrix.ResetDBForTest)
-	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "fire_starter.db")); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	err := matrix.LogVulnerabilityWithStatus(
 		"VULN-TEST-0001", "app.example.com", "SQL injection in login form",
@@ -331,11 +326,7 @@ func TestWriteMachineReadableExports(t *testing.T) {
 }
 
 func TestWriteMachineReadableExportsZeroVulns(t *testing.T) {
-	matrix.ResetDBForTest()
-	t.Cleanup(matrix.ResetDBForTest)
-	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "fire_starter.db")); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 	t.Chdir(t.TempDir())
 
 	writeMachineReadableExports(nil, ".")

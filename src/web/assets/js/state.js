@@ -18,7 +18,7 @@ export const DEFAULT_SCAN_CONFIG = {
   ip_whitelist: [],
   rules_of_engagement: "",
   credentials: [],
-  db_path: "fire_starter.db",
+  db_uri: "",
   tls_skip_verify: false,
   oob_public_host: "",
   fresh_run: false,

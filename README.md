@@ -96,6 +96,27 @@ Re-issues stored proof-of-concept requests against live targets without a provid
 
 MCP clients launch the binary and speak JSON-RPC 2.0 over STDIO; scope is enforced per the `-mcp` flag description above.
 
+## Database
+
+Fire Starter stores its persisted state (findings, execution logs, per-target engagement state) in PostgreSQL; the legacy `fire_starter.db` SQLite file is no longer read or written and any existing file is left untouched.
+
+Start a local PostgreSQL container with the bundled helper (Apple `container` preferred, Docker fallback; data survives restarts):
+
+```bash
+scripts/start-db.sh start    # also: stop | restart | status | logs
+```
+
+The app reads its connection string from `FIRE_STARTER_DB_URI` and fails fast at startup if the database is unreachable. If that happens, run `scripts/start-db.sh status` (or `container logs fire-starter-postgres`) and start the database before rerunning. `deploy-container.sh` brings the database up and wires the DSN automatically.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `FIRE_STARTER_DB_URI` | set automatically by `deploy-container.sh` | PostgreSQL connection URI the app connects with |
+| `FIRE_STARTER_PG_PORT` | `5433` | host port for the PostgreSQL container (mapped to 5432, loopback only) |
+| `FIRE_STARTER_PG_DATA` | `~/fire_starter_postgres` | host directory backing `/var/lib/postgresql/data` |
+| `FIRE_STARTER_PG_PASSWORD` | `fire_starter` | PostgreSQL superuser password |
+
+Lower-level knobs (`PG_CONTAINER_NAME`, `PG_IMAGE`, `DB_NAME`, `DB_USER`, `DB_PASS`, `CONTAINER_BIN`) are honored by `scripts/start-db.sh` as well. Schema migrations are applied by the binary itself when it opens the database; the script only creates it.
+
 ## CLI flags
 
 - `-config <path>`: load JSON configuration from disk
@@ -142,7 +163,7 @@ Example config:
   "max_iters": 50,
   "verbose": false,
   "efficiency_mode": true,
-  "db_path": "fire_starter.db",
+  "db_uri": "",
   "tls_skip_verify": false,
   "oob_public_host": "",
   "fresh_run": false,
@@ -165,14 +186,14 @@ Notes:
 - CLI flags override config values.
 - `max_iterations` is still accepted as a legacy alias for `max_iters` when loading JSON.
 - If `ip_whitelist` is empty, discovery is not IP-restricted.
-- `db_path`, `tls_skip_verify`, `oob_public_host`, and `fresh_run` are the config-file counterparts of the run behaviors above; explicit flags override config values.
+- `db_uri`, `tls_skip_verify`, `oob_public_host`, and `fresh_run` are the config-file counterparts of the run behaviors above; explicit flags override config values. Empty `db_uri` resolves via `FIRE_STARTER_DB_URI`, then `DATABASE_URL`, then the built-in default.
 
 ## Runtime outputs
 
 When an engagement runs successfully, Fire Starter writes:
 
 - `fire_starter_report.md`: final markdown report — confirmed vulnerabilities, a separate informational findings section, and a redacted knowledge graph dump
-- `fire_starter.db`: SQLite database (schema version 8) with vulnerability lifecycle records, execution logs, per-target engagement state (phase, executed tools, credentials, port/service banners, site map), and executed-payload dedupe
+- vulnerability lifecycle records, execution logs, per-target engagement state (phase, executed tools, credentials, port/service banners, site map), and executed-payload dedupe are persisted in the configured Postgres database (schema v1 baseline; the SQLite `fire_starter.db` is no longer used and is left untouched)
 - `fire_starter_findings.json` and `fire_starter_findings.sarif`: machine-readable exports written when at least one confirmed or informational finding exists; the JSON includes full unredacted PoC evidence, the SARIF maps critical/high → `error`, medium/low → `warning`, else `note`
 - `fire_starter_replay.md`: replay-mode verdict report (only with `-replay`)
 

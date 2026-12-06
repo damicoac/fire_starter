@@ -23,9 +23,11 @@ type Config struct {
 	IPWhitelist       []string     `json:"ip_whitelist"`
 	RulesOfEngagement string       `json:"rules_of_engagement"`
 	Credentials       []Credential `json:"credentials"`
-	// DBPath is the SQLite database file. Defaults to the CWD-relative
-	// "fire_starter.db"; packaged deployments can pin an absolute path.
-	DBPath string `json:"db_path"`
+	// DBURI is the findings database connection string (Postgres DSN).
+	// Empty is legitimate and resolves at use time via
+	// FIRE_STARTER_DB_URI, DATABASE_URL, then the built-in default
+	// (matrix.ResolveDBURI).
+	DBURI string `json:"db_uri"`
 	// TLSSkipVerify disables TLS certificate verification for scanner
 	// traffic (opt-in for self-signed lab endpoints).
 	TLSSkipVerify bool `json:"tls_skip_verify"`
@@ -52,7 +54,6 @@ func DefaultConfig() Config {
 		Model:          "gpt-4o",
 		MaxIters:       50,
 		EfficiencyMode: true,
-		DBPath:         "fire_starter.db",
 		ReportPath:     "fire_starter_report.md",
 		IPWhitelist:    make([]string, 0),
 		TargetDomains:  make([]string, 0),
@@ -106,9 +107,6 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if cfg.Model == "" {
 		cfg.Model = "gpt-4o"
-	}
-	if cfg.DBPath == "" {
-		cfg.DBPath = "fire_starter.db"
 	}
 	if cfg.ReportPath == "" {
 		cfg.ReportPath = "fire_starter_report.md"

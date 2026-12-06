@@ -62,7 +62,7 @@ Create a JSON file and pass it with `-config`:
   "max_iters": 25,
   "verbose": false,
   "efficiency_mode": true,
-  "db_path": "fire_starter.db",
+  "db_uri": "",
   "tls_skip_verify": false,
   "oob_public_host": "",
   "fresh_run": false,

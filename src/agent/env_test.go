@@ -3,13 +3,38 @@ package agent
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"charm.land/fantasy"
 	"fire_starter/src/matrix"
 )
+
+// requireTestDB gates a database-backed test on FIRE_STARTER_TEST_POSTGRES_DSN
+// (skipping when unset, so a plain `go test` never needs a live database) and
+// resets the shared database to an empty, fully-migrated state, mirroring
+// matrix's own db_test helper: the singleton is closed and re-initialized
+// (re-running the idempotent baseline migration), then all five tables are
+// truncated with identity restarts. Returns the DSN the singleton was
+// initialized with, for tests that must hand the same DSN to production
+// entry points (RunReplay, Config.DBURI).
+func requireTestDB(t *testing.T) string {
+	t.Helper()
+	dsn, ok := matrix.TestDSNFor("agent")
+	if !ok {
+		t.Skip("set FIRE_STARTER_TEST_POSTGRES_DSN to a disposable PostgreSQL instance")
+	}
+	matrix.ResetDBForTest()
+	db, err := matrix.InitDB(dsn)
+	if err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+	if _, err := db.Exec(`TRUNCATE TABLE schema_version, execution_log, target_state, executed_payloads, vuln RESTART IDENTITY`); err != nil {
+		t.Fatalf("truncate tables failed: %v", err)
+	}
+	t.Cleanup(matrix.ResetDBForTest)
+	return dsn
+}
 
 // failingModel is a fantasy.LanguageModel whose Generate always errors; it
 // backs the interrupted-helper tests.
@@ -26,10 +51,7 @@ func (m *failingModel) Generate(ctx context.Context, call fantasy.Call) (*fantas
 // failure must not mark the never-validated candidate disproven and must
 // keep the knowledge-graph string so a later pass can re-validate.
 func TestRunVulnerabilityHelperSubAgentInterruptedLeavesCandidate(t *testing.T) {
-	matrix.ResetDBForTest()
-	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "helper_interrupt.db")); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	kg := matrix.NewKnowledgeGraph()
 	defer kg.Close()
@@ -72,10 +94,7 @@ func TestRunVulnerabilityHelperSubAgentInterruptedLeavesCandidate(t *testing.T) 
 // out (no error, no interruption) still flips the candidate to disproven and
 // prunes the knowledge-graph string.
 func TestRunVulnerabilityHelperSubAgentBudgetExhaustionMarksDisproven(t *testing.T) {
-	matrix.ResetDBForTest()
-	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "helper_budget.db")); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	kg := matrix.NewKnowledgeGraph()
 	defer kg.Close()
@@ -121,10 +140,7 @@ func TestRunVulnerabilityHelperSubAgentBudgetExhaustionMarksDisproven(t *testing
 // and the database can never be re-validated, so the failed DB flip keeps it
 // queued (the DB row stays a candidate) for reprocessing.
 func TestRunVulnerabilityHelperSubAgentDisprovenDBFailureKeepsCandidate(t *testing.T) {
-	matrix.ResetDBForTest()
-	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "helper_disproven_fail.db")); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	kg := matrix.NewKnowledgeGraph()
 	defer kg.Close()
@@ -186,10 +202,7 @@ func TestBuildAllowlistResolvesHostnameEntries(t *testing.T) {
 // cvss_vector argument: the supplied vector is persisted and the deterministic
 // CVSS severity replaces the free-text severity at persistence time.
 func TestLogHelperVulnerabilityCVSSVectorOverride(t *testing.T) {
-	matrix.ResetDBForTest()
-	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "fire_starter.db")); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	finding := "SQL injection in login parameter"
 	vulnID := matrix.GenerateVulnID("db.example.com", finding)
@@ -258,10 +271,7 @@ func TestIsVerificationTarget(t *testing.T) {
 // persisted target_domain must stay that host even when the helper's LLM
 // supplies a path-bearing target string.
 func TestLogHelperVulnerabilityPersistsHostScopedTarget(t *testing.T) {
-	matrix.ResetDBForTest()
-	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "helper_row.db")); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	finding := "Reflected XSS in search parameter"
 	vulnID := matrix.GenerateVulnID("h.com", finding)
@@ -300,10 +310,7 @@ func TestLogHelperVulnerabilityPersistsHostScopedTarget(t *testing.T) {
 // vulnerability string must be removed so it stops re-queueing and stops
 // shipping in intelligence dumps.
 func TestLogTargetLoopVulnerabilityPrunesKGString(t *testing.T) {
-	matrix.ResetDBForTest()
-	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "prune.db")); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	kg := matrix.NewKnowledgeGraph()
 	defer kg.Close()
@@ -402,10 +409,7 @@ func TestQueryKnowledgeGraphTopologyStillCrossTarget(t *testing.T) {
 // harvested secrets, so the vulnerabilities answer must carry REDACTED
 // markers instead of the secret values themselves.
 func TestQueryKnowledgeGraphVulnerabilitiesRedactsSecrets(t *testing.T) {
-	matrix.ResetDBForTest()
-	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "vuln_redact.db")); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	kg := matrix.NewKnowledgeGraph()
 	defer kg.Close()

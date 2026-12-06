@@ -3,7 +3,7 @@
 #
 # Builds the image from the repo's Containerfile and runs the headless server
 # (-serve) with the invocation directory (or --data-dir) bind-mounted at /data,
-# so the existing fire_starter.db + reports/ are used in place.
+# so reports/ and finding exports are used in place.
 #
 # Usage:
 #   ./deploy-container.sh [--data-dir DIR] [--port N] [--token T] [--no-rebuild] [-- <binary args...>]
@@ -16,13 +16,10 @@
 #   --no-rebuild     reuse the existing fire-starter:latest image
 #   -- EXTRA...      appended as fire_starter args (e.g. -- -max-scans 4)
 #
-# NOTE: do not run the host TUI and this container against the same
-# fire_starter.db at the same time (two writers across an OS file-lock
-# boundary; WAL + busy_timeout mitigate but that combination is unsupported).
-#
-# NOTE: the API server keeps its scan registry in memory; fire_starter.db is
-# opened (and, in an empty data dir, created) by the scan worker when the
-# first scan runs — not at server startup.
+# NOTE: the app's state lives in PostgreSQL, not in the data dir. This script
+# starts the database container first (scripts/start-db.sh, idempotent) and
+# wires the app to it via FIRE_STARTER_DB_URI. The mounted data dir holds
+# reports/ and finding exports. Legacy fire_starter.db (SQLite) is ignored.
 set -euo pipefail
 
 PORT=8765
@@ -92,12 +89,53 @@ for key in OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY; do
   fi
 done
 
+# Database: bring PostgreSQL up first (idempotent; honors the same
+# FIRE_STARTER_PG_* / DB_* env overrides as scripts/start-db.sh).
+PG_CONTAINER_NAME="${PG_CONTAINER_NAME:-fire-starter-postgres}"
+DB_NAME="${DB_NAME:-fire_starter}"
+DB_USER="${DB_USER:-postgres}"
+DB_PASS="${DB_PASS:-${FIRE_STARTER_PG_PASSWORD:-fire_starter}}"
+DB_PORT="${DB_PORT:-${FIRE_STARTER_PG_PORT:-5433}}"
+"$REPO_DIR/scripts/start-db.sh" start
+
+# App->DB DSN: prefer the PG container's bridge IP (container-to-container on
+# 5432); fall back to the host loopback mapping, which the app container may
+# not be able to reach.
+PG_BIN="${CONTAINER_BIN:-}"
+if [ -z "$PG_BIN" ]; then
+  if command -v container >/dev/null 2>&1; then PG_BIN="container"
+  elif command -v docker >/dev/null 2>&1; then PG_BIN="docker"
+  fi
+fi
+PG_IP=""
+if [ "$PG_BIN" = "container" ]; then
+  # `container ls` prints the bridge IP as a CIDR-suffixed column; take the
+  # first IPv4-looking field on this container's row (column order varies).
+  PG_IP="$(container ls 2>/dev/null | awk -v n="$PG_CONTAINER_NAME" '
+    $1 == n {
+      for (i = 2; i <= NF; i++)
+        if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/) {
+          sub(/\/.*/, "", $i); print $i; exit
+        }
+    }')"
+elif [ -n "$PG_BIN" ]; then
+  PG_IP="$("$PG_BIN" inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$PG_CONTAINER_NAME" 2>/dev/null || true)"
+fi
+if [ -n "$PG_IP" ]; then
+  DB_URI="postgres://${DB_USER}:${DB_PASS}@${PG_IP}:5432/${DB_NAME}?sslmode=disable"
+else
+  DB_URI="postgres://${DB_USER}:${DB_PASS}@127.0.0.1:${DB_PORT}/${DB_NAME}?sslmode=disable"
+  echo "warning: could not resolve the PostgreSQL container IP; using host loopback DSN ${DB_URI}" >&2
+  echo "warning: the app container may not be able to reach the host's 127.0.0.1:${DB_PORT}; scans will fail fast at startup if so" >&2
+fi
+
 container run -d --name fire-starter \
   -p "$PORT":8765 \
   --volume "$DATA_DIR":/data \
   --workdir /data \
   --uid "$(id -u)" --gid "$(id -g)" \
   -e FIRE_STARTER_API_TOKEN="$TOKEN" \
+  -e FIRE_STARTER_DB_URI="$DB_URI" \
   "${ENV_PASSTHROUGH[@]+${ENV_PASSTHROUGH[@]}}" \
   fire-starter:latest -serve -addr 0.0.0.0:8765 "${EXTRA_ARGS[@]+${EXTRA_ARGS[@]}}"
 
@@ -114,6 +152,7 @@ if [ "$ok" -ne 1 ]; then
 fi
 
 echo "fire_starter is up: http://localhost:$PORT"
+echo "db: ${DB_URI//$DB_PASS/******}"
 if [ "$TOKEN_PRINTED" -eq 1 ]; then
   echo "API token: $TOKEN (saved in $TOKEN_FILE)"
 else

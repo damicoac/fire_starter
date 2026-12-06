@@ -216,14 +216,11 @@ func newAgentEnv(target string, cfg Config, onKGUpdate func(*matrix.KnowledgeGra
 // the run). Only the fresh-run state clear stays best-effort: the run is
 // starting clean either way.
 func restorePersistedTargets(env *agentEnv) error {
-	// db_path from the config (default fire_starter.db); zero-value env
-	// literals in tests fall back to the CWD-relative default.
-	dbPath := env.cfg.DBPath
-	if dbPath == "" {
-		dbPath = "fire_starter.db"
-	}
-	if _, err := matrix.InitDB(dbPath); err != nil {
-		return fmt.Errorf("failed to init SQLite database: %w", err)
+	// The findings database comes from the config's db_uri; empty is
+	// legitimate and resolves inside InitDB via FIRE_STARTER_DB_URI,
+	// DATABASE_URL, then the built-in default.
+	if _, err := matrix.InitDB(env.cfg.DBURI); err != nil {
+		return fmt.Errorf("failed to init findings database: %w", err)
 	}
 	if env.cfg.FreshRun {
 		if err := matrix.ResetTargetState(env.initialTarget); err != nil {

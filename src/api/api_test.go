@@ -28,7 +28,7 @@ func fullyPopulatedConfig() agent.Config {
 			{Username: "alice", Password: "pw1"},
 			{Username: "bob", Password: "pw2"},
 		},
-		DBPath:        "/tmp/engagement.db",
+		DBURI:         "postgres://scanner:s3cr3t@127.0.0.1:5433/engagement?sslmode=disable",
 		TLSSkipVerify: true,
 		OOBPublicHost: "oob.example:8443",
 		FreshRun:      true,

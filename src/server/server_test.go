@@ -255,8 +255,8 @@ func TestCreateScanAppliesDefaultsAndOverridesReportPath(t *testing.T) {
 	if !cfg.EfficiencyMode {
 		t.Fatalf("efficiency_mode default true lost, got %+v", cfg)
 	}
-	if cfg.DBPath != "fire_starter.db" {
-		t.Fatalf("db_path default lost: %q", cfg.DBPath)
+	if cfg.DBURI != "" {
+		t.Fatalf("db_uri default must stay empty (InitDB resolves the DSN chain): %q", cfg.DBURI)
 	}
 	if cfg.IPWhitelist == nil || cfg.TargetDomains == nil || cfg.Credentials == nil {
 		t.Fatalf("slices must be non-nil: %+v", cfg)

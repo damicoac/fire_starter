@@ -62,10 +62,7 @@ func TestCredentialUseEvidenceInTestCode(t *testing.T) {
 }
 
 func TestCollectHelperVulnQueueOnlyReturnsCandidates(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "fire_starter.db")
-	if _, err := matrix.InitDB(dbPath); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	kg := matrix.NewKnowledgeGraph()
 	defer kg.Close()
@@ -566,10 +563,7 @@ func TestEpisodicMemoryAndTokenWiring(t *testing.T) {
 // helper may not mark a finding confirmed without at least one successful
 // technique-tool run in the session, while informational stays ungated.
 func TestLogHelperVulnerabilityConfirmRequiresEvidence(t *testing.T) {
-	matrix.ResetDBForTest()
-	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "fire_starter.db")); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	args := func(status string) map[string]any {
 		return map[string]any{
@@ -629,12 +623,10 @@ func TestDispatchTechniqueTool_CachedPayloadIsNotEvidence(t *testing.T) {
 }
 
 func TestRestorePersistedTargetsReplaysExecutedTools(t *testing.T) {
-	t.Chdir(t.TempDir()) // restorePersistedTargets opens fire_starter.db relative to CWD
-	t.Cleanup(matrix.ResetDBForTest)
-	matrix.ResetDBForTest()
+	dsn := requireTestDB(t)
 
-	// First restore initializes fire_starter.db in the temp cwd with no state.
-	seedEnv := &agentEnv{kg: matrix.NewKnowledgeGraph()}
+	// First restore runs against the freshly truncated database with no state.
+	seedEnv := &agentEnv{cfg: Config{DBURI: dsn}, kg: matrix.NewKnowledgeGraph()}
 	defer seedEnv.kg.Close()
 	restorePersistedTargets(seedEnv)
 
@@ -648,7 +640,7 @@ func TestRestorePersistedTargetsReplaysExecutedTools(t *testing.T) {
 		t.Fatalf("SaveTargetState: %v", err)
 	}
 
-	env := &agentEnv{kg: matrix.NewKnowledgeGraph()}
+	env := &agentEnv{cfg: Config{DBURI: dsn}, kg: matrix.NewKnowledgeGraph()}
 	defer env.kg.Close()
 	restorePersistedTargets(env)
 
@@ -672,12 +664,7 @@ func TestRestorePersistedTargetsReplaysExecutedTools(t *testing.T) {
 // stale row predating the run start on an unscheduled host is skipped; a
 // finding already validated during the target loops is skipped.
 func TestRunPostLoopHelpersScopedToThisRun(t *testing.T) {
-	t.Cleanup(matrix.ResetDBForTest)
-	matrix.ResetDBForTest()
-	dbPath := filepath.Join(t.TempDir(), "helper_scope.db")
-	if _, err := matrix.InitDB(dbPath); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	dsn := requireTestDB(t)
 
 	runStartedAt := time.Now().UTC()
 
@@ -697,18 +684,18 @@ func TestRunPostLoopHelpersScopedToThisRun(t *testing.T) {
 		t.Fatalf("log done candidate: %v", err)
 	}
 
-	// Backdate the stale row via direct SQL on the temp DB so its date_time
-	// predates runStartedAt.
+	// Backdate the stale row via direct SQL so its date_time predates
+	// runStartedAt.
 	backdated := time.Now().UTC().Add(-2 * time.Hour).Format("2006-01-02 15:04:05.999999999-07:00")
-	rawDB, err := sql.Open("sqlite3", dbPath)
+	rawDB, err := sql.Open("postgres", dsn)
 	if err != nil {
-		t.Fatalf("open temp db: %v", err)
+		t.Fatalf("open test db: %v", err)
 	}
-	if _, err := rawDB.Exec("UPDATE vuln SET date_time = ? WHERE vuln_id = ?", backdated, "old-vid"); err != nil {
+	if _, err := rawDB.Exec("UPDATE vuln SET date_time = $1 WHERE vuln_id = $2", backdated, "old-vid"); err != nil {
 		t.Fatalf("backdate stale row: %v", err)
 	}
 	if err := rawDB.Close(); err != nil {
-		t.Fatalf("close temp db: %v", err)
+		t.Fatalf("close test db: %v", err)
 	}
 
 	executor, err := executor.New(nil)
@@ -885,11 +872,7 @@ func TestDispatchTechniqueTool_CachedPathOtherHostNotEvidence(t *testing.T) {
 // running out of iterations is not completion, so the target keeps its true
 // phase and GetPendingTargets still returns it for the next run.
 func TestRunTargetAgentExhaustionKeepsPhase(t *testing.T) {
-	t.Cleanup(matrix.ResetDBForTest)
-	matrix.ResetDBForTest()
-	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "exhaustion.db")); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	kg := matrix.NewKnowledgeGraph()
 	defer kg.Close()
@@ -935,57 +918,53 @@ func (m *exhaustionFailModel) Generate(ctx context.Context, call fantasy.Call) (
 	return nil, nil
 }
 
-// TestConfigDBPathDefaultsAndOverride pins the db_path config surface: the
-// default is the CWD-relative fire_starter.db, an explicit override wins, and
-// an explicit empty value is backfilled to the default.
-func TestConfigDBPathDefaultsAndOverride(t *testing.T) {
-	if got := DefaultConfig().DBPath; got != "fire_starter.db" {
-		t.Fatalf("DefaultConfig().DBPath = %q, want fire_starter.db", got)
+// TestConfigDBURIDefaultsAndOverride pins the db_uri config surface: the
+// default is empty (resolution happens in InitDB via the env chain), an
+// explicit override wins, and an explicit empty value stays empty.
+func TestConfigDBURIDefaultsAndOverride(t *testing.T) {
+	if got := DefaultConfig().DBURI; got != "" {
+		t.Fatalf("DefaultConfig().DBURI = %q, want empty (resolution happens in InitDB)", got)
 	}
 	defaultCfg, err := LoadConfig("")
 	if err != nil {
 		t.Fatalf("LoadConfig without file: %v", err)
 	}
-	if got := defaultCfg.DBPath; got != "fire_starter.db" {
-		t.Fatalf(`LoadConfig("").DBPath = %q, want default fire_starter.db`, got)
+	if got := defaultCfg.DBURI; got != "" {
+		t.Fatalf(`LoadConfig("").DBURI = %q, want empty`, got)
 	}
 
 	dir := t.TempDir()
 	overridePath := filepath.Join(dir, "override.json")
-	if err := os.WriteFile(overridePath, []byte(`{"db_path":"/var/lib/fire_starter/engagement.db"}`), 0600); err != nil {
+	if err := os.WriteFile(overridePath, []byte(`{"db_uri":"postgres://user:pw@db.internal:5433/engagement?sslmode=disable"}`), 0600); err != nil {
 		t.Fatalf("write override config: %v", err)
 	}
 	cfg, err := LoadConfig(overridePath)
 	if err != nil {
 		t.Fatalf("LoadConfig override: %v", err)
 	}
-	if cfg.DBPath != "/var/lib/fire_starter/engagement.db" {
-		t.Fatalf("LoadConfig override DBPath = %q, want the configured value", cfg.DBPath)
+	if cfg.DBURI != "postgres://user:pw@db.internal:5433/engagement?sslmode=disable" {
+		t.Fatalf("LoadConfig override DBURI = %q, want the configured value", cfg.DBURI)
 	}
 
-	emptyPath := filepath.Join(dir, "empty_db_path.json")
-	if err := os.WriteFile(emptyPath, []byte(`{"db_path":""}`), 0600); err != nil {
-		t.Fatalf("write empty db_path config: %v", err)
+	emptyPath := filepath.Join(dir, "empty_db_uri.json")
+	if err := os.WriteFile(emptyPath, []byte(`{"db_uri":""}`), 0600); err != nil {
+		t.Fatalf("write empty db_uri config: %v", err)
 	}
 	cfg, err = LoadConfig(emptyPath)
 	if err != nil {
-		t.Fatalf("LoadConfig empty db_path: %v", err)
+		t.Fatalf("LoadConfig empty db_uri: %v", err)
 	}
-	if cfg.DBPath != "fire_starter.db" {
-		t.Fatalf("LoadConfig empty db_path = %q, want backfilled default", cfg.DBPath)
+	if cfg.DBURI != "" {
+		t.Fatalf("LoadConfig empty db_uri = %q, want empty (no backfill; resolution happens in InitDB)", cfg.DBURI)
 	}
 }
 
 // TestRestorePersistedTargetsAppliesPersistedScore pins score restore: the
 // persisted score is authoritative over replay-derived bumps, ports are
-// restored, and the configured db_path (not the CWD default) is the source.
+// restored, and the configured db_uri (not the env-chain default) is the
+// source.
 func TestRestorePersistedTargetsAppliesPersistedScore(t *testing.T) {
-	t.Cleanup(matrix.ResetDBForTest)
-	matrix.ResetDBForTest()
-	dbPath := filepath.Join(t.TempDir(), "restore_score.db")
-	if _, err := matrix.InitDB(dbPath); err != nil {
-		t.Fatalf("InitDB: %v", err)
-	}
+	dsn := requireTestDB(t)
 	if err := matrix.SaveTargetState(matrix.StoredTargetState{
 		TargetDomain: "scored.example.com",
 		Type:         "url",
@@ -997,7 +976,7 @@ func TestRestorePersistedTargetsAppliesPersistedScore(t *testing.T) {
 	}
 	matrix.CloseDB()
 
-	env := &agentEnv{cfg: Config{DBPath: dbPath}, kg: matrix.NewKnowledgeGraph()}
+	env := &agentEnv{cfg: Config{DBURI: dsn}, kg: matrix.NewKnowledgeGraph()}
 	defer env.kg.Close()
 	restorePersistedTargets(env)
 
@@ -1017,12 +996,7 @@ func TestRestorePersistedTargetsAppliesPersistedScore(t *testing.T) {
 // credentials, port-service banners, and the site map round-trip through
 // target_state back into the in-memory KG via restorePersistedTargets.
 func TestRestorePersistedTargetsRestoresRichState(t *testing.T) {
-	t.Cleanup(matrix.ResetDBForTest)
-	matrix.ResetDBForTest()
-	dbPath := filepath.Join(t.TempDir(), "restore_rich.db")
-	if _, err := matrix.InitDB(dbPath); err != nil {
-		t.Fatalf("InitDB: %v", err)
-	}
+	dsn := requireTestDB(t)
 
 	sm := matrix.NewSiteMap("rich.example.com")
 	if err := sm.AddURL("http://rich.example.com/login", "GET", 200, "text/html", nil); err != nil {
@@ -1049,7 +1023,7 @@ func TestRestorePersistedTargetsRestoresRichState(t *testing.T) {
 	}
 	matrix.CloseDB()
 
-	env := &agentEnv{cfg: Config{DBPath: dbPath}, kg: matrix.NewKnowledgeGraph()}
+	env := &agentEnv{cfg: Config{DBURI: dsn}, kg: matrix.NewKnowledgeGraph()}
 	defer env.kg.Close()
 	restorePersistedTargets(env)
 
@@ -1074,12 +1048,7 @@ func TestRestorePersistedTargetsRestoresRichState(t *testing.T) {
 // target — it folds into the host row, keeping the stored type (no flip to
 // "ip"), with ports and executed tools merged onto the host target.
 func TestRestorePersistedTargetsFaithfulForStaticAssetRows(t *testing.T) {
-	t.Cleanup(matrix.ResetDBForTest)
-	matrix.ResetDBForTest()
-	dbPath := filepath.Join(t.TempDir(), "restore_static.db")
-	if _, err := matrix.InitDB(dbPath); err != nil {
-		t.Fatalf("InitDB: %v", err)
-	}
+	dsn := requireTestDB(t)
 
 	if err := matrix.SaveTargetState(matrix.StoredTargetState{
 		TargetDomain:  "cdn.example.com/logo.png",
@@ -1093,7 +1062,7 @@ func TestRestorePersistedTargetsFaithfulForStaticAssetRows(t *testing.T) {
 	}
 	matrix.CloseDB()
 
-	env := &agentEnv{cfg: Config{DBPath: dbPath}, kg: matrix.NewKnowledgeGraph()}
+	env := &agentEnv{cfg: Config{DBURI: dsn}, kg: matrix.NewKnowledgeGraph()}
 	defer env.kg.Close()
 	restorePersistedTargets(env)
 
@@ -1137,12 +1106,7 @@ func TestRestorePersistedTargetsFaithfulForStaticAssetRows(t *testing.T) {
 // legacy path-keyed rows and a junk empty-domain row restore to exactly one
 // schedulable host target with the unioned state.
 func TestRestorePersistedTargetsFoldsLegacyPathRowsIntoHost(t *testing.T) {
-	t.Cleanup(matrix.ResetDBForTest)
-	matrix.ResetDBForTest()
-	dbPath := filepath.Join(t.TempDir(), "restore_fold.db")
-	if _, err := matrix.InitDB(dbPath); err != nil {
-		t.Fatalf("InitDB: %v", err)
-	}
+	dsn := requireTestDB(t)
 
 	hostSM := matrix.NewSiteMap("h.com")
 	if err := hostSM.AddURL("http://h.com/admin", "GET", 200, "text/html", nil); err != nil {
@@ -1178,7 +1142,7 @@ func TestRestorePersistedTargetsFoldsLegacyPathRowsIntoHost(t *testing.T) {
 	}
 	matrix.CloseDB()
 
-	env := &agentEnv{cfg: Config{DBPath: dbPath}, kg: matrix.NewKnowledgeGraph()}
+	env := &agentEnv{cfg: Config{DBURI: dsn}, kg: matrix.NewKnowledgeGraph()}
 	defer env.kg.Close()
 	restorePersistedTargets(env)
 
@@ -1221,13 +1185,14 @@ func TestRestorePersistedTargetsFoldsLegacyPathRowsIntoHost(t *testing.T) {
 // TestRestorePersistedTargetsInitDBFailureIsFatal pins the B1 rule: a
 // database that cannot be initialized must fail the run with an error naming
 // the database failure, not silently continue with an empty graph that would
-// re-attack already-covered targets.
+// re-attack already-covered targets. Needs no live database — the DSN points
+// at a refused loopback port.
 func TestRestorePersistedTargetsInitDBFailureIsFatal(t *testing.T) {
 	t.Cleanup(matrix.ResetDBForTest)
 	matrix.ResetDBForTest()
 
 	env := &agentEnv{
-		cfg:           Config{DBPath: filepath.Join(t.TempDir(), "missing-dir", "fire_starter.db")},
+		cfg:           Config{DBURI: "postgres://127.0.0.1:1/fire_starter_restore_probe?sslmode=disable"},
 		initialTarget: "app.example.com",
 		kg:            matrix.NewKnowledgeGraph(),
 	}
@@ -1235,9 +1200,9 @@ func TestRestorePersistedTargetsInitDBFailureIsFatal(t *testing.T) {
 
 	err := restorePersistedTargets(env)
 	if err == nil {
-		t.Fatalf("restorePersistedTargets with an un-openable DB path must fail, got nil")
+		t.Fatalf("restorePersistedTargets with an un-initializable database must fail, got nil")
 	}
-	if !strings.Contains(err.Error(), "failed to init SQLite database") {
+	if !strings.Contains(err.Error(), "failed to init") {
 		t.Errorf("error %q must name the database init failure", err)
 	}
 	if _, dbErr := matrix.GetVulnerabilities(); dbErr == nil || !strings.Contains(dbErr.Error(), "database not initialized") {
@@ -1252,14 +1217,14 @@ func TestNewAgentEnvInitDBFailureIsFatal(t *testing.T) {
 	t.Cleanup(matrix.ResetDBForTest)
 	matrix.ResetDBForTest()
 
-	env, err := newAgentEnv("app.example.com", Config{DBPath: filepath.Join(t.TempDir(), "missing-dir", "fire_starter.db")}, nil)
+	env, err := newAgentEnv("app.example.com", Config{DBURI: "postgres://127.0.0.1:1/fire_starter_env_probe?sslmode=disable"}, nil)
 	if err == nil {
 		if env != nil {
 			env.kg.Close()
 		}
-		t.Fatalf("newAgentEnv with an un-openable DB path must fail, got env=%v err=nil", env)
+		t.Fatalf("newAgentEnv with an un-initializable database must fail, got env=%v err=nil", env)
 	}
-	if !strings.Contains(err.Error(), "failed to init SQLite database") {
+	if !strings.Contains(err.Error(), "failed to init") {
 		t.Errorf("error %q must name the database init failure", err)
 	}
 	if env != nil {
@@ -1329,11 +1294,7 @@ func (m *cancelAfterFirstCallModel) Generate(ctx context.Context, call fantasy.C
 }
 
 func newCancelTestEnv(t *testing.T, model fantasy.LanguageModel) *agentEnv {
-	t.Cleanup(matrix.ResetDBForTest)
-	matrix.ResetDBForTest()
-	if _, err := matrix.InitDB(filepath.Join(t.TempDir(), "cancel.db")); err != nil {
-		t.Fatalf("InitDB: %v", err)
-	}
+	requireTestDB(t)
 	kg := matrix.NewKnowledgeGraph()
 	t.Cleanup(kg.Close)
 	// Minimal real executor: registered targets make rankTools enumerate the

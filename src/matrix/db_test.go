@@ -1,30 +1,117 @@
 package matrix
 
 import (
-	"database/sql"
+	"context"
 	"errors"
-	"path/filepath"
+	"net/url"
 	"strings"
 	"testing"
-	"time"
 
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/lib/pq"
 )
 
-func TestDatabaseOperations(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "test_fire_starter.db")
-
+// requireTestDB gates a database-backed test on FIRE_STARTER_TEST_POSTGRES_DSN
+// (skipping when unset, so a plain `go test` never needs a live database) and
+// resets the shared database to an empty, fully-migrated state: the singleton
+// is closed and re-initialized (re-running the idempotent baseline migration),
+// then all five tables are truncated with identity restarts.
+func requireTestDB(t *testing.T) {
+	t.Helper()
+	dsn := matrixTestDSN(t)
 	ResetDBForTest()
+	if _, err := InitDB(dsn); err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+	db, err := getDB()
+	if err != nil {
+		t.Fatalf("getDB failed: %v", err)
+	}
+	if _, err := db.Exec(`TRUNCATE TABLE schema_version, execution_log, target_state, executed_payloads, vuln RESTART IDENTITY`); err != nil {
+		t.Fatalf("truncate tables failed: %v", err)
+	}
+	t.Cleanup(ResetDBForTest)
+}
 
-	// Initialize database
-	_, err := InitDB(dbPath)
+// matrixTestDSN resolves (once per test binary) the matrix-private test
+// database derived from FIRE_STARTER_TEST_POSTGRES_DSN: each package gets its
+// own database so parallel `go test` package binaries never truncate each
+// other's tables. Skips the test when the env var is unset.
+func matrixTestDSN(t *testing.T) string {
+	t.Helper()
+	dsn, ok := TestDSNFor("matrix")
+	if !ok {
+		t.Skip("set FIRE_STARTER_TEST_POSTGRES_DSN to a disposable PostgreSQL instance")
+	}
+	return dsn
+}
+
+// TestInitDBBaselineSchema pins the consolidated v1 migration: a fresh InitDB
+// records MAX(schema_version)==currentSchemaVersion, creates all five tables
+// and three indexes, and carries the v6 evidence and v7/v8 rich-state columns
+// from day one.
+func TestInitDBBaselineSchema(t *testing.T) {
+	dsn := matrixTestDSN(t)
+	ResetDBForTest()
+	t.Cleanup(ResetDBForTest)
+	db, err := InitDB(dsn)
 	if err != nil {
 		t.Fatalf("InitDB failed: %v", err)
 	}
 
+	var version int
+	if err := db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_version").Scan(&version); err != nil {
+		t.Fatalf("failed to read schema version: %v", err)
+	}
+	if version != currentSchemaVersion {
+		t.Fatalf("expected schema version %d, got %d", currentSchemaVersion, version)
+	}
+
+	for _, table := range []string{"schema_version", "execution_log", "target_state", "executed_payloads", "vuln"} {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(1) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = $1`, table).Scan(&n); err != nil {
+			t.Fatalf("table %s probe failed: %v", table, err)
+		}
+		if n != 1 {
+			t.Errorf("table %s missing after fresh InitDB", table)
+		}
+	}
+
+	for _, index := range []string{"idx_vuln_id", "idx_vuln_target", "idx_vuln_status"} {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(1) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1`, index).Scan(&n); err != nil {
+			t.Fatalf("index %s probe failed: %v", index, err)
+		}
+		if n != 1 {
+			t.Errorf("index %s missing after fresh InitDB", index)
+		}
+	}
+
+	for _, col := range []string{"executed_tools", "credentials", "port_services", "site_map"} {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(1) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'target_state' AND column_name = $1`, col).Scan(&n); err != nil {
+			t.Fatalf("target_state.%s probe failed: %v", col, err)
+		}
+		if n != 1 {
+			t.Errorf("target_state.%s missing after fresh InitDB", col)
+		}
+	}
+
+	for _, col := range []string{"poc_response", "poc_status", "cvss_vector", "cvss_score", "attack_technique"} {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(1) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'vuln' AND column_name = $1`, col).Scan(&n); err != nil {
+			t.Fatalf("vuln.%s probe failed: %v", col, err)
+		}
+		if n != 1 {
+			t.Errorf("vuln.%s missing after fresh InitDB", col)
+		}
+	}
+}
+
+func TestDatabaseOperations(t *testing.T) {
+	requireTestDB(t)
+
 	// Insert vulnerabilities using LogVulnerabilityWithStatus
-	err = LogVulnerabilityWithStatus("vid-1", "target1.com", "SQL Injection", "poc-1", "no", VulnerabilityStatusCandidate, VulnerabilitySeverityUnknown, VulnEvidence{})
+	err := LogVulnerabilityWithStatus("vid-1", "target1.com", "SQL Injection", "poc-1", "no", VulnerabilityStatusCandidate, VulnerabilitySeverityUnknown, VulnEvidence{})
 	if err != nil {
 		t.Fatalf("LogVulnerabilityWithStatus failed: %v", err)
 	}
@@ -85,16 +172,9 @@ func TestDatabaseOperations(t *testing.T) {
 }
 
 func TestLogVulnerabilityWithStatusRejectsInvalidStatus(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "test_fire_starter.db")
+	requireTestDB(t)
 
-	ResetDBForTest()
-	_, err := InitDB(dbPath)
-	if err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
-
-	err = LogVulnerabilityWithStatus("vid-invalid", "target.com", "Invalid status finding", "poc", "no", "unknown", VulnerabilitySeverityUnknown, VulnEvidence{})
+	err := LogVulnerabilityWithStatus("vid-invalid", "target.com", "Invalid status finding", "poc", "no", "unknown", VulnerabilitySeverityUnknown, VulnEvidence{})
 	if err == nil {
 		t.Fatalf("expected invalid status to be rejected")
 	}
@@ -109,16 +189,9 @@ func TestLogVulnerabilityWithStatusRejectsInvalidStatus(t *testing.T) {
 }
 
 func TestLogVulnerabilityWithStatusRejectsInvalidSeverity(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "test_fire_starter.db")
+	requireTestDB(t)
 
-	ResetDBForTest()
-	_, err := InitDB(dbPath)
-	if err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
-
-	err = LogVulnerabilityWithStatus("vid-invalid", "target.com", "Invalid severity finding", "poc", "no", VulnerabilityStatusCandidate, "urgent", VulnEvidence{})
+	err := LogVulnerabilityWithStatus("vid-invalid", "target.com", "Invalid severity finding", "poc", "no", VulnerabilityStatusCandidate, "urgent", VulnEvidence{})
 	if err == nil {
 		t.Fatalf("expected invalid severity to be rejected")
 	}
@@ -132,184 +205,8 @@ func TestLogVulnerabilityWithStatusRejectsInvalidSeverity(t *testing.T) {
 	}
 }
 
-func TestInitDBMigratesLegacyVulnerabilityStatuses(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "legacy_fire_starter.db")
-
-	legacyDB, err := sql.Open("sqlite3", dbPath)
-	if err != nil {
-		t.Fatalf("failed to open legacy DB: %v", err)
-	}
-	_, err = legacyDB.Exec(`
-		CREATE TABLE vuln (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			vuln_id TEXT UNIQUE,
-			date_time DATETIME DEFAULT CURRENT_TIMESTAMP,
-			target_domain TEXT NOT NULL,
-			finding TEXT NOT NULL,
-			test_code TEXT NOT NULL,
-			exploitable TEXT NOT NULL DEFAULT 'no',
-			processed TEXT NOT NULL DEFAULT 'no'
-		);
-		INSERT INTO vuln (vuln_id, target_domain, finding, test_code, exploitable, processed)
-		VALUES
-			('confirmed-id', 'target1.com', 'Confirmed legacy finding', 'poc', 'yes', 'yes'),
-			('candidate-id', 'target2.com', 'Candidate legacy finding', 'poc', 'no', 'no');
-	`)
-	if err != nil {
-		t.Fatalf("failed to create legacy schema: %v", err)
-	}
-	if err := legacyDB.Close(); err != nil {
-		t.Fatalf("failed to close legacy DB: %v", err)
-	}
-
-	ResetDBForTest()
-	_, err = InitDB(dbPath)
-	if err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
-
-	vulns, err := GetVulnerabilities()
-	if err != nil {
-		t.Fatalf("GetVulnerabilities failed: %v", err)
-	}
-
-	statuses := map[string]string{}
-	severities := map[string]string{}
-	for _, v := range vulns {
-		statuses[v.VulnID] = v.Status
-		severities[v.VulnID] = v.Severity
-	}
-	if statuses["confirmed-id"] != VulnerabilityStatusConfirmed {
-		t.Fatalf("expected confirmed legacy row to migrate to %q, got %q", VulnerabilityStatusConfirmed, statuses["confirmed-id"])
-	}
-	if statuses["candidate-id"] != VulnerabilityStatusCandidate {
-		t.Fatalf("expected candidate legacy row to remain %q, got %q", VulnerabilityStatusCandidate, statuses["candidate-id"])
-	}
-	if severities["confirmed-id"] != VulnerabilitySeverityUnknown || severities["candidate-id"] != VulnerabilitySeverityUnknown {
-		t.Fatalf("expected legacy rows to use unknown severity, got %#v", severities)
-	}
-
-	db, err := getDB()
-	if err != nil {
-		t.Fatalf("getDB failed: %v", err)
-	}
-	columns, err := vulnColumnNames(db)
-	if err != nil {
-		t.Fatalf("vulnColumnNames failed: %v", err)
-	}
-	if columns["processed"] {
-		t.Fatalf("expected processed column to be removed during migration")
-	}
-	if !columns["status"] || !columns["severity"] {
-		t.Fatalf("expected legacy schema to gain status and severity columns, got %v", columns)
-	}
-
-	var version int
-	if err := db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_version").Scan(&version); err != nil {
-		t.Fatalf("failed to read schema version: %v", err)
-	}
-	if version != currentSchemaVersion {
-		t.Fatalf("expected legacy DB to upgrade to schema version %d, got %d", currentSchemaVersion, version)
-	}
-
-	// Re-running InitDB on the now-current DB must be a clean no-op.
-	if _, err := InitDB(dbPath); err != nil {
-		t.Fatalf("re-InitDB after legacy migration failed: %v", err)
-	}
-}
-
-func TestInitDBMigratesV5AddsEvidenceColumns(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "v5_fire_starter.db")
-
-	v5DB, err := sql.Open("sqlite3", dbPath)
-	if err != nil {
-		t.Fatalf("failed to open v5 DB: %v", err)
-	}
-	_, err = v5DB.Exec(`
-		CREATE TABLE schema_version (version INTEGER NOT NULL);
-		INSERT INTO schema_version (version) VALUES (5);
-		CREATE TABLE vuln (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			vuln_id TEXT UNIQUE,
-			date_time DATETIME DEFAULT CURRENT_TIMESTAMP,
-			target_domain TEXT NOT NULL,
-			finding TEXT NOT NULL,
-			test_code TEXT NOT NULL,
-			exploitable TEXT NOT NULL DEFAULT 'no',
-			status TEXT NOT NULL DEFAULT 'candidate',
-			severity TEXT NOT NULL DEFAULT 'unknown'
-		);
-		CREATE TABLE target_state (
-			target_domain TEXT PRIMARY KEY,
-			type TEXT NOT NULL,
-			current_phase TEXT NOT NULL,
-			score INTEGER NOT NULL DEFAULT 0,
-			open_ports TEXT NOT NULL DEFAULT '',
-			tokens TEXT NOT NULL DEFAULT '',
-			last_updated DATETIME DEFAULT CURRENT_TIMESTAMP
-		);
-		INSERT INTO vuln (vuln_id, target_domain, finding, test_code, exploitable, status, severity)
-		VALUES ('v5-id', 'target1.com', 'V5 finding', 'poc', 'no', 'confirmed', 'high');
-	`)
-	if err != nil {
-		t.Fatalf("failed to create v5 schema: %v", err)
-	}
-	if err := v5DB.Close(); err != nil {
-		t.Fatalf("failed to close v5 DB: %v", err)
-	}
-
-	ResetDBForTest()
-	if _, err := InitDB(dbPath); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
-
-	vulns, err := GetVulnerabilities()
-	if err != nil {
-		t.Fatalf("GetVulnerabilities failed: %v", err)
-	}
-	if len(vulns) != 1 || vulns[0].VulnID != "v5-id" {
-		t.Fatalf("expected migrated v5 row to be readable, got %#v", vulns)
-	}
-	v := vulns[0]
-	if v.PoCResponse != "" || v.PoCStatus != 0 || v.CVSSVector != "" || v.CVSSScore != 0 || v.AttackTechnique != "" {
-		t.Fatalf("expected v5 row to gain empty evidence defaults, got %#v", v)
-	}
-
-	if err := LogVulnerabilityWithStatus("v5-id", "target1.com", "V5 finding", "poc", "no",
-		VulnerabilityStatusConfirmed, VulnerabilitySeverityHigh,
-		VulnEvidence{
-			PoCResponse:     "HTTP/1.1 200 OK\n\nroot:x:0:0:root:/root:/bin/bash",
-			PoCStatus:       200,
-			CVSSVector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
-			CVSSScore:       9.8,
-			AttackTechnique: "T1190",
-		}); err != nil {
-		t.Fatalf("LogVulnerabilityWithStatus with evidence failed: %v", err)
-	}
-
-	vulns, err = GetVulnerabilities()
-	if err != nil {
-		t.Fatalf("GetVulnerabilities after evidence write failed: %v", err)
-	}
-	if len(vulns) != 1 {
-		t.Fatalf("expected one row, got %d", len(vulns))
-	}
-	v = vulns[0]
-	if v.PoCResponse == "" || v.PoCStatus != 200 || v.CVSSVector == "" || v.CVSSScore != 9.8 || v.AttackTechnique != "T1190" {
-		t.Fatalf("expected evidence columns to round-trip, got %#v", v)
-	}
-}
-
 func TestLogVulnerabilityEvidencePreservedOnConfirmUpdate(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "evidence_update.db")
-
-	ResetDBForTest()
-	if _, err := InitDB(dbPath); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	err := LogVulnerabilityWithStatus("vid-ev", "target1.com", "SQL Injection", "PoC\ncurl -X GET 'http://target1.com/x?id=1'", "no",
 		VulnerabilityStatusCandidate, VulnerabilitySeverityUnknown,
@@ -363,14 +260,7 @@ func TestLogVulnerabilityEvidencePreservedOnConfirmUpdate(t *testing.T) {
 }
 
 func TestGetVulnerabilitiesByTarget(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "test_target_vulns.db")
-
-	ResetDBForTest()
-	_, err := InitDB(dbPath)
-	if err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	_ = LogVulnerabilityWithStatus("v1", "http://example.com/api", "Finding 1", "poc-1", "yes", VulnerabilityStatusConfirmed, VulnerabilitySeverityUnknown, VulnEvidence{})
 	_ = LogVulnerabilityWithStatus("v2", "http://example.com/admin", "Finding 2", "poc-2", "no", VulnerabilityStatusCandidate, VulnerabilitySeverityUnknown, VulnEvidence{})
@@ -394,14 +284,7 @@ func TestGetVulnerabilitiesByTarget(t *testing.T) {
 }
 
 func TestPayloadIdempotency(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "test_idempotency.db")
-
-	ResetDBForTest()
-	_, err := InitDB(dbPath)
-	if err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	executed, err := IsPayloadExecuted("hash-123", "http://target.com")
 	if err != nil {
@@ -442,16 +325,9 @@ func TestPayloadIdempotency(t *testing.T) {
 }
 
 func TestTargetStatePersistence(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "test_target_state.db")
+	requireTestDB(t)
 
-	ResetDBForTest()
-	_, err := InitDB(dbPath)
-	if err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
-
-	err = SaveTargetState(StoredTargetState{
+	err := SaveTargetState(StoredTargetState{
 		TargetDomain:  "app.example.com",
 		Type:          "url",
 		CurrentPhase:  "scanning-enumeration",
@@ -510,73 +386,11 @@ func TestTargetStatePersistence(t *testing.T) {
 	}
 }
 
-func TestMigrateV6ToV7AddsExecutedTools(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "v6_fixture.db")
-
-	// Build a schema-v6 fixture: version bookkeeping plus a target_state
-	// table that predates the executed_tools column.
-	fixture, err := sql.Open("sqlite3", dbPath)
-	if err != nil {
-		t.Fatalf("open fixture: %v", err)
-	}
-	if _, err := fixture.Exec(`CREATE TABLE schema_version (version INTEGER NOT NULL);
-		CREATE TABLE target_state (
-			target_domain TEXT PRIMARY KEY,
-			type TEXT NOT NULL,
-			current_phase TEXT NOT NULL,
-			score INTEGER NOT NULL DEFAULT 0,
-			open_ports TEXT NOT NULL DEFAULT '',
-			tokens TEXT NOT NULL DEFAULT '',
-			last_updated DATETIME DEFAULT CURRENT_TIMESTAMP
-		);`); err != nil {
-		t.Fatalf("create fixture schema: %v", err)
-	}
-	for v := 1; v <= 6; v++ {
-		if _, err := fixture.Exec("INSERT INTO schema_version (version) VALUES (?)", v); err != nil {
-			t.Fatalf("seed schema version %d: %v", v, err)
-		}
-	}
-	if err := fixture.Close(); err != nil {
-		t.Fatalf("close fixture: %v", err)
-	}
-
-	ResetDBForTest()
-	if _, err := InitDB(dbPath); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
-	db, err := getDB()
-	if err != nil {
-		t.Fatalf("getDB: %v", err)
-	}
-
-	var version int
-	if err := db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_version").Scan(&version); err != nil {
-		t.Fatalf("read schema version: %v", err)
-	}
-	// The v6 fixture migrates through the full chain to currentSchemaVersion
-	// (≥7 once later waves add migrations); executed_tools must exist either way.
-	if version != currentSchemaVersion {
-		t.Fatalf("schema version = %d, want %d", version, currentSchemaVersion)
-	}
-
-	// A SELECT naming the column fails at prepare time when it is missing;
-	// an empty table yields sql.ErrNoRows instead.
-	var probe sql.NullString
-	if err := db.QueryRow("SELECT executed_tools FROM target_state LIMIT 1").Scan(&probe); err != nil && err != sql.ErrNoRows {
-		t.Fatalf("executed_tools column missing after migration: %v", err)
-	}
-}
-
 // TestTargetRichStateRoundtrip pins D2: credentials, port services, and the
 // site map survive a SaveTargetState/LoadTargetStates round-trip, and a later
 // save without rich state clears the columns.
 func TestTargetRichStateRoundtrip(t *testing.T) {
-	tempDir := t.TempDir()
-	ResetDBForTest()
-	if _, err := InitDB(filepath.Join(tempDir, "rich_state.db")); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	want := StoredTargetState{
 		TargetDomain:  "rich.example.com",
@@ -644,11 +458,7 @@ func TestTargetRichStateRoundtrip(t *testing.T) {
 // SaveTargetPortServices): each updates only its own column and leaves
 // every other column of an existing full row untouched.
 func TestPartialUpsertsLeaveFullRowIntact(t *testing.T) {
-	tempDir := t.TempDir()
-	ResetDBForTest()
-	if _, err := InitDB(filepath.Join(tempDir, "partial_upsert.db")); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	full := StoredTargetState{
 		TargetDomain:  "app.example.com",
@@ -701,108 +511,42 @@ func TestPartialUpsertsLeaveFullRowIntact(t *testing.T) {
 	}
 }
 
-// TestMigrateV7ToV8AddsRichStateColumns pins the schema v8 migration: a v7
-// fixture (executed_tools already present) migrates to version 8 and gains
-// the credentials, port_services, and site_map columns.
-func TestMigrateV7ToV8AddsRichStateColumns(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "v7_fixture.db")
-
-	fixture, err := sql.Open("sqlite3", dbPath)
-	if err != nil {
-		t.Fatalf("open fixture: %v", err)
-	}
-	if _, err := fixture.Exec(`CREATE TABLE schema_version (version INTEGER NOT NULL);
-		CREATE TABLE target_state (
-			target_domain TEXT PRIMARY KEY,
-			type TEXT NOT NULL,
-			current_phase TEXT NOT NULL,
-			score INTEGER NOT NULL DEFAULT 0,
-			open_ports TEXT NOT NULL DEFAULT '',
-			tokens TEXT NOT NULL DEFAULT '',
-			executed_tools TEXT NOT NULL DEFAULT '[]',
-			last_updated DATETIME DEFAULT CURRENT_TIMESTAMP
-		);`); err != nil {
-		t.Fatalf("create fixture schema: %v", err)
-	}
-	for v := 1; v <= 7; v++ {
-		if _, err := fixture.Exec("INSERT INTO schema_version (version) VALUES (?)", v); err != nil {
-			t.Fatalf("seed schema version %d: %v", v, err)
+// variantDSN returns a second, lexically different DSN for the guard test.
+// The guard fires before any connection is opened, so the variant never
+// actually connects; it only has to differ from dsn.
+func variantDSN(t *testing.T, dsn string) string {
+	t.Helper()
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		if u, err := url.Parse(dsn); err == nil {
+			q := u.Query()
+			q.Set("application_name", "fire_starter_guard_probe")
+			u.RawQuery = q.Encode()
+			return u.String()
 		}
 	}
-	if err := fixture.Close(); err != nil {
-		t.Fatalf("close fixture: %v", err)
-	}
-
-	ResetDBForTest()
-	if _, err := InitDB(dbPath); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
-	db, err := getDB()
-	if err != nil {
-		t.Fatalf("getDB: %v", err)
-	}
-
-	var version int
-	if err := db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_version").Scan(&version); err != nil {
-		t.Fatalf("read schema version: %v", err)
-	}
-	if version != 8 {
-		t.Fatalf("schema version = %d, want 8", version)
-	}
-
-	for _, col := range []string{"credentials", "port_services", "site_map"} {
-		var probe sql.NullString
-		if err := db.QueryRow("SELECT " + col + " FROM target_state LIMIT 1").Scan(&probe); err != nil && err != sql.ErrNoRows {
-			t.Fatalf("%s column missing after migration: %v", col, err)
-		}
-	}
+	return dsn + " application_name=fire_starter_guard_probe"
 }
 
-func TestInitDBSecondPathAfterInitErrors(t *testing.T) {
-	tempDir := t.TempDir()
+func TestInitDBSecondDSNAfterInitErrors(t *testing.T) {
+	requireTestDB(t)
+	dsn := matrixTestDSN(t)
 
-	ResetDBForTest()
-	db1, err := InitDB(filepath.Join(tempDir, "first.db"))
+	// Same DSN re-initialization returns the existing connection.
+	db2, err := InitDB(dsn)
 	if err != nil {
-		t.Fatalf("InitDB(first) failed: %v", err)
+		t.Fatalf("InitDB(same dsn) should not error: %v", err)
+	}
+	if db2 == nil {
+		t.Fatalf("expected non-nil *sql.DB handle for same-DSN re-initialization")
 	}
 
-	// Same path re-initialization returns the existing connection.
-	db2, err := InitDB(filepath.Join(tempDir, "first.db"))
-	if err != nil {
-		t.Fatalf("InitDB(same path) should not error: %v", err)
-	}
-	if db2 != db1 {
-		t.Fatalf("expected identical *sql.DB handle for same-path re-initialization")
-	}
-
-	// A different path must be rejected instead of silently reusing the first DB.
-	_, err = InitDB(filepath.Join(tempDir, "second.db"))
+	// A different DSN must be rejected instead of silently reusing the first DB.
+	_, err = InitDB(variantDSN(t, dsn))
 	if err == nil {
-		t.Fatalf("expected error when initializing with a different path after initialization")
+		t.Fatalf("expected error when initializing with a different DSN after initialization")
 	}
 	if !strings.Contains(err.Error(), "already initialized") {
 		t.Fatalf("expected re-initialization error, got: %v", err)
-	}
-}
-
-func TestInitDBRecordsSchemaVersion(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "versioned.db")
-
-	ResetDBForTest()
-	db, err := InitDB(dbPath)
-	if err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
-
-	var version int
-	if err := db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_version").Scan(&version); err != nil {
-		t.Fatalf("failed to read schema version: %v", err)
-	}
-	if version != currentSchemaVersion {
-		t.Fatalf("expected schema version %d, got %d", currentSchemaVersion, version)
 	}
 }
 
@@ -811,11 +555,7 @@ func TestInitDBRecordsSchemaVersion(t *testing.T) {
 // resolved row, while candidate refreshes and deliberate terminal
 // transitions still take the normal update path.
 func TestLogVulnerabilityUpsertPreservesResolvedStatus(t *testing.T) {
-	tempDir := t.TempDir()
-	ResetDBForTest()
-	if _, err := InitDB(filepath.Join(tempDir, "upsert_guard.db")); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	// The guard's SQL literal must track the exported constant.
 	if VulnerabilityStatusCandidate != "candidate" {
@@ -889,14 +629,7 @@ func TestLogVulnerabilityUpsertPreservesResolvedStatus(t *testing.T) {
 }
 
 func TestResetTargetState(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "test_fire_starter.db")
-
-	ResetDBForTest()
-	_, err := InitDB(dbPath)
-	if err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	// Seed every key form a payload can record: the a-family shares one
 	// host stored as an origin URL, a bare host, and a subpage URL; b is
@@ -957,7 +690,7 @@ func TestResetTargetState(t *testing.T) {
 
 	// Clearing by the origin URL must take the whole a-family with it in
 	// every table, and leave b and c alone.
-	err = ResetTargetState("http://a.example.com")
+	err := ResetTargetState("http://a.example.com")
 	if err != nil {
 		t.Fatalf("ResetTargetState(http://a.example.com) failed: %v", err)
 	}
@@ -989,104 +722,104 @@ func TestResetTargetState(t *testing.T) {
 	expectSeeds(map[string]bool{"b.example.com": true})
 }
 
-// TestExecWithRetry pins the retry policy: busy errors retry up to three
-// attempts with the 250ms/1s sleeps, non-busy errors return immediately on
-// the first attempt, and exhaustion returns the last error.
+// TestExecWithRetry pins the retry policy: transient Postgres errors
+// (connection, deadlock, resource, lock, cancel SQLSTATEs) and non-pq
+// driver/network errors retry up to three attempts with the 50ms/100ms
+// backoff, non-transient pq errors return immediately on the first attempt,
+// and exhaustion returns the last error.
 func TestExecWithRetry(t *testing.T) {
-	t.Run("retries busy then succeeds", func(t *testing.T) {
+	t.Run("retries transient pq errors then succeeds", func(t *testing.T) {
 		calls := 0
 		err := execWithRetry(func() error {
 			calls++
 			if calls < 3 {
-				return errors.New("database is locked")
+				return &pq.Error{Code: "40001"} // serialization_failure, class 40
 			}
 			return nil
 		})
 		if err != nil {
-			t.Fatalf("execWithRetry must succeed after busy retries, got %v", err)
+			t.Fatalf("execWithRetry must succeed after transient retries, got %v", err)
 		}
 		if calls != 3 {
 			t.Fatalf("calls = %d, want 3", calls)
 		}
 	})
 
-	t.Run("does not retry non-busy errors", func(t *testing.T) {
+	t.Run("retries non-pq network errors", func(t *testing.T) {
 		calls := 0
 		err := execWithRetry(func() error {
 			calls++
-			return errors.New("disk I/O error")
+			return errors.New("read: connection reset by peer")
 		})
 		if err == nil {
-			t.Fatalf("non-busy failure must be returned")
+			t.Fatalf("exhaustion must return the last error")
 		}
-		if calls != 1 {
-			t.Fatalf("calls = %d, want 1 (non-busy errors must not retry)", calls)
+		if calls != 3 {
+			t.Fatalf("calls = %d, want 3 (non-pq errors are network-level and retried)", calls)
 		}
 	})
 
-	t.Run("exhaustion returns last error", func(t *testing.T) {
+	t.Run("does not retry non-transient pq errors", func(t *testing.T) {
 		calls := 0
 		err := execWithRetry(func() error {
 			calls++
-			return errors.New("DATABASE TABLE IS LOCKED")
+			return &pq.Error{Code: "42P01"} // undefined_table
 		})
-		if err == nil || !isBusy(err) {
-			t.Fatalf("exhaustion must return the last busy error, got %v", err)
+		if err == nil {
+			t.Fatalf("non-transient failure must be returned")
+		}
+		if calls != 1 {
+			t.Fatalf("calls = %d, want 1 (non-transient pq errors must not retry)", calls)
+		}
+	})
+
+	t.Run("exhaustion returns last pq error", func(t *testing.T) {
+		calls := 0
+		err := execWithRetry(func() error {
+			calls++
+			return &pq.Error{Code: "57014"}
+		})
+		var pqErr *pq.Error
+		if !errors.As(err, &pqErr) || pqErr.Code != "57014" {
+			t.Fatalf("exhaustion must return the last pq error, got %v", err)
 		}
 		if calls != 3 {
 			t.Fatalf("calls = %d, want 3 attempts", calls)
 		}
 	})
 
-	t.Run("isBusy matches only sqlite lock errors", func(t *testing.T) {
-		if !isBusy(errors.New("database is locked")) || !isBusy(errors.New("database table is locked")) {
-			t.Fatalf("canonical sqlite busy/locked messages must be recognized")
+	t.Run("isTransientPostgresError matches only transient classes", func(t *testing.T) {
+		if !isTransientPostgresError(&pq.Error{Code: "08006"}) ||
+			!isTransientPostgresError(&pq.Error{Code: "40001"}) ||
+			!isTransientPostgresError(&pq.Error{Code: "53300"}) ||
+			!isTransientPostgresError(&pq.Error{Code: "55P03"}) ||
+			!isTransientPostgresError(&pq.Error{Code: "57014"}) {
+			t.Fatalf("transient SQLSTATE classes must be recognized")
 		}
-		if isBusy(nil) || isBusy(errors.New("no such table: vuln")) || isBusy(errors.New("callback is locked")) {
-			t.Fatalf("non-contention errors must not count as busy")
+		if isTransientPostgresError(nil) ||
+			isTransientPostgresError(&pq.Error{Code: "42P01"}) ||
+			isTransientPostgresError(&pq.Error{Code: "23505"}) {
+			t.Fatalf("non-transient errors must not be retried")
+		}
+		if !isTransientPostgresError(errors.New("connection refused")) {
+			t.Fatalf("non-pq errors are driver/network level and must be retried")
 		}
 	})
 }
 
-// TestLogVulnerabilityWithStatusSurvivesConcurrentWriter pins the B2
-// contention rule: while a second independent connection holds the write
-// lock, LogVulnerabilityWithStatus must still succeed — the raised
-// busy_timeout plus the busy retry ride out the contention instead of
-// dropping the write.
-func TestLogVulnerabilityWithStatusSurvivesConcurrentWriter(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "busy_retry.db")
-
-	ResetDBForTest()
-	t.Cleanup(ResetDBForTest)
-	if _, err := InitDB(dbPath); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
+// TestPingUnreachableFailsFast pins the startup fail-fast contract: an
+// unreachable DSN yields an error carrying the redacted DSN, never the
+// password. Needs no live database — the port is refused on loopback.
+func TestPingUnreachableFailsFast(t *testing.T) {
+	dsn := "postgres://postgres:sekret@127.0.0.1:1/fire_starter?sslmode=disable"
+	err := Ping(context.Background(), dsn)
+	if err == nil {
+		t.Fatalf("expected ping failure for a refused loopback port")
 	}
-
-	blocker, err := sql.Open("sqlite3", dbPath)
-	if err != nil {
-		t.Fatalf("open second connection: %v", err)
+	if strings.Contains(err.Error(), "sekret") {
+		t.Fatalf("ping error leaked the password: %v", err)
 	}
-	defer blocker.Close()
-	tx, err := blocker.Begin()
-	if err != nil {
-		t.Fatalf("begin blocker transaction: %v", err)
-	}
-	// First write on the deferred transaction acquires the write lock.
-	if _, err := tx.Exec("INSERT INTO schema_version (version) VALUES (999)"); err != nil {
-		t.Fatalf("blocker write: %v", err)
-	}
-
-	// Release the lock while the write below is contending on it.
-	time.AfterFunc(300*time.Millisecond, func() {
-		_ = tx.Commit()
-	})
-
-	err = LogVulnerabilityWithStatus("vid-busy", "busy.example.com", "SQL Injection", "poc", "no", VulnerabilityStatusCandidate, VulnerabilitySeverityUnknown, VulnEvidence{})
-	if err != nil {
-		t.Fatalf("LogVulnerabilityWithStatus must survive a contending writer, got %v", err)
-	}
-	if _, ok, err := VulnerabilityStatusByID("vid-busy"); err != nil || !ok {
-		t.Fatalf("logged row missing after retry: ok=%v err=%v", ok, err)
+	if !strings.Contains(err.Error(), "postgres://postgres@127.0.0.1:1") {
+		t.Errorf("expected redacted DSN in ping error, got %v", err)
 	}
 }

@@ -1,30 +1,39 @@
 package matrix
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/charmbracelet/log"
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/lib/pq"
 
 	"fire_starter/src/executor"
 )
 
 var (
 	dbInstance *sql.DB
-	dbPathUsed string
+	dbDSNUsed  string
 	dbMu       sync.RWMutex
 )
 
 // currentSchemaVersion is the highest schema version produced by dbMigrations.
-const currentSchemaVersion = 8
+// The Postgres port consolidated the historical SQLite migrations v1–v8 into
+// one idempotent baseline: fresh databases only (no SQLite→Postgres importer
+// exists), so a single CREATE ... IF NOT EXISTS pass replaces the old chain.
+const currentSchemaVersion = 1
+
+// schemaAdvisoryLockKey is the fixed transaction-scoped advisory-lock key
+// serializing concurrent migration runs against the same database. The value
+// is "fschema" as ASCII (0x66='f' 0x73='s' 0x63='c' 0x68='h' 0x65='e'
+// 0x6d='m' 0x61='a'), mirroring wintermute's "wmschema" pattern.
+const schemaAdvisoryLockKey int64 = 0x66736368656D61 // "fschema"
 
 // schemaQuerier is satisfied by both *sql.DB and *sql.Tx, letting schema
 // helpers run either directly or inside a migration transaction.
@@ -37,148 +46,20 @@ type schemaQuerier interface {
 // to that version. Each migration runs in its own transaction; the runner
 // records the version in schema_version within the same transaction.
 var dbMigrations = map[int]func(tx *sql.Tx) error{
-	1: migrateV1CreateTables,
-	2: migrateV2EnsureVulnColumns,
-	3: migrateV3VulnerabilityStatuses,
-	4: migrateV4DropLegacyProcessedColumn,
-	5: migrateV5CreateIndexes,
-	6: migrateV6VulnEvidence,
-	7: migrateV7TargetExecutedTools,
-	8: migrateV8TargetRichState,
+	1: migrateV1Baseline,
 }
 
-// InitDB initializes the SQLite database connection and applies pending schema
-// migrations. Calling it again with the same path returns the existing
-// connection; calling it with a different path after initialization is an
-// error.
-func InitDB(dbPath string) (*sql.DB, error) {
-	dbMu.Lock()
-	defer dbMu.Unlock()
-
-	if dbInstance != nil {
-		if dbPathUsed != dbPath {
-			return nil, fmt.Errorf("database already initialized at %q; refusing to re-initialize with %q", dbPathUsed, dbPath)
-		}
-		return dbInstance, nil
-	}
-
-	db, err := sql.Open("sqlite3", dbPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open database: %w", err)
-	}
-
-	if err := db.Ping(); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("failed to ping database: %w", err)
-	}
-
-	// Restrict the database file to owner-only permissions.
-	if err := os.Chmod(dbPath, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Warnf("failed to restrict database file permissions on %s: %v", dbPath, err)
-	}
-
-	if _, err := db.Exec("PRAGMA journal_mode=WAL;"); err != nil {
-		log.Warnf("SQLite PRAGMA journal_mode=WAL failed: %v", err)
-	}
-	if _, err := db.Exec("PRAGMA busy_timeout=30000;"); err != nil {
-		log.Warnf("SQLite PRAGMA busy_timeout=30000 failed: %v", err)
-	}
-	if _, err := db.Exec("PRAGMA synchronous=NORMAL;"); err != nil {
-		log.Warnf("SQLite PRAGMA synchronous=NORMAL failed: %v", err)
-	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-
-	if err := runMigrations(db); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-
-	dbInstance = db
-	dbPathUsed = dbPath
-	return dbInstance, nil
-}
-
-// isBusy reports whether err is an SQLite lock-contention error. The
-// mattn/go-sqlite3 driver surfaces them as plain error strings: SQLITE_BUSY
-// maps to "database is locked" and SQLITE_LOCKED to "database table is
-// locked". Matching those two driver messages (case-insensitively) keeps the
-// check precise — generic strings containing "lock" or "busy" (e.g. unrelated
-// I/O errors) must not trigger a retry.
-func isBusy(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "database is locked") ||
-		strings.Contains(msg, "database table is locked")
-}
-
-// execWithRetry runs fn up to three times, retrying only SQLite
-// lock-contention errors (see isBusy). Sleeps 250ms after the first failure
-// and 1s after the second; the callers are the single-writer agent loop, so
-// blocking sleeps are safe and give a contending process time to release its
-// lock. Exhaustion returns the last error.
-func execWithRetry(fn func() error) error {
-	var err error
-	for attempt := range 3 {
-		if attempt > 0 {
-			if attempt == 1 {
-				time.Sleep(250 * time.Millisecond)
-			} else {
-				time.Sleep(1 * time.Second)
-			}
-		}
-		err = fn()
-		if !isBusy(err) {
-			return err
-		}
-	}
-	return err
-}
-
-// runMigrations creates the schema_version bookkeeping table (if needed) and
-// applies every pending migration from dbMigrations, each in its own
-// transaction with the resulting version recorded transactionally.
-func runMigrations(db *sql.DB) error {
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);`); err != nil {
-		return fmt.Errorf("failed to create schema_version table: %w", err)
-	}
-
-	var current int
-	if err := db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_version").Scan(&current); err != nil {
-		return fmt.Errorf("failed to read schema version: %w", err)
-	}
-
-	for v := current + 1; v <= currentSchemaVersion; v++ {
-		migrate, ok := dbMigrations[v]
-		if !ok {
-			return fmt.Errorf("missing migration for schema version %d", v)
-		}
-		tx, err := db.Begin()
-		if err != nil {
-			return fmt.Errorf("failed to begin migration to schema version %d: %w", v, err)
-		}
-		if err := migrate(tx); err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("migration to schema version %d failed: %w", v, err)
-		}
-		if _, err := tx.Exec("INSERT INTO schema_version (version) VALUES (?)", v); err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("failed to record schema version %d: %w", v, err)
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("failed to commit migration to schema version %d: %w", v, err)
-		}
-	}
-	return nil
-}
-
-func migrateV1CreateTables(tx *sql.Tx) error {
+// migrateV1Baseline creates the complete post-v8 schema idempotently: the
+// five tables with all columns the historical SQLite migrations accumulated,
+// plus the three vuln indexes. Safe to re-run on any database.
+func migrateV1Baseline(tx *sql.Tx) error {
 	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS schema_version (
+			version INTEGER NOT NULL
+		);`,
 		`CREATE TABLE IF NOT EXISTS execution_log (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			date_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+			id BIGSERIAL PRIMARY KEY,
+			date_time TIMESTAMPTZ DEFAULT now(),
 			target_domain TEXT NOT NULL,
 			json_output TEXT NOT NULL
 		);`,
@@ -189,152 +70,241 @@ func migrateV1CreateTables(tx *sql.Tx) error {
 			score INTEGER NOT NULL DEFAULT 0,
 			open_ports TEXT NOT NULL DEFAULT '',
 			tokens TEXT NOT NULL DEFAULT '',
-			last_updated DATETIME DEFAULT CURRENT_TIMESTAMP
+			executed_tools TEXT NOT NULL DEFAULT '[]',
+			credentials TEXT NOT NULL DEFAULT '[]',
+			port_services TEXT NOT NULL DEFAULT '{}',
+			site_map TEXT NOT NULL DEFAULT '',
+			last_updated TIMESTAMPTZ DEFAULT now()
 		);`,
 		`CREATE TABLE IF NOT EXISTS executed_payloads (
 			payload_hash TEXT PRIMARY KEY,
 			tool_name TEXT NOT NULL,
 			target TEXT NOT NULL,
-			executed_at DATETIME DEFAULT CURRENT_TIMESTAMP
+			executed_at TIMESTAMPTZ DEFAULT now()
 		);`,
 		`CREATE TABLE IF NOT EXISTS vuln (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			id BIGSERIAL PRIMARY KEY,
 			vuln_id TEXT UNIQUE,
-			date_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+			date_time TIMESTAMPTZ DEFAULT now(),
 			target_domain TEXT NOT NULL,
 			finding TEXT NOT NULL,
 			test_code TEXT NOT NULL,
 			exploitable TEXT NOT NULL DEFAULT 'no',
 			status TEXT NOT NULL DEFAULT 'candidate',
-			severity TEXT NOT NULL DEFAULT 'unknown'
+			severity TEXT NOT NULL DEFAULT 'unknown',
+			poc_response TEXT NOT NULL DEFAULT '',
+			poc_status INTEGER NOT NULL DEFAULT 0,
+			cvss_vector TEXT NOT NULL DEFAULT '',
+			cvss_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+			attack_technique TEXT NOT NULL DEFAULT ''
 		);`,
-	}
-	for _, stmt := range stmts {
-		if _, err := tx.Exec(stmt); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func migrateV2EnsureVulnColumns(tx *sql.Tx) error {
-	if err := ensureVulnColumn(tx, "exploitable", "TEXT NOT NULL DEFAULT 'no'"); err != nil {
-		return err
-	}
-	if err := ensureVulnColumn(tx, "vuln_id", "TEXT"); err != nil {
-		return err
-	}
-	if err := ensureVulnColumn(tx, "status", "TEXT NOT NULL DEFAULT 'candidate'"); err != nil {
-		return err
-	}
-	return ensureVulnColumn(tx, "severity", "TEXT NOT NULL DEFAULT 'unknown'")
-}
-
-func migrateV3VulnerabilityStatuses(tx *sql.Tx) error {
-	if _, err := tx.Exec("UPDATE vuln SET status = 'confirmed' WHERE exploitable = 'yes' AND (status = '' OR status = 'candidate')"); err != nil {
-		return fmt.Errorf("failed to migrate confirmed vulnerability statuses: %w", err)
-	}
-	return nil
-}
-
-func migrateV4DropLegacyProcessedColumn(tx *sql.Tx) error {
-	columns, err := vulnColumnNames(tx)
-	if err != nil {
-		return err
-	}
-	if !columns["processed"] {
-		return nil
-	}
-
-	_, err = tx.Exec(`
-		CREATE TABLE vuln_new (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			vuln_id TEXT UNIQUE,
-			date_time DATETIME DEFAULT CURRENT_TIMESTAMP,
-			target_domain TEXT NOT NULL,
-			finding TEXT NOT NULL,
-			test_code TEXT NOT NULL,
-			exploitable TEXT NOT NULL DEFAULT 'no',
-			status TEXT NOT NULL DEFAULT 'candidate',
-			severity TEXT NOT NULL DEFAULT 'unknown'
-		);
-		INSERT INTO vuln_new (id, vuln_id, date_time, target_domain, finding, test_code, exploitable, status, severity)
-		SELECT id, vuln_id, date_time, target_domain, finding, test_code, exploitable, status, severity FROM vuln;
-		DROP TABLE vuln;
-		ALTER TABLE vuln_new RENAME TO vuln;
-	`)
-	if err != nil {
-		return fmt.Errorf("failed to drop legacy processed column: %w", err)
-	}
-	return nil
-}
-
-func migrateV5CreateIndexes(tx *sql.Tx) error {
-	stmts := []string{
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_vuln_id ON vuln(vuln_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_vuln_target ON vuln(target_domain);`,
 		`CREATE INDEX IF NOT EXISTS idx_vuln_status ON vuln(status);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := tx.Exec(stmt); err != nil {
-			return fmt.Errorf("failed to create vuln index: %w", err)
-		}
-	}
-	return nil
-}
-
-// migrateV6VulnEvidence adds the defensible-evidence columns: the stored PoC
-// response with its HTTP status code, the CVSS 3.1 vector and computed base
-// score, and the MITRE ATT&CK technique for the finding.
-func migrateV6VulnEvidence(tx *sql.Tx) error {
-	columns := []struct {
-		name string
-		def  string
-	}{
-		{"poc_response", "TEXT NOT NULL DEFAULT ''"},
-		{"poc_status", "INTEGER NOT NULL DEFAULT 0"},
-		{"cvss_vector", "TEXT NOT NULL DEFAULT ''"},
-		{"cvss_score", "REAL NOT NULL DEFAULT 0"},
-		{"attack_technique", "TEXT NOT NULL DEFAULT ''"},
-	}
-	for _, col := range columns {
-		if err := ensureVulnColumn(tx, col.name, col.def); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// migrateV7TargetExecutedTools persists each target's executed-tool history
-// so restored targets keep the scoring's already-executed penalty across runs.
-func migrateV7TargetExecutedTools(tx *sql.Tx) error {
-	if _, err := tx.Exec("ALTER TABLE target_state ADD COLUMN executed_tools TEXT NOT NULL DEFAULT '[]'"); err != nil {
-		return fmt.Errorf("failed to add executed_tools column to target_state: %w", err)
+// InitDB initializes the PostgreSQL connection and applies pending schema
+// migrations. An empty dsn resolves through the standard chain
+// (FIRE_STARTER_DB_URI > DATABASE_URL > DefaultDBURI). Calling it again with
+// the same resolved DSN returns the existing connection; calling it with a
+// different DSN after initialization is an error.
+func InitDB(dsn string) (*sql.DB, error) {
+	dbMu.Lock()
+	defer dbMu.Unlock()
+
+	if dsn == "" {
+		dsn = ResolveDBURI()
+	}
+	if dsn == "" {
+		return nil, fmt.Errorf("%w: no database URI resolved (set FIRE_STARTER_DB_URI or DATABASE_URL)", ErrDBNotInitialized)
+	}
+
+	// Normalize before the equality guard so identical caller input always
+	// compares identical after connect_timeout injection.
+	dsn = EnsureConnectTimeout(dsn)
+
+	if dbInstance != nil {
+		if dbDSNUsed != dsn {
+			return nil, fmt.Errorf("database already initialized at %s; refusing to re-initialize with %s", RedactDSN(dbDSNUsed), RedactDSN(dsn))
+		}
+		return dbInstance, nil
+	}
+
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open database %s: %w", RedactDSN(dsn), err)
+	}
+
+	// 10 conns/instance keeps ~8 concurrent instances under Postgres' default
+	// max_connections=100 with headroom for admin/reserved slots.
+	db.SetMaxOpenConns(10)
+	db.SetMaxIdleConns(10)
+	db.SetConnMaxLifetime(5 * time.Minute)
+
+	// Fail fast on an unreachable database instead of discovering it lazily
+	// during the first write. connect_timeout bounds the dial; this ping
+	// bounds auth+TLS on top of it.
+	pingCtx, cancelPing := context.WithTimeout(context.Background(), 10*time.Second)
+	pingErr := db.PingContext(pingCtx)
+	cancelPing()
+	if pingErr != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("failed to ping database %s: %w", RedactDSN(dsn), pingErr)
+	}
+
+	if err := runMigrations(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	dbInstance = db
+	dbDSNUsed = dsn
+	return dbInstance, nil
+}
+
+// Ping verifies the configured database is reachable without touching the
+// singleton: one-off open + ping + close. An empty dsn resolves through the
+// standard chain. Used at startup before the server binds. The returned error
+// carries the redacted DSN, never the credentials.
+func Ping(ctx context.Context, dsn string) error {
+	if dsn == "" {
+		dsn = ResolveDBURI()
+	}
+	if dsn == "" {
+		return fmt.Errorf("%w: no database URI resolved", ErrDBNotInitialized)
+	}
+	dsn = EnsureConnectTimeout(dsn)
+
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		return fmt.Errorf("failed to open database %s: %w", RedactDSN(dsn), err)
+	}
+	defer db.Close()
+
+	if err := db.PingContext(ctx); err != nil {
+		return fmt.Errorf("failed to ping database %s: %w", RedactDSN(dsn), err)
 	}
 	return nil
 }
 
-// migrateV8TargetRichState persists each target's credentials, port-service
-// banners, and site map so mid-engagement restarts can resume credential
-// chains, banner identification, and attack-surface context.
-func migrateV8TargetRichState(tx *sql.Tx) error {
-	columns := []struct {
-		name string
-		def  string
-	}{
-		{"credentials", "TEXT NOT NULL DEFAULT '[]'"},
-		{"port_services", "TEXT NOT NULL DEFAULT '{}'"},
-		{"site_map", "TEXT NOT NULL DEFAULT ''"},
+// isTransientPostgresError reports whether an error is worth retrying:
+// lib/pq SQLSTATE classes 08 (connection exception), 40 (transaction
+// rollback incl. deadlock), 53 (insufficient resources), 55 (object not in
+// prerequisite state incl. lock_not_available), and 57014 (query_canceled).
+// Non-pq errors are driver/network level and retried too.
+func isTransientPostgresError(err error) bool {
+	if err == nil {
+		return false
 	}
-	for _, col := range columns {
-		if _, err := tx.Exec("ALTER TABLE target_state ADD COLUMN " + col.name + " " + col.def); err != nil {
-			return fmt.Errorf("failed to add %s column to target_state: %w", col.name, err)
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) {
+		switch {
+		case strings.HasPrefix(string(pqErr.Code), "08"),
+			strings.HasPrefix(string(pqErr.Code), "40"),
+			strings.HasPrefix(string(pqErr.Code), "53"),
+			strings.HasPrefix(string(pqErr.Code), "55"),
+			pqErr.Code == "57014":
+			return true
+		}
+		return false
+	}
+	// Non-pq errors are driver/network level; retry.
+	return true
+}
+
+// execWithRetry runs fn up to three times, retrying only transient Postgres
+// errors (see isTransientPostgresError). Backs off 50ms then 100ms, capped at
+// 500ms; the callers are the single-writer agent loop, so blocking sleeps are
+// safe and give the server time to recover. Exhaustion returns the last error.
+func execWithRetry(fn func() error) error {
+	backoff := 50 * time.Millisecond
+	var err error
+	for attempt := 1; attempt <= 3; attempt++ {
+		err = fn()
+		if !isTransientPostgresError(err) {
+			return err
+		}
+		if attempt < 3 {
+			time.Sleep(backoff)
+			backoff *= 2
+			if backoff > 500*time.Millisecond {
+				backoff = 500 * time.Millisecond
+			}
 		}
 	}
+	return err
+}
+
+// runMigrations creates the schema_version bookkeeping table (if needed) and
+// applies every pending migration from dbMigrations, each in its own
+// transaction with the resulting version recorded transactionally. A
+// transaction-scoped advisory lock is held for the whole run so concurrent
+// initializations (same process or separate processes) cannot race on the
+// catalog. The lock transaction stays open on its own pooled connection —
+// the per-migration transactions need a second connection, so the pool must
+// allow more than one.
+func runMigrations(db *sql.DB) error {
+	lockTx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("failed to begin schema lock transaction: %w", err)
+	}
+	if _, err := lockTx.Exec("SELECT pg_advisory_xact_lock($1)", schemaAdvisoryLockKey); err != nil {
+		_ = lockTx.Rollback()
+		return fmt.Errorf("failed to acquire schema advisory lock: %w", err)
+	}
+
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);`); err != nil {
+		_ = lockTx.Rollback()
+		return fmt.Errorf("failed to create schema_version table: %w", err)
+	}
+
+	var current int
+	if err := db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_version").Scan(&current); err != nil {
+		_ = lockTx.Rollback()
+		return fmt.Errorf("failed to read schema version: %w", err)
+	}
+
+	for v := current + 1; v <= currentSchemaVersion; v++ {
+		migrate, ok := dbMigrations[v]
+		if !ok {
+			_ = lockTx.Rollback()
+			return fmt.Errorf("missing migration for schema version %d", v)
+		}
+		tx, err := db.Begin()
+		if err != nil {
+			_ = lockTx.Rollback()
+			return fmt.Errorf("failed to begin migration to schema version %d: %w", v, err)
+		}
+		if err := migrate(tx); err != nil {
+			_ = tx.Rollback()
+			_ = lockTx.Rollback()
+			return fmt.Errorf("migration to schema version %d failed: %w", v, err)
+		}
+		if _, err := tx.Exec("INSERT INTO schema_version (version) VALUES ($1)", v); err != nil {
+			_ = tx.Rollback()
+			_ = lockTx.Rollback()
+			return fmt.Errorf("failed to record schema version %d: %w", v, err)
+		}
+		if err := tx.Commit(); err != nil {
+			_ = lockTx.Rollback()
+			return fmt.Errorf("failed to commit migration to schema version %d: %w", v, err)
+		}
+	}
+
+	if err := lockTx.Commit(); err != nil {
+		return fmt.Errorf("failed to release schema advisory lock: %w", err)
+	}
 	return nil
 }
 
-// CloseDB closes the SQLite database connection if one is open.
+// CloseDB closes the database connection if one is open.
 func CloseDB() error {
 	dbMu.Lock()
 	defer dbMu.Unlock()
@@ -342,14 +312,14 @@ func CloseDB() error {
 	if dbInstance != nil {
 		err := dbInstance.Close()
 		dbInstance = nil
-		dbPathUsed = ""
+		dbDSNUsed = ""
 		return err
 	}
 	return nil
 }
 
 // ResetDBForTest closes the currently open database (if any) so tests can
-// re-initialize it with a fresh path. It is intended for test use only.
+// re-initialize it with a fresh DSN. It is intended for test use only.
 func ResetDBForTest() {
 	_ = CloseDB()
 }
@@ -369,65 +339,7 @@ func getDB() (*sql.DB, error) {
 	return dbInstance, nil
 }
 
-func vulnColumnNames(q schemaQuerier) (map[string]bool, error) {
-	rows, err := q.Query("PRAGMA table_info(vuln)")
-	if err != nil {
-		return nil, fmt.Errorf("failed to inspect vuln table schema: %w", err)
-	}
-	defer rows.Close()
-
-	columns := make(map[string]bool)
-	for rows.Next() {
-		var cid int
-		var name string
-		var colType string
-		var notnull int
-		var dfltValue sql.NullString
-		var pk int
-		if err := rows.Scan(&cid, &name, &colType, &notnull, &dfltValue, &pk); err != nil {
-			return nil, fmt.Errorf("failed to inspect vuln table schema row: %w", err)
-		}
-		columns[name] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("failed to iterate vuln table schema rows: %w", err)
-	}
-	return columns, nil
-}
-
-func ensureVulnColumn(q schemaQuerier, columnName string, columnDef string) error {
-	rows, err := q.Query("PRAGMA table_info(vuln)")
-	if err != nil {
-		return fmt.Errorf("failed to inspect vuln table schema: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var cid int
-		var name string
-		var colType string
-		var notnull int
-		var dfltValue sql.NullString
-		var pk int
-		if err := rows.Scan(&cid, &name, &colType, &notnull, &dfltValue, &pk); err != nil {
-			return fmt.Errorf("failed to inspect vuln table schema row: %w", err)
-		}
-		if name == columnName {
-			return nil
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("failed to iterate vuln table schema rows: %w", err)
-	}
-
-	_, err = q.Exec(fmt.Sprintf("ALTER TABLE vuln ADD COLUMN %s %s", columnName, columnDef))
-	if err != nil {
-		return fmt.Errorf("failed to add %s column to vuln table: %w", columnName, err)
-	}
-	return nil
-}
-
-// LogExecution writes an execution output to the SQLite database
+// LogExecution writes an execution output to the database
 func LogExecution(targetDomain string, jsonOutput string) error {
 	db, err := getDB()
 	if err != nil {
@@ -435,7 +347,7 @@ func LogExecution(targetDomain string, jsonOutput string) error {
 	}
 
 	_, err = db.Exec(
-		"INSERT INTO execution_log (date_time, target_domain, json_output) VALUES (?, ?, ?)",
+		"INSERT INTO execution_log (date_time, target_domain, json_output) VALUES ($1, $2, $3)",
 		time.Now().UTC(), targetDomain, jsonOutput,
 	)
 	return err
@@ -517,8 +429,8 @@ func NormalizeVulnerabilitySeverity(severity string) string {
 }
 
 // vulnColumns is the canonical vuln column list shared by INSERT and SELECTs.
-// Migration bodies stay verbatim (historical snapshots); this is the single
-// non-migration place to update when a column is added.
+// This is the single place to update when a column is added; the baseline
+// migration's CREATE TABLE must be kept in lockstep.
 const vulnColumns = "vuln_id, date_time, target_domain, finding, test_code, exploitable, status, severity, poc_response, poc_status, cvss_vector, cvss_score, attack_technique"
 
 func LogVulnerabilityWithStatus(vulnID string, targetDomain string, finding string, testCode string, exploitable string, status string, severity string, evidence VulnEvidence) error {
@@ -561,7 +473,7 @@ func LogVulnerabilityWithStatus(vulnID string, targetDomain string, finding stri
 	return execWithRetry(func() error {
 		_, err := db.Exec(
 			"INSERT INTO vuln ("+vulnColumns+")"+`
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		 ON CONFLICT(vuln_id) DO UPDATE SET
 			date_time = CASE WHEN vuln.status != 'candidate' AND excluded.status = 'candidate' THEN vuln.date_time ELSE excluded.date_time END,
 			target_domain = CASE WHEN vuln.status != 'candidate' AND excluded.status = 'candidate' THEN vuln.target_domain ELSE excluded.target_domain END,
@@ -630,7 +542,7 @@ func MarkVulnerabilityDisproven(vulnID string) error {
 		return err
 	}
 
-	_, err = db.Exec("UPDATE vuln SET status = 'disproven', severity = 'unknown' WHERE vuln_id = ?", vulnID)
+	_, err = db.Exec("UPDATE vuln SET status = 'disproven', severity = 'unknown' WHERE vuln_id = $1", vulnID)
 	return err
 }
 
@@ -638,30 +550,24 @@ func scanVulnRows(rows *sql.Rows) ([]VulnInfo, error) {
 	var vulns []VulnInfo
 	for rows.Next() {
 		var v VulnInfo
-		var dtStr string
+		var dt sql.NullTime
 		var vulnID sql.NullString
-		var pocStatus int
-		if err := rows.Scan(&v.ID, &vulnID, &dtStr, &v.TargetDomain, &v.Finding, &v.TestCode, &v.Exploitable, &v.Status, &v.Severity, &v.PoCResponse, &pocStatus, &v.CVSSVector, &v.CVSSScore, &v.AttackTechnique); err != nil {
+		if err := rows.Scan(&v.ID, &vulnID, &dt, &v.TargetDomain, &v.Finding, &v.TestCode, &v.Exploitable, &v.Status, &v.Severity, &v.PoCResponse, &v.PoCStatus, &v.CVSSVector, &v.CVSSScore, &v.AttackTechnique); err != nil {
 			return nil, err
 		}
-		v.PoCStatus = pocStatus
 		v.Status = NormalizeVulnerabilityStatus(v.Status)
 		v.Severity = NormalizeVulnerabilitySeverity(v.Severity)
 		if vulnID.Valid {
 			v.VulnID = vulnID.String
 		}
-
-		// Parse date_time string
-		if t, err := time.Parse("2006-01-02 15:04:05.999999999-07:00", dtStr); err == nil {
-			v.DateTime = t
-		} else if t, err := time.Parse(time.RFC3339, dtStr); err == nil {
-			v.DateTime = t
-		} else if t, err := time.Parse("2006-01-02 15:04:05", dtStr); err == nil {
-			v.DateTime = t
+		// date_time has a server default and every writer supplies it, so
+		// NULL is not expected; the now() fallback preserves the old
+		// unparsable-timestamp behavior for degenerate rows.
+		if dt.Valid {
+			v.DateTime = dt.Time
 		} else {
 			v.DateTime = time.Now()
 		}
-
 		vulns = append(vulns, v)
 	}
 	if err := rows.Err(); err != nil {
@@ -694,7 +600,7 @@ func GetVulnerabilitiesByTarget(targetDomain string) ([]VulnInfo, error) {
 	}
 	normalized := NormalizeURL(targetDomain)
 	rows, err := db.Query(
-		"SELECT id, "+vulnColumns+" FROM vuln WHERE target_domain = ? OR target_domain = ?",
+		"SELECT id, "+vulnColumns+" FROM vuln WHERE target_domain = $1 OR target_domain = $2",
 		normalized, targetDomain,
 	)
 	if err != nil {
@@ -712,7 +618,7 @@ func VulnerabilityStatusByID(vulnID string) (status string, found bool, err erro
 	if err != nil {
 		return "", false, err
 	}
-	err = db.QueryRow("SELECT status FROM vuln WHERE vuln_id = ?", vulnID).Scan(&status)
+	err = db.QueryRow("SELECT status FROM vuln WHERE vuln_id = $1", vulnID).Scan(&status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -733,7 +639,7 @@ func IsPayloadExecuted(payloadHash, target string) (bool, error) {
 		return false, err
 	}
 	var count int
-	err = db.QueryRow("SELECT COUNT(1) FROM executed_payloads WHERE payload_hash = ? AND target = ?", payloadHash, target).Scan(&count)
+	err = db.QueryRow("SELECT COUNT(1) FROM executed_payloads WHERE payload_hash = $1 AND target = $2", payloadHash, target).Scan(&count)
 	if err != nil {
 		return false, err
 	}
@@ -748,7 +654,8 @@ func RecordPayloadExecuted(payloadHash, toolName, target string) error {
 	}
 	return execWithRetry(func() error {
 		_, err := db.Exec(
-			`INSERT OR IGNORE INTO executed_payloads (payload_hash, tool_name, target, executed_at) VALUES (?, ?, ?, ?)`,
+			`INSERT INTO executed_payloads (payload_hash, tool_name, target, executed_at) VALUES ($1, $2, $3, $4)
+		 ON CONFLICT (payload_hash) DO NOTHING`,
 			payloadHash, toolName, target, time.Now().UTC(),
 		)
 		return err
@@ -769,7 +676,7 @@ type StoredTargetState struct {
 }
 
 // SaveTargetState persists target metadata, lifecycle phase, executed-tool
-// history, credentials, port-service banners, and the site map to SQLite.
+// history, credentials, port-service banners, and the site map to Postgres.
 func SaveTargetState(st StoredTargetState) error {
 	db, err := getDB()
 	if err != nil {
@@ -783,7 +690,7 @@ func SaveTargetState(st StoredTargetState) error {
 	return execWithRetry(func() error {
 		_, err := db.Exec(
 			`INSERT INTO target_state (target_domain, type, current_phase, score, open_ports, tokens, executed_tools, credentials, port_services, site_map, last_updated)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		 ON CONFLICT(target_domain) DO UPDATE SET
 			type = excluded.type,
 			current_phase = excluded.current_phase,
@@ -832,18 +739,32 @@ func SaveTargetCredentials(targetDomain string, creds []CredentialInfo) error {
 // The INSERT uses neutral stub values so a row exists for targets that have
 // no phase row yet; a later full SaveTargetState overwrites it wholesale.
 //
-// Last-writer-wins over port_services is safe: the agent orchestration loop
-// is single-goroutine (verified in the 2026-11-29 review), so AddPortService
-// — the only caller — serializes its saves.
+// Last-writer-wins over port_services is safe: the agent orchestration loop is
+// single-goroutine (verified in the 2026-11-29 review), so AddPortService —
+// the only caller — serializes its saves.
 func SaveTargetPortServices(targetDomain string, services map[int]string) error {
 	servicesBytes, _ := json.Marshal(services)
 	return upsertTargetStateColumn(targetDomain, "port_services", string(servicesBytes))
 }
 
+// targetStateJSONColumns is the fixed whitelist of target_state columns the
+// partial upserts may touch. upsertTargetStateColumn refuses any other
+// identifier: SQL identifiers cannot bind as parameters, so the Sprintf-built
+// clause must never see caller-influenced input.
+var targetStateJSONColumns = map[string]bool{
+	"executed_tools": true,
+	"credentials":    true,
+	"port_services":  true,
+}
+
 // upsertTargetStateColumn persists one JSON-encoded target_state column with
 // a neutral-stub INSERT and an ON CONFLICT update of only that column.
-// column comes solely from fixed call sites (SQL identifiers cannot bind).
+// column is validated against targetStateJSONColumns before it is spliced
+// into the statement.
 func upsertTargetStateColumn(targetDomain, column, jsonValue string) error {
+	if !targetStateJSONColumns[column] {
+		return fmt.Errorf("invalid target_state column %q", column)
+	}
 	db, err := getDB()
 	if err != nil {
 		return err
@@ -851,7 +772,7 @@ func upsertTargetStateColumn(targetDomain, column, jsonValue string) error {
 	return execWithRetry(func() error {
 		_, err := db.Exec(
 			fmt.Sprintf(`INSERT INTO target_state (target_domain, type, current_phase, score, open_ports, tokens, %s, last_updated)
-		 VALUES (?, 'url', 'reconnaissance', 0, '[]', '[]', ?, ?)
+		 VALUES ($1, 'url', 'reconnaissance', 0, '[]', '[]', $2, $3)
 		 ON CONFLICT(target_domain) DO UPDATE SET
 			%s = excluded.%s,
 			last_updated = excluded.last_updated`, column, column, column),
@@ -861,7 +782,7 @@ func upsertTargetStateColumn(targetDomain, column, jsonValue string) error {
 	})
 }
 
-// LoadTargetStates loads all persisted target states from SQLite
+// LoadTargetStates loads all persisted target states from the database
 func LoadTargetStates() ([]StoredTargetState, error) {
 	db, err := getDB()
 	if err != nil {
@@ -945,7 +866,7 @@ func ResetTargetState(targetDomain string) error {
 
 // targetKeyVariants returns the identity forms a target may be stored under:
 // exact key values and escaped LIKE prefix patterns (without the intentional
-// trailing %; pair each with `LIKE ? ESCAPE '\'`). Keys are stored verbatim
+// trailing %; pair each with `LIKE $n ESCAPE '\'`). Keys are stored verbatim
 // as payload targets, so one host can appear as a bare host
 // ("a.example.com"), an origin URL ("http://a.example.com"), or a subpage
 // URL ("http://a.example.com/login").
@@ -976,7 +897,7 @@ func targetKeyVariants(target string) (exact []string, prefixes []string) {
 
 // escapeLikePrefix escapes the SQL LIKE metacharacters % and _ (and the
 // escape character itself) so they match literally; the caller appends the
-// unescaped trailing % wildcard. Use the result with `LIKE ? ESCAPE '\'`.
+// unescaped trailing % wildcard. Use the result with `LIKE $n ESCAPE '\'`.
 func escapeLikePrefix(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -991,18 +912,22 @@ func escapeLikePrefix(s string) string {
 }
 
 // targetMatchClause builds a parameterized WHERE clause matching any of the
-// exact keys (=) or any of the LIKE prefixes. The raw target is always an
-// exact variant, so the clause is never empty.
+// exact keys (=) or any of the LIKE prefixes, with $n placeholders numbered
+// across the whole clause. The raw target is always an exact variant, so the
+// clause is never empty.
 func targetMatchClause(column string, exact, prefixes []string) (string, []any) {
 	conds := make([]string, 0, len(exact)+len(prefixes))
 	args := make([]any, 0, len(exact)+len(prefixes))
+	param := 1
 	for _, key := range exact {
-		conds = append(conds, column+" = ?")
+		conds = append(conds, fmt.Sprintf("%s = $%d", column, param))
 		args = append(args, key)
+		param++
 	}
 	for _, pattern := range prefixes {
-		conds = append(conds, column+" LIKE ? ESCAPE '\\'")
+		conds = append(conds, fmt.Sprintf("%s LIKE $%d ESCAPE '\\'", column, param))
 		args = append(args, pattern)
+		param++
 	}
 	return strings.Join(conds, " OR "), args
 }

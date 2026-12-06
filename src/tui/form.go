@@ -62,7 +62,7 @@ func newScanForm(cfg api.ScanConfig) *scanForm {
 	add("Verbose", "verbose", strconv.FormatBool(cfg.Verbose), fieldBool)
 	add("TLS Skip Verify", "tls_skip_verify", strconv.FormatBool(cfg.TLSSkipVerify), fieldBool)
 	add("OOB Public Host", "oob_public_host", cfg.OOBPublicHost, fieldText)
-	add("DB Path", "db_path", cfg.DBPath, fieldText)
+	add("DB URI", "db_uri", cfg.DBURI, fieldText)
 	add("Target Domains", "target_domains", strings.Join(cfg.TargetDomains, ","), fieldText)
 	add("IP Whitelist", "ip_whitelist", strings.Join(cfg.IPWhitelist, ","), fieldText)
 	add("Rules of Engagement", "rules_of_engagement", cfg.RulesOfEngagement, fieldText)
@@ -183,7 +183,7 @@ func (f *scanForm) config() (api.ScanConfig, error) {
 		return cfg, err
 	}
 	cfg.OOBPublicHost = get("oob_public_host")
-	cfg.DBPath = get("db_path")
+	cfg.DBURI = get("db_uri")
 	cfg.TargetDomains = getList("target_domains")
 	cfg.IPWhitelist = getList("ip_whitelist")
 	cfg.RulesOfEngagement = get("rules_of_engagement")

@@ -22,7 +22,7 @@ const FIELDS = [
   { key: 'verbose', label: 'Verbose', type: 'bool' },
   { key: 'tls_skip_verify', label: 'TLS Skip Verify', type: 'bool' },
   { key: 'oob_public_host', label: 'OOB Public Host', type: 'text' },
-  { key: 'db_path', label: 'DB Path', type: 'text' },
+  { key: 'db_uri', label: 'DB URI', type: 'text' },
   { key: 'target_domains', label: 'Target Domains', type: 'text', placeholder: 'comma separated' },
   { key: 'ip_whitelist', label: 'IP Whitelist', type: 'text', placeholder: 'comma separated' },
   { key: 'rules_of_engagement', label: 'Rules of Engagement', type: 'textarea' },
@@ -53,7 +53,7 @@ function defaultDraft() {
     verbose: !!d.verbose,
     tls_skip_verify: !!d.tls_skip_verify,
     oob_public_host: d.oob_public_host || '',
-    db_path: d.db_path || '',
+    db_uri: d.db_uri || '',
     target_domains: (d.target_domains || []).join(','),
     ip_whitelist: (d.ip_whitelist || []).join(','),
     rules_of_engagement: d.rules_of_engagement || '',
@@ -89,7 +89,7 @@ function buildConfig() {
     verbose: false,
     tls_skip_verify: false,
     oob_public_host: '',
-    db_path: '',
+    db_uri: '',
     target_domains: [],
     ip_whitelist: [],
     rules_of_engagement: '',
@@ -115,7 +115,7 @@ function buildConfig() {
   cfg.tls_skip_verify = !!draft.tls_skip_verify;
 
   cfg.oob_public_host = get('oob_public_host');
-  cfg.db_path = get('db_path');
+  cfg.db_uri = get('db_uri');
   cfg.target_domains = splitList(get('target_domains'));
   cfg.ip_whitelist = splitList(get('ip_whitelist'));
   cfg.rules_of_engagement = get('rules_of_engagement');

@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -9,18 +8,35 @@ import (
 	"fire_starter/src/matrix"
 )
 
+// requireTestDB gates a database-backed test on FIRE_STARTER_TEST_POSTGRES_DSN
+// (skipping when unset, so a plain `go test` never needs a live database) and
+// resets the shared database to an empty, fully-migrated state, mirroring
+// matrix's own db_test helper.
+func requireTestDB(t *testing.T) {
+	t.Helper()
+	dsn, ok := matrix.TestDSNFor("tui")
+	if !ok {
+		t.Skip("set FIRE_STARTER_TEST_POSTGRES_DSN to a disposable PostgreSQL instance")
+	}
+	matrix.ResetDBForTest()
+	db, err := matrix.InitDB(dsn)
+	if err != nil {
+		t.Fatalf("init db: %v", err)
+	}
+	if _, err := db.Exec(`TRUNCATE TABLE schema_version, execution_log, target_state, executed_payloads, vuln RESTART IDENTITY`); err != nil {
+		t.Fatalf("truncate tables failed: %v", err)
+	}
+	t.Cleanup(matrix.ResetDBForTest)
+}
+
 // TestParseKGFromRealWorkerEmission is the KG wire drift alarm: it builds a
 // REAL matrix.KnowledgeGraph (with a target, tokens, credentials, ports, a
-// site map and a confirmed finding row in a temp DB), emits
+// site map and a confirmed finding row in the shared test DB), emits
 // ToJSONWithoutTestCases exactly as worker.go's onKG does, runs the worker
 // parse→re-marshal path (version stamp), and finally parseKG. Bumping a
 // matrix json tag without following it in api.KGSnapshot breaks this test.
 func TestParseKGFromRealWorkerEmission(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "kg_drift.db")
-	if _, err := matrix.InitDB(dbPath); err != nil {
-		t.Fatalf("init db: %v", err)
-	}
-	t.Cleanup(func() { _ = matrix.CloseDB() })
+	requireTestDB(t)
 
 	kg := matrix.NewKnowledgeGraph()
 	defer kg.Close()

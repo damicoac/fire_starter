@@ -39,7 +39,7 @@ var (
 	insecureTLS  = flag.Bool("insecure-tls", false, "Skip TLS certificate verification (for self-signed lab endpoints only)")
 	oobHost      = flag.String("oob-host", "", "Public host[:port] of this scanner reachable by targets for out-of-band (OOB) callbacks; required for remote blind OOB testing")
 	fresh        = flag.Bool("fresh", false, "start a clean assessment: clear persisted engagement state (phase, tools, sitemap, findings) for the target before running")
-	replayPath   = flag.String("replay", "", "Path to a findings SQLite DB; re-issue stored PoC requests and report which findings still reproduce (no LLM required)")
+	replayPath   = flag.String("replay", "", "DSN of the findings Postgres database (default: FIRE_STARTER_DB_URI / DATABASE_URL / built-in default); re-issue stored PoC requests and report which findings still reproduce (no LLM required)")
 	serveMode    = flag.Bool("serve", false, "run the headless REST API server (no TUI)")
 	serveAddr    = flag.String("addr", "127.0.0.1:8765", "listen address for -serve (and the embedded API server's guard)")
 	serverURL    = flag.String("server", "", "drive a remote fire_starter API server from the TUI, e.g. http://127.0.0.1:8765")
@@ -54,7 +54,7 @@ func main() {
 
 	// Load the engagement config up front: the replay and MCP branches both
 	// need it before the run-mode block, and without -config it yields the
-	// defaults (e.g. DBPath fire_starter.db).
+	// defaults (db_uri stays empty; the DSN chain resolves at use time).
 	cfg, err := agent.LoadConfig(*configPath)
 	if err != nil {
 		log.Fatalf("Failed loading config: %v", err)
@@ -89,11 +89,12 @@ func main() {
 		defer kg.Close()
 		defer matrix.CloseDB()
 
-		// Persistence in MCP mode: initialize SQLite so vulnerability and
-		// target-state records are actually written instead of silently
-		// no-op'ing. A failure is logged but must not abort the server.
-		if _, err := matrix.InitDB(cfg.DBPath); err != nil {
-			log.Warnf("Failed to init SQLite database: %v", err)
+		// Persistence in MCP mode: initialize the findings database so
+		// vulnerability and target-state records are actually written
+		// instead of silently no-op'ing. A failure is logged but must not
+		// abort the server.
+		if _, err := matrix.InitDB(cfg.DBURI); err != nil {
+			log.Warnf("Failed to init findings database: %v", err)
 		}
 
 		decisions, err := executor.LoadDecisions()
@@ -189,6 +190,19 @@ func main() {
 	if err != nil {
 		log.Fatalf("API server: %v", err)
 	}
+
+	// Fail fast before binding/serving: with the findings store in
+	// Postgres, a server without its database would only hand out errors.
+	// Never bind the port when the DB is down.
+	dsn := matrix.ResolveDBURI()
+	pingCtx, pingCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := matrix.Ping(pingCtx, dsn); err != nil {
+		pingCancel()
+		log.Errorf("postgres unreachable: %v (dsn: %s)", err, matrix.RedactDSN(dsn))
+		log.Errorf("start the database with: scripts/start-db.sh start")
+		os.Exit(1)
+	}
+	pingCancel()
 
 	// Back-compat: -target X or a config-file target auto-starts one scan
 	// through the same API path the TUI uses. No target opens the TUI on

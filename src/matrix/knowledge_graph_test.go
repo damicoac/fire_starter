@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -184,11 +183,7 @@ func TestHostScopeTarget(t *testing.T) {
 }
 
 func TestAddTestCaseHostScopesTargetAndVulnID(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "host_scope_test.db")
-	ResetDBForTest()
-	if _, err := InitDB(dbPath); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	kg := NewKnowledgeGraph()
 	defer kg.Close()
@@ -410,14 +405,10 @@ func TestKnowledgeGraph_AddURLResolvesRelativePaths(t *testing.T) {
 }
 
 func TestAddTestCase_PhaseFiltering(t *testing.T) {
-	// Reset the singleton database instance for testing
-	_ = CloseDB()
-
-	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "test_add_testcase.db")
-	db, err := InitDB(dbPath)
+	requireTestDB(t)
+	db, err := getDB()
 	if err != nil {
-		t.Fatalf("InitDB failed: %v", err)
+		t.Fatalf("getDB failed: %v", err)
 	}
 
 	// Helper to count entries in database
@@ -834,14 +825,6 @@ func TestKnowledgeGraph_SetOnUpdateConcurrentWithMutations(t *testing.T) {
 	wg.Wait()
 }
 
-func setupTestDB(t *testing.T) {
-	t.Helper()
-	ResetDBForTest()
-	if _, err := InitDB(filepath.Join(t.TempDir(), "test_fire_starter.db")); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
-}
-
 // TestKnowledgeGraph_StructuralExtractStatusFirst pins the status-first
 // contract: only an explicit "vulnerable" status creates a vulnerability
 // record; negative trigger wording on secure/inconclusive rows must not.
@@ -882,7 +865,7 @@ func TestKnowledgeGraph_StructuralExtractStatusFirst(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			setupTestDB(t)
+			requireTestDB(t)
 			kg := NewKnowledgeGraph()
 			defer kg.Close()
 
@@ -915,7 +898,7 @@ func TestKnowledgeGraph_StructuralExtractStatusFirst(t *testing.T) {
 // informational persistence path writes a DB row with status/severity
 // informational rather than the candidate default.
 func TestKnowledgeGraph_InformationalPersistsWithStatus(t *testing.T) {
-	setupTestDB(t)
+	requireTestDB(t)
 	kg := NewKnowledgeGraph()
 	defer kg.Close()
 
@@ -971,7 +954,7 @@ func TestKnowledgeGraph_RemoveVulnerabilityPrunesExactString(t *testing.T) {
 // descriptions: a non-string detail value never becomes the description; the
 // next string field (message) is used instead.
 func TestKnowledgeGraph_StructuralExtractNonStringDetail(t *testing.T) {
-	setupTestDB(t)
+	requireTestDB(t)
 	kg := NewKnowledgeGraph()
 	defer kg.Close()
 
@@ -991,7 +974,7 @@ func TestKnowledgeGraph_StructuralExtractNonStringDetail(t *testing.T) {
 // target records its tool on the host-scoped target; no per-path target is
 // minted for later duplicate scheduling.
 func TestMarkToolExecutedHostScopesTarget(t *testing.T) {
-	setupTestDB(t)
+	requireTestDB(t)
 	kg := NewKnowledgeGraph()
 	defer kg.Close()
 
@@ -1020,7 +1003,7 @@ func TestMarkToolExecutedHostScopesTarget(t *testing.T) {
 // as "url" (generic payload touch) is re-typed "ip" by the first AddIP, its
 // discovery is scored exactly once, and repeated calls are no-ops.
 func TestAddIPAdoptsMistypedTarget(t *testing.T) {
-	setupTestDB(t)
+	requireTestDB(t)
 	kg := NewKnowledgeGraph()
 	defer kg.Close()
 
@@ -1061,7 +1044,7 @@ func TestAddIPAdoptsMistypedTarget(t *testing.T) {
 // persist at write time with neutral stub values; no phase transition is
 // ever involved.
 func TestMarkToolExecutedPersistsWithoutPhaseChange(t *testing.T) {
-	setupTestDB(t)
+	requireTestDB(t)
 	kg := NewKnowledgeGraph()
 	defer kg.Close()
 
@@ -1114,11 +1097,7 @@ func TestClonePoCsIndependent(t *testing.T) {
 }
 
 func TestAddTestCaseInformationalDoesNotClobberResolvedRow(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "info_guard.db")
-	ResetDBForTest()
-	if _, err := InitDB(dbPath); err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
+	requireTestDB(t)
 
 	kg := NewKnowledgeGraph()
 	defer kg.Close()
@@ -1214,7 +1193,7 @@ func TestScopedDumpOmitsCrossTargetSecrets(t *testing.T) {
 // never touches phase/score/ports/tokens on an existing row, and the dedup
 // early-return saves nothing new.
 func TestAddCredentialAndPortServicePersistWithoutPhaseChange(t *testing.T) {
-	setupTestDB(t)
+	requireTestDB(t)
 	kg := NewKnowledgeGraph()
 	defer kg.Close()
 
@@ -1253,7 +1232,7 @@ func TestAddCredentialAndPortServicePersistWithoutPhaseChange(t *testing.T) {
 // during a completed target's loop tail persist — the old phase gate dropped
 // them, losing them on restart.
 func TestAddTestCasePersistsDuringReportingPhase(t *testing.T) {
-	setupTestDB(t)
+	requireTestDB(t)
 	kg := NewKnowledgeGraph()
 	defer kg.Close()
 
@@ -1370,7 +1349,7 @@ func TestAddURLConfigTargetScoreFollowsHostScope(t *testing.T) {
 // AddCredential attach to the host-scoped target; no per-path target is
 // minted from the raw URL they were discovered on.
 func TestAddTokenAndCredentialHostScopeTarget(t *testing.T) {
-	setupTestDB(t)
+	requireTestDB(t)
 	kg := NewKnowledgeGraph()
 	defer kg.Close()
 
@@ -1468,7 +1447,7 @@ func TestAddVulnerabilityCanonicalDedup(t *testing.T) {
 // second AddTestCase with the same target+finding must neither append an
 // in-memory entry nor rewrite the persisted candidate row.
 func TestAddTestCaseSkipsDuplicateVulnID(t *testing.T) {
-	setupTestDB(t)
+	requireTestDB(t)
 	kg := NewKnowledgeGraph()
 	defer kg.Close()
 
@@ -1522,7 +1501,7 @@ func (m *promptCaptureModel) Generate(ctx context.Context, call fantasy.Call) (*
 // suppression: the LLM prompt lists known findings with a do-NOT-re-report
 // instruction when any exist, and omits the block for clean targets.
 func TestExtractIntelligenceSuppressesKnownFindings(t *testing.T) {
-	setupTestDB(t)
+	requireTestDB(t)
 	kg := NewKnowledgeGraph()
 	defer kg.Close()
 

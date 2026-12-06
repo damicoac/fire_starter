@@ -39,9 +39,11 @@ type ScanConfig struct {
 	IPWhitelist       []string     `json:"ip_whitelist"`
 	RulesOfEngagement string       `json:"rules_of_engagement"`
 	Credentials       []Credential `json:"credentials"`
-	// DBPath is the SQLite database file. Defaults to the CWD-relative
-	// "fire_starter.db"; packaged deployments can pin an absolute path.
-	DBPath string `json:"db_path"`
+	// DBURI is the findings database connection string (Postgres DSN).
+	// Empty is legitimate and resolves at use time via
+	// FIRE_STARTER_DB_URI, DATABASE_URL, then the built-in default
+	// (matrix.ResolveDBURI).
+	DBURI string `json:"db_uri"`
 	// TLSSkipVerify disables TLS certificate verification for scanner
 	// traffic (opt-in for self-signed lab endpoints).
 	TLSSkipVerify bool `json:"tls_skip_verify"`
@@ -81,7 +83,7 @@ func FromAgent(cfg agent.Config) ScanConfig {
 		IPWhitelist:       cfg.IPWhitelist,
 		RulesOfEngagement: cfg.RulesOfEngagement,
 		Credentials:       creds,
-		DBPath:            cfg.DBPath,
+		DBURI:             cfg.DBURI,
 		TLSSkipVerify:     cfg.TLSSkipVerify,
 		OOBPublicHost:     cfg.OOBPublicHost,
 		FreshRun:          cfg.FreshRun,
@@ -109,7 +111,7 @@ func (c ScanConfig) ToAgent() (agent.Config, error) {
 		IPWhitelist:       c.IPWhitelist,
 		RulesOfEngagement: c.RulesOfEngagement,
 		Credentials:       creds,
-		DBPath:            c.DBPath,
+		DBURI:             c.DBURI,
 		TLSSkipVerify:     c.TLSSkipVerify,
 		OOBPublicHost:     c.OOBPublicHost,
 		FreshRun:          c.FreshRun,

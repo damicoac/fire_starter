@@ -10,7 +10,7 @@ require (
 	github.com/charmbracelet/lipgloss v1.1.1-0.20250404203927-76690c660834
 	github.com/charmbracelet/log v1.0.0
 	github.com/charmbracelet/x/ansi v0.11.6
-	github.com/mattn/go-sqlite3 v1.14.45
+	github.com/lib/pq v1.10.9
 	github.com/muesli/reflow v0.3.0
 	github.com/muesli/termenv v0.16.0
 	golang.org/x/crypto v0.50.0
