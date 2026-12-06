@@ -106,11 +106,27 @@ export function mount(root) {
     if (pill) setState({ findingsStatusFilter: pill.dataset.status }, 'key:s');
   });
 
+  // Double-click-to-view-target via two rapid clicks on the same row
+  // (detected on this stable container: the tbody re-renders on selection,
+  // so the browser never synthesizes a native dblclick here).
+  let openKey = '';
+  let openAt = 0;
   refs.tbody.addEventListener('click', (ev) => {
     const tr = ev.target.closest('tr.list-row[data-i]');
     if (!tr) return;
     const row = curRows[Number(tr.dataset.i)];
-    if (row) setState({ selectedFindingKey: rowKey(row) }, 'findings:select');
+    if (!row) return;
+    const key = rowKey(row);
+    const now = Date.now();
+    if (key === openKey && now - openAt < 400) {
+      openKey = '';
+      openAt = 0;
+      setState({ selectedTargetKey: row.target, activeTab: 'targets' }, 'findings:view');
+      return;
+    }
+    openKey = key;
+    openAt = now;
+    setState({ selectedFindingKey: key }, 'findings:select');
   });
 
   detail.addEventListener('click', (ev) => {

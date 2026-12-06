@@ -195,8 +195,23 @@ export function mount(root) {
   }
   root.dataset.smMounted = '1';
 
-  // Header controls
+  // Header controls + tree pointer interactions (click-select, caret toggle).
   root.addEventListener('click', (e) => {
+    const caret = e.target.closest('.tree-row .caret');
+    if (caret) {
+      const row = caret.closest('.tree-row');
+      if (row && row.dataset.path) {
+        const host = activeTarget().target ? activeTarget().target.value : getState().selectedNodeHost;
+        setState({ selectedNodePath: row.dataset.path, selectedNodeHost: host }, 'tree:caret');
+        toggleExpand();
+      }
+      return;
+    }
+    const trow = e.target.closest('.tree-row');
+    if (trow && trow.dataset.path) {
+      setState({ selectedNodePath: trow.dataset.path }, 'tree:select');
+      return;
+    }
     const btn = e.target.closest('[data-ctl]');
     if (!btn) return;
     switch (btn.dataset.ctl) {

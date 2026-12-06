@@ -191,10 +191,27 @@ export function mount(root) {
     if (getState().targetsFilter !== v) setState({ targetsFilter: v }, 'targets:filter');
   });
 
+  // Double-click-to-open via two rapid clicks on the same row. The list
+  // re-renders (innerHTML replace) on every selection change, so the browser
+  // never synthesizes a native dblclick here — detect it on this stable
+  // container instead.
+  let openKey = '';
+  let openAt = 0;
   list.addEventListener('click', (ev) => {
     const row = ev.target.closest('.list-row[data-key]');
     if (!row) return;
     setState({ selectedTargetKey: row.dataset.key }, 'targets:select');
+    const now = Date.now();
+    if (row.dataset.key === openKey && now - openAt < 400) {
+      openKey = '';
+      openAt = 0;
+      let idx = curSorted.findIndex((t) => t.value === row.dataset.key);
+      if (idx < 0) idx = 0;
+      setState({ selectedTargetKey: row.dataset.key, sitemapTargetIdx: idx, activeTab: 'sitemap' }, 'targets:map');
+      return;
+    }
+    openKey = row.dataset.key;
+    openAt = now;
   });
 
   // Inspector content is replaced wholesale on render; delegate on the pane.

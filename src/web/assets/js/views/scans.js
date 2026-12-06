@@ -7,7 +7,7 @@ import { getState, setState } from '/js/state.js';
 import { escapeHTML, formatDuration, statusColorVar } from '/js/format.js';
 import { followScan, stopScan, deleteScan, refreshScans } from '/js/actions.js';
 
-const NO_SCANS_EMPTY = 'No scans yet — press n to configure and start one.';
+const NO_SCANS_EMPTY = 'No scans yet — click + New Scan to configure and start one.';
 const DISCONNECTED_EMPTY = '⚠ server unreachable — retrying…';
 const FILTER_EMPTY = 'No scans match the current filter.';
 
@@ -66,6 +66,11 @@ function ensureSkeleton(root) {
     '<div id="scan-list" style="flex:1;min-height:0;overflow-y:auto"></div>';
   list = root.querySelector('#scan-list');
 
+  // Double-click-to-follow via two rapid clicks on the same row (detected on
+  // this stable container: rows re-render on selection, so the browser never
+  // synthesizes a native dblclick here).
+  let openId = '';
+  let openAt = 0;
   root.addEventListener('click', (e) => {
     const actBtn = e.target.closest('[data-act]');
     if (actBtn) {
@@ -91,7 +96,18 @@ function ensureSkeleton(root) {
       return;
     }
     const row = e.target.closest('.list-row');
-    if (row && row.dataset.id) setState({ selectedScanId: row.dataset.id }, 'scan:select');
+    if (row && row.dataset.id) {
+      const now = Date.now();
+      if (row.dataset.id === openId && now - openAt < 400) {
+        openId = '';
+        openAt = 0;
+        followScan(row.dataset.id, 'scans');
+        return;
+      }
+      openId = row.dataset.id;
+      openAt = now;
+      setState({ selectedScanId: row.dataset.id }, 'scan:select');
+    }
   });
 
   root.addEventListener('input', (e) => {

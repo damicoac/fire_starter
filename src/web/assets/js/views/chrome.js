@@ -202,7 +202,8 @@ function topLine1HTML(st) {
   const targets = st.kg && st.kg.targets ? Object.keys(st.kg.targets).length : 0;
   parts.push(`<span class="top-dim">Targets ${targets}</span>`);
   parts.push(severityBadgesHTML(st.kg));
-  parts.push(serverButtonHTML(st));
+  parts.push('<span class="top-actions">' + serverButtonHTML(st) +
+    '<button class="top-help-btn" type="button" title="Help (?)">? Help</button></span>');
   return parts.join('<span class="top-sep">│</span>');
 }
 
@@ -231,7 +232,8 @@ function helpPanelHTML() {
       .join('');
     return `<div class="help-col"><h3>${escapeHTML(g.title)}</h3>${rows}</div>`;
   }).join('');
-  return `<h2>? Help — press ? or Esc to close</h2><div class="help-cols">${cols}</div>`;
+  return `<h2>? Help — press ? or Esc to close</h2><div class="help-cols">${cols}</div>` +
+    '<div class="form-actions"><button class="btn" type="button" id="help-close">Close</button></div>';
 }
 
 function connectPanelHTML() {
@@ -369,6 +371,10 @@ export function mountChrome() {
   const topLine1 = document.getElementById('top-line1');
   if (topLine1) {
     topLine1.addEventListener('click', (e) => {
+      if (e.target.closest('.top-help-btn')) {
+        setState({ activeModal: 'help' }, 'click:help');
+        return;
+      }
       if (!e.target.closest('.top-server-btn')) return;
       setState({ activeModal: 'connect' }, 'click:server');
     });
@@ -383,6 +389,16 @@ export function mountChrome() {
       if (e.target === backdrop && getState().activeModal) {
         setState({ activeModal: null }, 'click:backdrop');
       }
+    });
+  }
+
+  // Help modal panel: Close button (panel innerHTML is rebuilt per open;
+  // the panel element itself is static in index.html, so delegation survives).
+  const helpPanel = document.getElementById('modal-help-panel');
+  if (helpPanel) {
+    helpPanel.addEventListener('click', (e) => {
+      if (!e.target.closest('#help-close')) return;
+      setState({ activeModal: null }, 'click:help-close');
     });
   }
 
