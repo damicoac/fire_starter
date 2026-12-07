@@ -383,12 +383,7 @@ func (m *UserEnumeration) resolveUsernames() []string {
 // userEnumTargetDomain extracts the host (no port) of the target URL for the
 // fallback info@domain candidate; "" when the target does not parse.
 func (m *UserEnumeration) userEnumTargetDomain() string {
-	parsed, err := url.Parse(m.Target)
-	if err != nil {
-		return ""
-	}
-	host := parsed.Hostname()
-	return host
+	return ExtractTargetHost(m.Target)
 }
 
 func init() {
@@ -396,18 +391,8 @@ func init() {
 		target := PayloadString(payload, "url", "")
 		onLog(fmt.Sprintf("Starting UserEnumeration on: %s", target))
 		module := NewUserEnumeration(target)
-		if user := payload["usernames"]; user != nil {
-			if list, ok := user.([]string); ok {
-				module.usernames = list
-			} else if list, ok := user.([]any); ok {
-				names := make([]string, 0, len(list))
-				for _, item := range list {
-					if s, ok := item.(string); ok && s != "" {
-						names = append(names, s)
-					}
-				}
-				module.usernames = names
-			}
+		if names := PayloadStrings(payload, "usernames"); len(names) > 0 {
+			module.usernames = names
 		}
 		return ModuleWrapper{
 			Module: module,

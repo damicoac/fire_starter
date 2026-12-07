@@ -63,28 +63,7 @@ type sprayPair struct {
 // by cross_target_credential_testing's targets parsing). Entries are trimmed,
 // empties dropped, and the list truncated to max entries.
 func sprayListPayload(payload map[string]any, key string, max int) []string {
-	var out []string
-	add := func(s string) {
-		if s = strings.TrimSpace(s); s != "" {
-			out = append(out, s)
-		}
-	}
-	switch v := payload[key].(type) {
-	case string:
-		for _, part := range strings.Split(v, ",") {
-			add(part)
-		}
-	case []string:
-		for _, s := range v {
-			add(s)
-		}
-	case []any:
-		for _, item := range v {
-			if s, ok := item.(string); ok {
-				add(s)
-			}
-		}
-	}
+	out := PayloadStrings(payload, key)
 	if len(out) > max {
 		out = out[:max]
 	}

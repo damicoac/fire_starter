@@ -1,6 +1,8 @@
 // api.js — HTTP + SSE transport for the Fire Starter REST API.
-// Zero dependencies. baseURL may be "" for same-origin embedding.
+// Zero dependencies. Token lives in sessionStorage (never localStorage,
+// never URL query strings); baseURL may be "" for same-origin embedding.
 
+const TOKEN_KEY = 'fire_starter_token';
 const BASE_KEY = 'fire_starter_base_url';
 
 /** Normalize a user-typed server URL to origin form without trailing slash.
@@ -12,7 +14,7 @@ export function normalizeBaseURL(input) {
   return s;
 }
 
-export class ApiError extends Error {
+class ApiError extends Error {
   constructor(status, body) {
     super(body && body.error ? body.error : `HTTP ${status}`);
     this.status = status;
@@ -22,7 +24,15 @@ export class ApiError extends Error {
 
 export class ApiClient {
   constructor() {
-    this.baseURL = sessionStorage.getItem(BASE_KEY) || '';
+    this.baseURL = localStorage.getItem(BASE_KEY) || '';
+    this.token = sessionStorage.getItem(TOKEN_KEY) || '';
+    this.onAuthError = null; // (status) => void
+  }
+
+  setToken(tok) {
+    this.token = String(tok || '').trim();
+    if (this.token) sessionStorage.setItem(TOKEN_KEY, this.token);
+    else sessionStorage.removeItem(TOKEN_KEY);
   }
 
   setBaseURL(url) {
@@ -35,8 +45,14 @@ export class ApiClient {
     return this.baseURL + path;
   }
 
+  #authHeaders(extra = {}) {
+    const headers = Object.assign({}, extra);
+    if (this.token) headers['Authorization'] = 'Bearer ' + this.token;
+    return headers;
+  }
+
   async #fetchJSON(method, path, body) {
-    const headers = {};
+    const headers = this.#authHeaders();
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     let resp;
     try {
@@ -48,6 +64,11 @@ export class ApiClient {
       });
     } catch (e) {
       throw new ApiError(0, { error: 'connection failed: ' + (e && e.message ? e.message : e) });
+    }
+    if (resp.status === 401 || resp.status === 403) {
+      const err = new ApiError(resp.status, await safeJSON(resp));
+      if (this.onAuthError) this.onAuthError(resp.status);
+      throw err;
     }
     if (!resp.ok) throw new ApiError(resp.status, await safeJSON(resp));
     if (resp.status === 204) return null;
@@ -62,21 +83,8 @@ export class ApiClient {
     return this.#fetchJSON('GET', `/api/v1/scans/${encodeURIComponent(id)}`);
   }
 
-  async createScan(config) {
-    const headers = { 'Content-Type': 'application/json' };
-    let resp;
-    try {
-      resp = await fetch(this.#url('/api/v1/scans'), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(config),
-        signal: AbortSignal.timeout(10000),
-      });
-    } catch (e) {
-      throw new ApiError(0, { error: 'connection failed: ' + (e && e.message ? e.message : e) });
-    }
-    if (resp.status === 201) return resp.json();
-    throw new ApiError(resp.status, await safeJSON(resp)); // 400 {error} · 409 {error, existing_id} · 503 {error}
+  createScan(config) {
+    return this.#fetchJSON('POST', '/api/v1/scans', config);
   }
 
   async stopScan(id) {
@@ -91,10 +99,16 @@ export class ApiClient {
     let resp;
     try {
       resp = await fetch(this.#url(`/api/v1/scans/${encodeURIComponent(id)}/report`), {
+        headers: this.#authHeaders(),
         signal: AbortSignal.timeout(10000),
       });
     } catch (e) {
       return { ready: false };
+    }
+    if (resp.status === 401 || resp.status === 403) {
+      const err = new ApiError(resp.status, await safeJSON(resp));
+      if (this.onAuthError) this.onAuthError(resp.status);
+      throw err;
     }
     if (resp.status === 404) return { ready: false };
     if (!resp.ok) return { ready: false };
@@ -124,7 +138,7 @@ export class ApiClient {
       while (!stopped) {
         let resp;
         try {
-          const headers = { Accept: 'text/event-stream' };
+          const headers = this.#authHeaders({ Accept: 'text/event-stream' });
           resp = await fetch(this.#url(`/api/v1/scans/${encodeURIComponent(id)}/events`), {
             headers,
             signal: ctrl.signal,
@@ -133,6 +147,11 @@ export class ApiClient {
           if (stopped || ctrl.signal.aborted) return;
           await sleepBackoff();
           continue;
+        }
+        if (resp.status === 401 || resp.status === 403) {
+          if (resp.body) resp.body.cancel().catch(() => {});
+          if (this.onAuthError) this.onAuthError(resp.status);
+          return;
         }
         if (resp.status === 404) {
           if (resp.body) resp.body.cancel().catch(() => {});
@@ -155,11 +174,9 @@ export class ApiClient {
         });
         if (stopped || ctrl.signal.aborted) return;
         if (!ok) return; // terminal event seen: close cleanly, no reconnect
-        // Connection dropped without a terminal event: the next retry sleeps
-        // the base delay, then doubles per failed attempt until a connection
-        // delivers again (mirrors src/tui/client.go).
-        delivered = false;
-        backoffMs = 1000;
+        // Connection dropped without a terminal event: if frames arrived,
+        // reset to the base delay; otherwise double per failed attempt
+        // (mirrors src/tui/client.go).
         await sleepBackoff();
       }
     };
@@ -208,9 +225,12 @@ export class ApiClient {
     };
 
     const sleepBackoff = () => new Promise((res) => {
-      const d = delivered ? 1000 : Math.min(backoffMs, 30000);
-      if (!delivered) backoffMs = Math.min(backoffMs * 2, 30000);
-      else backoffMs = 1000;
+      if (delivered) {
+        delivered = false;
+        backoffMs = 1000;
+      }
+      const d = Math.min(backoffMs, 30000);
+      backoffMs = Math.min(backoffMs * 2, 30000);
       const timer = setTimeout(res, d);
       ctrl.signal.addEventListener('abort', () => { clearTimeout(timer); res(); }, { once: true });
     });

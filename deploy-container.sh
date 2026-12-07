@@ -1,133 +1,139 @@
 #!/usr/bin/env bash
-# deploy-container.sh — run fire_starter in an Apple `container` (container CLI, macOS).
+# deploy-container.sh — build and run the containerized fire_starter Server + Web UI
+# with PostgreSQL using Docker, Podman, or Apple `container`.
 #
-# Builds the image from the repo's Containerfile and runs the headless server
-# (-serve) with the invocation directory (or --data-dir) bind-mounted at /data,
-# so reports/ and finding exports are used in place.
+# For multi-container / cloud VM deployments, prefer `docker compose up -d`
+# (see compose.yaml and docs/deployment.md).
 #
 # Usage:
-#   ./deploy-container.sh [--data-dir DIR] [--port N] [--no-rebuild] [-- <binary args...>]
-#
-#   --data-dir DIR   host dir mounted at /data (default: the directory this
-#                    script is launched from, i.e. $PWD)
-#   --port N         host port (default 8765; container always listens on 8765)
-#   --no-rebuild     reuse the existing fire-starter:latest image
-#   -- EXTRA...      appended as fire_starter args (e.g. -- -max-scans 4)
-#
-# NOTE: the app's state lives in PostgreSQL, not in the data dir. This script
-# starts the database container first (scripts/start-db.sh, idempotent) and
-# wires the app to it via FIRE_STARTER_DB_URI. The mounted data dir holds
-# reports/ and finding exports. Legacy fire_starter.db (SQLite) is ignored.
+#   ./deploy-container.sh [--port N] [--token T] [--allow-unauthenticated] [--no-rebuild] [-- <binary args...>]
 set -euo pipefail
 
 PORT=8765
-DATA_DIR="$PWD"
+TOKEN_ARG=""
+ALLOW_UNAUTH="${FIRE_STARTER_ALLOW_UNAUTHENTICATED:-false}"
 NO_REBUILD=0
 EXTRA_ARGS=()
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --data-dir) DATA_DIR="${2:?--data-dir needs a value}"; shift 2 ;;
     --port) PORT="${2:?--port needs a value}"; shift 2 ;;
+    --token) TOKEN_ARG="${2:?--token needs a value}"; shift 2 ;;
+    --allow-unauthenticated) ALLOW_UNAUTH="true"; shift ;;
     --no-rebuild) NO_REBUILD=1; shift ;;
     --) shift; EXTRA_ARGS=("$@"); break ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
-# Preflight
-if ! command -v container >/dev/null 2>&1; then
-  echo "error: Apple 'container' CLI not found. Install it first:" >&2
-  echo "  https://github.com/apple/container (macOS 26+ / containerization)" >&2
-  exit 1
-fi
-container ls >/dev/null 2>&1 || container system start
-
-DATA_DIR="$(cd "$DATA_DIR" && pwd)"
-if [ ! -d "$DATA_DIR" ] || [ ! -w "$DATA_DIR" ]; then
-  echo "error: data dir '$DATA_DIR' must be an existing writable directory" >&2
-  exit 1
-fi
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-# Replace any previous instance
-container stop fire-starter >/dev/null 2>&1 || true
-container rm fire-starter >/dev/null 2>&1 || true
-
-# Build
-if [ "$NO_REBUILD" -eq 0 ]; then
-  container build -t fire-starter:latest "$REPO_DIR"
+# Detect container runtime: honor CONTAINER_BIN, else prefer docker, podman, container.
+CLI="${CONTAINER_BIN:-}"
+if [ -z "$CLI" ]; then
+  if command -v docker >/dev/null 2>&1; then CLI="docker"
+  elif command -v podman >/dev/null 2>&1; then CLI="podman"
+  elif command -v container >/dev/null 2>&1; then CLI="container"
+  else
+    echo "error: no container runtime found (install docker, podman, or Apple container)" >&2
+    exit 1
+  fi
 fi
 
-# LLM provider keys: forward only those present in the host env (-e KEY inherits value)
+if [ "$CLI" = "container" ]; then
+  container ls >/dev/null 2>&1 || container system start
+fi
+
+# API token: required on 0.0.0.0 unless --allow-unauthenticated is set.
+TOKEN=""
+if [ -n "$TOKEN_ARG" ]; then
+  TOKEN="$TOKEN_ARG"
+elif [ -n "${FIRE_STARTER_API_TOKEN:-}" ]; then
+  TOKEN="$FIRE_STARTER_API_TOKEN"
+elif [ "$ALLOW_UNAUTH" != "true" ]; then
+  TOKEN="$(openssl rand -hex 32)"
+  echo "generated ephemeral API token: $TOKEN"
+fi
+
+# Replace any previous instance
+"$CLI" stop fire-starter >/dev/null 2>&1 || true
+"$CLI" rm fire-starter >/dev/null 2>&1 || true
+
+# Build image
+if [ "$NO_REBUILD" -eq 0 ]; then
+  if [ "$CLI" = "container" ]; then
+    "$CLI" build -t fire-starter:latest "$REPO_DIR"
+  else
+    "$CLI" build -f "$REPO_DIR/Containerfile" -t fire-starter:latest "$REPO_DIR"
+  fi
+fi
+
+# Database: use external FIRE_STARTER_DB_URI if set, else start local Postgres container.
+DB_URI="${FIRE_STARTER_DB_URI:-}"
+DB_PASS="${DB_PASS:-${FIRE_STARTER_PG_PASSWORD:-fire_starter}}"
+if [ -z "$DB_URI" ]; then
+  PG_CONTAINER_NAME="${PG_CONTAINER_NAME:-fire-starter-postgres}"
+  DB_NAME="${DB_NAME:-fire_starter}"
+  DB_USER="${DB_USER:-postgres}"
+  DB_PORT="${DB_PORT:-${FIRE_STARTER_PG_PORT:-5433}}"
+  CONTAINER_BIN="$CLI" "$REPO_DIR/scripts/start-db.sh" start
+
+  PG_IP=""
+  if [ "$CLI" = "container" ]; then
+    PG_IP="$(container ls 2>/dev/null | awk -v n="$PG_CONTAINER_NAME" '
+      $1 == n {
+        for (i = 2; i <= NF; i++)
+          if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/) {
+            sub(/\/.*/, "", $i); print $i; exit
+          }
+      }')"
+  else
+    PG_IP="$("$CLI" inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$PG_CONTAINER_NAME" 2>/dev/null || true)"
+  fi
+  if [ -n "$PG_IP" ]; then
+    DB_URI="postgres://${DB_USER}:${DB_PASS}@${PG_IP}:5432/${DB_NAME}?sslmode=disable"
+  else
+    DB_URI="postgres://${DB_USER}:${DB_PASS}@host.docker.internal:${DB_PORT}/${DB_NAME}?sslmode=disable"
+  fi
+fi
+
 ENV_PASSTHROUGH=()
-for key in OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY; do
+for key in OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY FIRE_STARTER_DB_BACKEND FIRE_STARTER_MAX_SCANS FIRE_STARTER_OOB_HOST FIRE_STARTER_OOB_ADDR FIRE_STARTER_CORS_ORIGIN FIRE_STARTER_LOG_FORMAT FIRE_STARTER_ALLOW_CUSTOM_BASE_URL FIRE_STARTER_ALLOWED_BASE_URLS FIRE_STARTER_DENY_CIDRS FIRE_STARTER_REPORTS_DIR; do
   if [ -n "${!key:-}" ]; then
     ENV_PASSTHROUGH+=(-e "$key")
   fi
 done
-
-# Database: bring PostgreSQL up first (idempotent; honors the same
-# FIRE_STARTER_PG_* / DB_* env overrides as scripts/start-db.sh).
-PG_CONTAINER_NAME="${PG_CONTAINER_NAME:-fire-starter-postgres}"
-DB_NAME="${DB_NAME:-fire_starter}"
-DB_USER="${DB_USER:-postgres}"
-DB_PASS="${DB_PASS:-${FIRE_STARTER_PG_PASSWORD:-fire_starter}}"
-DB_PORT="${DB_PORT:-${FIRE_STARTER_PG_PORT:-5433}}"
-"$REPO_DIR/scripts/start-db.sh" start
-
-# App->DB DSN: prefer the PG container's bridge IP (container-to-container on
-# 5432); fall back to the host loopback mapping, which the app container may
-# not be able to reach.
-PG_BIN="${CONTAINER_BIN:-}"
-if [ -z "$PG_BIN" ]; then
-  if command -v container >/dev/null 2>&1; then PG_BIN="container"
-  elif command -v docker >/dev/null 2>&1; then PG_BIN="docker"
-  fi
+if [ -n "$TOKEN" ]; then
+  ENV_PASSTHROUGH+=(-e "FIRE_STARTER_API_TOKEN=$TOKEN")
 fi
-PG_IP=""
-if [ "$PG_BIN" = "container" ]; then
-  # `container ls` prints the bridge IP as a CIDR-suffixed column; take the
-  # first IPv4-looking field on this container's row (column order varies).
-  PG_IP="$(container ls 2>/dev/null | awk -v n="$PG_CONTAINER_NAME" '
-    $1 == n {
-      for (i = 2; i <= NF; i++)
-        if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/) {
-          sub(/\/.*/, "", $i); print $i; exit
-        }
-    }')"
-elif [ -n "$PG_BIN" ]; then
-  PG_IP="$("$PG_BIN" inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$PG_CONTAINER_NAME" 2>/dev/null || true)"
-fi
-if [ -n "$PG_IP" ]; then
-  DB_URI="postgres://${DB_USER}:${DB_PASS}@${PG_IP}:5432/${DB_NAME}?sslmode=disable"
-else
-  DB_URI="postgres://${DB_USER}:${DB_PASS}@127.0.0.1:${DB_PORT}/${DB_NAME}?sslmode=disable"
-  echo "warning: could not resolve the PostgreSQL container IP; using host loopback DSN ${DB_URI}" >&2
-  echo "warning: the app container may not be able to reach the host's 127.0.0.1:${DB_PORT}; scans will fail fast at startup if so" >&2
+if [ "$ALLOW_UNAUTH" = "true" ]; then
+  ENV_PASSTHROUGH+=(-e "FIRE_STARTER_ALLOW_UNAUTHENTICATED=true")
 fi
 
-container run -d --name fire-starter \
-  -p "$PORT":8765 \
-  --volume "$DATA_DIR":/data \
-  --workdir /data \
-  --uid "$(id -u)" --gid "$(id -g)" \
+SECURITY_FLAGS=()
+if [ "$CLI" != "container" ]; then
+  SECURITY_FLAGS=(--read-only --tmpfs /tmp --security-opt no-new-privileges:true)
+fi
+
+"$CLI" run -d --name fire-starter \
+  "${SECURITY_FLAGS[@]+${SECURITY_FLAGS[@]}}" \
+  -p "127.0.0.1:${PORT}:8765" \
   -e FIRE_STARTER_DB_URI="$DB_URI" \
   "${ENV_PASSTHROUGH[@]+${ENV_PASSTHROUGH[@]}}" \
-  fire-starter:latest -serve -addr 0.0.0.0:8765 "${EXTRA_ARGS[@]+${EXTRA_ARGS[@]}}"
+  fire-starter:latest -serve "${EXTRA_ARGS[@]+${EXTRA_ARGS[@]}}"
 
-# Health wait
+# Wait for /readyz (confirms both HTTP server and DB connectivity)
 ok=0
 for _ in $(seq 1 30); do
-  if curl -sf "http://localhost:$PORT/healthz" >/dev/null 2>&1; then ok=1; break; fi
+  if curl -sf "http://127.0.0.1:$PORT/readyz" >/dev/null 2>&1; then ok=1; break; fi
   sleep 1
 done
 if [ "$ok" -ne 1 ]; then
-  echo "error: container did not become healthy; logs:" >&2
-  container logs fire-starter >&2 || true
+  echo "error: container did not become ready; logs:" >&2
+  "$CLI" logs fire-starter >&2 || true
   exit 1
 fi
 
-echo "fire_starter is up: http://localhost:$PORT"
+echo "fire_starter is up (runtime: $CLI): http://127.0.0.1:$PORT"
 echo "db: ${DB_URI//$DB_PASS/******}"
-echo "logs: container logs fire-starter"
+echo "logs: $CLI logs fire-starter"

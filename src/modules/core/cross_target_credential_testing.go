@@ -28,10 +28,7 @@ type CrossTargetCredentialTesting struct {
 }
 
 // CrossTargetCredential is one username/password pair to replay.
-type CrossTargetCredential struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
-}
+type CrossTargetCredential = Credential
 
 // NewCrossTargetCredentialTesting creates the module with a redirect-capturing
 // client so 302 logins are judged on the POST response, not the redirect target.
@@ -56,13 +53,12 @@ const (
 
 // crossTargetResult is one entry of the module's result payload.
 type crossTargetResult struct {
-	Target    string   `json:"target,omitempty"`
-	Username  string   `json:"username,omitempty"`
-	Status    string   `json:"status"`
-	Finding   string   `json:"finding,omitempty"`
-	Detail    string   `json:"detail,omitempty"`
-	Cookies   []string `json:"cookies,omitempty"`
-	CookieJar []string `json:"-"` // raw name=value pairs, ingested via Cookies
+	Target   string   `json:"target,omitempty"`
+	Username string   `json:"username,omitempty"`
+	Status   string   `json:"status"`
+	Finding  string   `json:"finding,omitempty"`
+	Detail   string   `json:"detail,omitempty"`
+	Cookies  []string `json:"cookies,omitempty"`
 }
 
 func (c *CrossTargetCredentialTesting) Execute(ctx context.Context) ([]crossTargetResult, error) {
@@ -92,8 +88,12 @@ func (c *CrossTargetCredentialTesting) Execute(ctx context.Context) ([]crossTarg
 		if tested >= maxCrossTargets || len(results) >= maxCrossTargets*maxCrossCredentials {
 			break
 		}
-		targetURL := EnsureHTTPPrefix(strings.TrimSpace(target))
-		if targetURL == "" || crossTargetsEqual(targetURL, c.CurrentTarget) {
+		trimmed := strings.TrimSpace(target)
+		if trimmed == "" {
+			continue
+		}
+		targetURL := EnsureHTTPPrefix(trimmed)
+		if crossTargetsEqual(targetURL, c.CurrentTarget) {
 			continue
 		}
 
@@ -273,13 +273,12 @@ func (c *CrossTargetCredentialTesting) attemptLogin(ctx context.Context, client 
 	c.RecordFullPoC(finding, request, pocResponse, respPost.StatusCode)
 
 	return crossTargetResult{
-		Target:    targetURL,
-		Username:  cred.Username,
-		Status:    "vulnerable",
-		Finding:   finding,
-		Detail:    fmt.Sprintf("login POST returned HTTP %d with a new post-login session", respPost.StatusCode),
-		Cookies:   scopedCookies,
-		CookieJar: cookieJar,
+		Target:   targetURL,
+		Username: cred.Username,
+		Status:   "vulnerable",
+		Finding:  finding,
+		Detail:   fmt.Sprintf("login POST returned HTTP %d with a new post-login session", respPost.StatusCode),
+		Cookies:  scopedCookies,
 	}
 }
 
@@ -302,43 +301,8 @@ func init() {
 			current = PayloadString(payload, "target", "")
 		}
 
-		var targets []string
-		switch t := payload["targets"].(type) {
-		case string:
-			for _, part := range strings.Split(t, ",") {
-				if part = strings.TrimSpace(part); part != "" {
-					targets = append(targets, part)
-				}
-			}
-		case []any:
-			for _, item := range t {
-				if s, ok := item.(string); ok && s != "" {
-					targets = append(targets, s)
-				}
-			}
-		}
-
-		var credentials []CrossTargetCredential
-		if credsAny, ok := payload["credentials"].([]any); ok {
-			for _, item := range credsAny {
-				if m, ok := item.(map[string]any); ok {
-					username := PayloadString(m, "username", "")
-					password := PayloadString(m, "password", "")
-					if username != "" && password != "" {
-						credentials = append(credentials, CrossTargetCredential{Username: username, Password: password})
-					}
-				}
-			}
-		}
-		// Fall back to the single credential pair injected by the session
-		// plumbing (payload username/password) when no explicit list was given.
-		if len(credentials) == 0 {
-			username := PayloadString(payload, "username", "")
-			password := PayloadString(payload, "password", "")
-			if username != "" && password != "" {
-				credentials = append(credentials, CrossTargetCredential{Username: username, Password: password})
-			}
-		}
+		targets := PayloadStrings(payload, "targets")
+		credentials := parseCredentialsPayload(payload, true)
 
 		onLog(fmt.Sprintf("Starting cross_target_credential_testing from %s over %d target(s) with %d credential set(s)", current, len(targets), len(credentials)))
 

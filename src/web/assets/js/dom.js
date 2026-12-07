@@ -8,3 +8,22 @@ export function updateScrollPct(scrollEl, pctEl) {
   const pct = max <= 1 ? 100 : Math.min(100, Math.max(0, Math.round((scrollEl.scrollTop / max) * 100)));
   pctEl.textContent = `${pct}%`;
 }
+
+/** Synthetic double-click detector for list containers whose rows are replaced
+ * on selection (preventing native dblclick). Returns true on the second click
+ * on the same key within windowMs, resetting the latch. */
+export function createDblClickTracker(windowMs = 400) {
+  let lastKey = '';
+  let lastAt = 0;
+  return (key) => {
+    const now = Date.now();
+    if (key && key === lastKey && now - lastAt < windowMs) {
+      lastKey = '';
+      lastAt = 0;
+      return true;
+    }
+    lastKey = key;
+    lastAt = now;
+    return false;
+  };
+}

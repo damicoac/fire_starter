@@ -234,3 +234,33 @@ func assertFileContains(t *testing.T, path, needle string) {
 		t.Fatalf("%s missing %q:\n%s", path, needle, data)
 	}
 }
+
+func TestReplaySQLiteFilePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	// Even with container-style FIRE_STARTER_DB_BACKEND=postgres, passing a
+	// local .db path to RunReplay opens it via SQLite cleanly.
+	t.Setenv("FIRE_STARTER_DB_BACKEND", "postgres")
+
+	var body atomic.Value
+	body.Store("sqlite-replay-marker")
+	srv := httptestNewMutableServer(&body)
+	defer srv.Close()
+
+	dbFile := t.TempDir() + "/local_findings.db"
+	matrix.ResetDBForTest()
+	t.Cleanup(matrix.ResetDBForTest)
+	if _, err := matrix.InitDB(dbFile); err != nil {
+		t.Fatalf("InitDB sqlite file: %v", err)
+	}
+	curlCmd := "curl -X GET '" + srv.URL + "/probe'"
+	seedReplayFinding(t, "VULN-SQLITE-1", "PoC\n"+curlCmd, "sqlite-replay-marker", 200)
+	_ = matrix.CloseDB()
+
+	report, err := RunReplay(dbFile, false)
+	if err != nil {
+		t.Fatalf("RunReplay(%s): %v", dbFile, err)
+	}
+	if verdict := findReplayVerdict(report, "VULN-SQLITE-1"); verdict != ReplayVerdictUnchanged {
+		t.Fatalf("VULN-SQLITE-1 verdict = %q, want unchanged; report:\n%s", verdict, report)
+	}
+}

@@ -2,16 +2,9 @@
 // download actions, and the markdown document pane with scroll-to-top honors.
 
 import { getState, setState } from '/js/state.js';
-import { escapeHTML, renderMarkdown } from '/js/format.js';
+import { escapeHTML, renderMarkdown, scanGlyph, scanStatusFgClass } from '/js/format.js';
 import { toast } from '/js/actions.js';
 import { updateScrollPct } from '/js/dom.js';
-
-const GLYPHS = {
-  running: ['●', 'f-green'],
-  finished: ['✔', 'f-gsoft'],
-  error: ['✖', 'f-red'],
-  stopped: ['■', 'f-muted'],
-};
 
 let refs = null;
 let lastDocSig = null;
@@ -21,7 +14,8 @@ function chipHTML(s) {
   if (!s.followedScanId) return '<span class="f-muted">no scan followed</span>';
   const scan = (s.scans || []).find((sc) => sc.id === s.followedScanId) || null;
   const status = scan ? String(scan.status) : '';
-  const [glyph, cls] = GLYPHS[status] || ['●', 'f-muted'];
+  const glyph = scanGlyph(status, '●');
+  const cls = scanStatusFgClass(status);
   let html = `<span class="${cls}">${glyph}</span> <span class="f-dim">${escapeHTML(s.followedScanId)}</span>`;
   if (status) html += ` <span class="${cls}">${escapeHTML(status)}</span>`;
   if (scan && scan.target) html += ` <span class="f-muted">· ${escapeHTML(scan.target)}</span>`;

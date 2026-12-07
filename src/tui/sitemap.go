@@ -314,7 +314,7 @@ func siteWindow(n, cursor, height int) (int, int) {
 func renderNodeDetail(row siteRow, width int) string {
 	var b strings.Builder
 
-	b.WriteString(sectionTitleStyle.Foreground(lipgloss.Color("86")).Render(truncateEllipsis(row.fullPath, max(10, width-2))) + "\n\n")
+	b.WriteString(paneTitleStyle.Render(truncateEllipsis(row.fullPath, max(10, width-2))) + "\n\n")
 
 	method := row.node.Method
 	if method == "" {

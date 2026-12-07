@@ -22,7 +22,7 @@
 
 import { escapeHTML, phaseColorVar, statusBand } from './format.js';
 import { getTargetVulns } from './state.js';
-import { filterMatches, joinSitePath, sortedChildren } from './sitemap-shared.js';
+import { filterMatches, joinSitePath, sortedChildren, countDescendants } from './sitemap-shared.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const MIN_K = 0.15;
@@ -75,16 +75,6 @@ function hasSevereVulns(t, kg) {
     if (st === 'confirmed' || sev === 'critical' || sev === 'high') return true;
   }
   return false;
-}
-
-/** Count of filter-passing descendants below a raw SiteNode (node excluded). */
-function countDescendants(node, filter) {
-  let n = 0;
-  for (const [, child] of sortedChildren(node)) {
-    if (filterMatches(filter, child.status_code)) continue;
-    n += 1 + countDescendants(child, filter);
-  }
-  return n;
 }
 
 /**

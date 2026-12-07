@@ -2,7 +2,7 @@
 // registry poller and UI ticker, and owns the global keyboard router
 // (port of src/tui/keys.go + web additions v/a/0).
 
-import { getState, setState, subscribe, getSortedTargets, getAllFindings, TABS, LOG_FILTERS, FINDINGS_STATUS_CYCLE } from '/js/state.js';
+import { getState, setState, subscribe, getAllFindings, TABS, LOG_FILTERS, FINDINGS_STATUS_CYCLE } from '/js/state.js';
 import * as chrome from '/js/views/chrome.js';
 import * as scans from '/js/views/scans.js';
 import * as logs from '/js/views/logs.js';
@@ -37,6 +37,7 @@ let pollArmed = false;
 let autoFollowDone = false; // initial-load auto-follow fires at most once
 
 async function pollOnce() {
+  if (getState().authRequired) return;
   await refreshScans();
   const s = getState();
   // Initial-load ergonomics: follow the first running scan when nothing is
@@ -77,7 +78,7 @@ function armTicker() {
 
 // ── store subscription ────────────────────────────────────────────────────
 
-function renderAll(reason) {
+function renderAll() {
   chrome.renderChrome();
   chrome.renderHelpModal();
   chrome.renderConnectModal();
@@ -108,8 +109,7 @@ function moveSelection(delta) {
       break;
     }
     case 'targets': {
-      const q = (s.targetsFilter || '').toLowerCase();
-      const list = getSortedTargets(s.kg).filter((t) => !q || t.value.toLowerCase().includes(q));
+      const list = targets.filteredTargets(s);
       if (list.length === 0) return;
       let idx = list.findIndex((t) => t.value === s.selectedTargetKey);
       if (idx === -1) idx = delta > 0 ? -1 : 0;
@@ -123,11 +123,10 @@ function moveSelection(delta) {
     case 'findings': {
       const rows = getAllFindings(s.kg, s.findingsStatusFilter);
       if (rows.length === 0) return;
-      const keyOf = (r) => r.target + '\u0000' + r.finding;
-      let idx = rows.findIndex((r) => keyOf(r) === s.selectedFindingKey);
+      let idx = rows.findIndex((r) => findings.findingRowKey(r) === s.selectedFindingKey);
       if (idx === -1) idx = delta > 0 ? -1 : 0;
       idx = Math.min(Math.max(idx + delta, 0), rows.length - 1);
-      setState({ selectedFindingKey: keyOf(rows[idx]) }, 'key:move');
+      setState({ selectedFindingKey: findings.findingRowKey(rows[idx]) }, 'key:move');
       break;
     }
     default:
@@ -157,20 +156,6 @@ function cycleTab(delta) {
 function followSelectedScan() {
   const s = getState();
   if (s.selectedScanId) followScan(s.selectedScanId, s.activeTab === 'scans' ? 'scans' : '');
-}
-
-function jumpToTargetMap() {
-  const s = getState();
-  const targets = getSortedTargets(s.kg);
-  const idx = targets.findIndex((t) => t.value === s.selectedTargetKey);
-  setState({
-    activeTab: 'sitemap',
-    sitemapTargetIdx: idx >= 0 ? idx : s.sitemapTargetIdx,
-    selectedTargetKey: s.selectedTargetKey,
-    selectedNodeHost: s.selectedTargetKey,
-    selectedNodePath: '/',
-    sitemapGraphScope: 'target',
-  }, 'key:enter');
 }
 
 function jumpToTargetTab(targetValue) {
@@ -222,10 +207,10 @@ function onKeyDown(e) {
       break;
     case 'Enter':
       if (tab === 'scans') followSelectedScan();
-      else if (tab === 'targets') jumpToTargetMap();
+      else if (tab === 'targets') targets.jumpToTargetMap(s.selectedTargetKey, 'key:enter');
       else if (tab === 'findings') {
         const rows = getAllFindings(s.kg, s.findingsStatusFilter);
-        const row = rows.find((r) => r.target + '\u0000' + r.finding === s.selectedFindingKey);
+        const row = rows.find((r) => findings.findingRowKey(r) === s.selectedFindingKey);
         if (row) jumpToTargetTab(row.target);
       } else if (tab === 'sitemap') sitemap.toggleExpand();
       break;

@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -240,11 +239,7 @@ func allInWildcard(ips []string, wildcardIPs map[string]bool) bool {
 }
 
 func randomHexLabel() string {
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return ""
-	}
-	return fmt.Sprintf("%x", b)
+	return randomHexToken(8, "")
 }
 
 func (m *SubdomainAnalysis) addResult(detail, status string) {
@@ -339,23 +334,7 @@ func (m *SubdomainAnalysis) probeTakeover(ctx context.Context, sub, scheme, cnam
 }
 
 func init() {
-	RegisterModule("subdomain_analysis", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		if target == "" {
-			target = PayloadString(payload, "target", "")
-		}
-		onLog(fmt.Sprintf("Starting SubdomainAnalysis on: %s", target))
-
-		tester := NewSubdomainAnalysis(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("subdomain_analysis", "SubdomainAnalysis", NewSubdomainAnalysis)
 }
 
 // getDefaultWordlist returns a common subdomain wordlist for brute-force enumeration

@@ -299,20 +299,5 @@ func (m *PathTraversalAttack) testVector(ctx context.Context, u *url.URL, vector
 }
 
 func init() {
-	RegisterModule("path_traversal_attack", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		threads := PayloadInt(payload, "threads", 5)
-		onLog(fmt.Sprintf("Starting PathTraversalAttack on: %s", target))
-
-		tester := NewPathTraversalAttack(target)
-		tester.SetThreads(threads)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("path_traversal_attack", "PathTraversalAttack", NewPathTraversalAttack)
 }

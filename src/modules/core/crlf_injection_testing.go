@@ -93,7 +93,7 @@ func (m *CrlfInjectionTesting) testPayload(ctx context.Context, u *url.URL, payl
 	}
 	defer resp.Body.Close()
 
-	if _, _, readErr := ReadBoundedBodyWithTruncation(resp.Body, MaxResponseBodyBytes); readErr != nil {
+	if _, readErr := ReadBoundedBody(resp.Body, MaxResponseBodyBytes); readErr != nil {
 		recordProbeError(&m.Mu, &m.probeErrs, fmt.Sprintf("failed to read CRLF probe response: %v", readErr))
 		return
 	}
@@ -181,19 +181,5 @@ func (m *CrlfInjectionTesting) recordVulnerable(req *http.Request, detail string
 }
 
 func init() {
-	RegisterModule("crlf_injection_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting CrlfInjectionTesting on: %s", target))
-
-		tester := NewCrlfInjectionTesting(target)
-		tester.SetThreads(PayloadInt(payload, "threads", 5))
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("crlf_injection_testing", "CrlfInjectionTesting", NewCrlfInjectionTesting)
 }

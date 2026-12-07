@@ -2,9 +2,17 @@
 .github
 .worktrees
 .DS_Store
+.env
+.env.*
 website
 docs
+deploy
 operation
 .reports
+reports
+fire_starter
 fire_starter.db*
 fire_starter_report.md
+fire_starter_findings.*
+fire_starter_replay.md
+.fire_starter_api_token

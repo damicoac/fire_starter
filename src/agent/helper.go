@@ -100,7 +100,7 @@ func runHelperToolCalls(ctx context.Context, env *agentEnv, toolCalls []fantasy.
 	var toolResultParts []fantasy.MessagePart
 	for _, tc := range toolCalls {
 		log.Infof("Helper tool call: %s", tc.ToolName)
-		res, _ := dispatchToolCall(ctx, env, tc, origVulnID, currentTarget)
+		res := dispatchToolCall(ctx, env, tc, origVulnID, currentTarget)
 		toolResultParts = append(toolResultParts, fantasy.ToolResultPart{
 			ToolCallID: tc.ToolCallID,
 			Output:     fantasy.ToolResultOutputContentText{Text: res},

@@ -89,7 +89,7 @@ func (m *CloudStorageFuzzing) Execute(ctx context.Context) ([]CloudStorageFuzzin
 
 // recordProbeFailure tracks a probe that could not complete so an
 // all-probes-failed run can be reported instead of silently appearing clean.
-func (m *CloudStorageFuzzing) recordProbeFailure(probe storageProbe, err error) {
+func (m *CloudStorageFuzzing) recordProbeFailure(err error) {
 	m.Mu.Lock()
 	m.probeFailures++
 	m.lastProbeErr = err
@@ -99,20 +99,20 @@ func (m *CloudStorageFuzzing) recordProbeFailure(probe storageProbe, err error) 
 func (m *CloudStorageFuzzing) testProbe(ctx context.Context, probe storageProbe) {
 	req, err := http.NewRequestWithContext(ctx, "GET", probe.url, nil)
 	if err != nil {
-		m.recordProbeFailure(probe, err)
+		m.recordProbeFailure(err)
 		return
 	}
 
 	resp, err := m.Client.Do(req)
 	if err != nil {
-		m.recordProbeFailure(probe, err)
+		m.recordProbeFailure(err)
 		return
 	}
 	defer resp.Body.Close()
 
-	body, _, err := ReadBoundedBodyWithTruncation(resp.Body, MaxResponseBodyBytes)
+	body, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
 	if err != nil {
-		m.recordProbeFailure(probe, err)
+		m.recordProbeFailure(err)
 		return
 	}
 	bodyStr := string(body)

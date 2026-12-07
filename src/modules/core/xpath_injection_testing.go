@@ -50,7 +50,6 @@ func (m *XpathInjectionTesting) Execute(ctx context.Context) ([]XpathInjectionTe
 	}
 
 	stats, runErr := runMarkerInjection(ctx, m.Client, m.MaxThreads, parsedURL, markerInjectionSpec{
-		name:           "XPath injection testing",
 		payloads:       xpathPayloads,
 		isMarker:       func(body, _ string) bool { return containsXPathErrorMarker(strings.ToLower(body)) },
 		paramFallbacks: []string{"q", "search"},

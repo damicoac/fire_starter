@@ -12,7 +12,6 @@ import (
 type MemoryEntry struct {
 	ID        string            `json:"id"`
 	Content   string            `json:"content"`
-	Source    string            `json:"source"`
 	Timestamp time.Time         `json:"timestamp"`
 	Metadata  map[string]string `json:"metadata,omitempty"`
 }

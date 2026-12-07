@@ -13,21 +13,18 @@ func TestEpisodicMemory_StoreAndQuery(t *testing.T) {
 	mem.Store(matrix.MemoryEntry{
 		ID:        "mem-1",
 		Content:   "Discovered endpoint /api/v1/users returning HTTP 200 with SQL database headers",
-		Source:    "recon",
 		Timestamp: time.Now(),
 	})
 
 	mem.Store(matrix.MemoryEntry{
 		ID:        "mem-2",
 		Content:   "Found port 80 open on host 192.168.1.1 running NGINX web server",
-		Source:    "recon",
 		Timestamp: time.Now(),
 	})
 
 	mem.Store(matrix.MemoryEntry{
 		ID:        "mem-3",
 		Content:   "Vulnerability confirmed: SQL Injection on parameter id in /api/v1/users",
-		Source:    "verifier",
 		Timestamp: time.Now(),
 	})
 
@@ -85,7 +82,6 @@ func TestEpisodicMemory_QueryReturnsMetadataCopy(t *testing.T) {
 	mem.Store(matrix.MemoryEntry{
 		ID:       "mem-meta",
 		Content:  "confirmed SQL injection on /api/users",
-		Source:   "verifier",
 		Metadata: map[string]string{"tool": "sql_injection"},
 	})
 

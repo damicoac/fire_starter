@@ -15,7 +15,6 @@ type fieldKind int
 
 const (
 	fieldText fieldKind = iota
-	fieldInt
 	fieldBool
 )
 
@@ -56,7 +55,7 @@ func newScanForm(cfg api.ScanConfig) *scanForm {
 	add("Provider", "provider", cfg.Provider, fieldText)
 	add("Model", "model", cfg.Model, fieldText)
 	add("Base URL", "base_url", cfg.BaseURL, fieldText)
-	add("Max Iters", "max_iters", strconv.Itoa(cfg.MaxIters), fieldInt)
+	add("Max Iters", "max_iters", strconv.Itoa(cfg.MaxIters), fieldText)
 	add("Efficiency", "efficiency_mode", strconv.FormatBool(cfg.EfficiencyMode), fieldBool)
 	add("Fresh Run", "fresh_run", strconv.FormatBool(cfg.FreshRun), fieldBool)
 	add("Verbose", "verbose", strconv.FormatBool(cfg.Verbose), fieldBool)
@@ -201,7 +200,6 @@ func (f *scanForm) config() (api.ScanConfig, error) {
 func (f *scanForm) view(width, height int) string {
 	labelStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("250"))
 	focusedLabel := lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true)
-	muted := lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
 
 	lines := []string{paneTitleStyle.Render(" New scan"), ""}
 	for i, fld := range f.fields {
@@ -213,7 +211,7 @@ func (f *scanForm) view(width, height int) string {
 		}
 		lines = append(lines, marker+lbl+fld.input.View())
 	}
-	submit := muted.Render("  ► Start scan")
+	submit := mutedStyle.Render("  ► Start scan")
 	if f.cursor == len(f.fields) {
 		submit = focusedLabel.Render(" ▸ ► Start scan  (enter)")
 	}

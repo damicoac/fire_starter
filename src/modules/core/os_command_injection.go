@@ -441,7 +441,7 @@ func (m *OSCommandInjection) sendPayload(ctx context.Context, u *url.URL, vector
 	defer resp.Body.Close()
 
 	// Propagate read failures instead of silently judging on a partial body.
-	bodyBytes, _, readErr := ReadBoundedBodyWithTruncation(resp.Body, MaxResponseBodyBytes)
+	bodyBytes, readErr := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
 	if readErr != nil {
 		return 0, "", nil, fmt.Errorf("failed to read response body: %w", readErr)
 	}

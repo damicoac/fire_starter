@@ -1,38 +1,26 @@
 // views/findings.js — Findings tab: severity summary badges, status filter
 // pills, sortable-receive table (pre-sorted by getAllFindings), detail pane.
 
-import { getState, setState, getAllFindings, getSeverityCounts } from '/js/state.js';
-import { escapeHTML, severityColorVar, badgeHTML, severityBadgeHTML, statusBadgeHTML } from '/js/format.js';
+import { getState, setState, getAllFindings, getSeverityCounts, FINDINGS_STATUS_CYCLE } from '/js/state.js';
+import { escapeHTML, severitySummaryBadgesHTML, severityBadgeHTML, statusBadgeHTML } from '/js/format.js';
+import { createDblClickTracker } from '/js/dom.js';
 
-const STATUS_PILLS = [
-  ['', 'all'],
-  ['confirmed', 'confirmed'],
-  ['candidate', 'candidate'],
-  ['informational', 'informational'],
-  ['disproven', 'disproven'],
-];
-const SEVERITY_SUMMARY_ORDER = ['critical', 'high', 'medium', 'low', 'informational'];
+const STATUS_PILLS = FINDINGS_STATUS_CYCLE.map((st) => [st, st || 'all']);
 
 let refs = null;
 let curRows = [];      // rows backing the current table render (click lookup)
 let curSelected = null; // row object behind the current detail pane
 let lastSelectedKey = ''; // scroll-into-view only when the selection moves
 
-function rowKey(f) {
+export function findingRowKey(f) {
   return f.target + '\u0000' + f.finding;
 }
 
 function summaryHTML(kg) {
-  const counts = getSeverityCounts(kg);
-  const parts = [];
-  let total = 0;
-  for (const sev of SEVERITY_SUMMARY_ORDER) {
-    const n = counts[sev] || 0;
-    total += n;
-    if (n > 0) parts.push(badgeHTML(severityColorVar(sev), `${sev} ${n}`));
-  }
-  if (total === 0) return '<span class="f-muted">No vulnerability records yet.</span>';
-  return parts.join(' ');
+  return severitySummaryBadgesHTML(getSeverityCounts(kg), {
+    lowercase: true,
+    emptyHTML: '<span class="f-muted">No vulnerability records yet.</span>',
+  });
 }
 
 export function mount(root) {
@@ -91,26 +79,17 @@ export function mount(root) {
     if (pill) setState({ findingsStatusFilter: pill.dataset.status }, 'key:s');
   });
 
-  // Double-click-to-view-target via two rapid clicks on the same row
-  // (detected on this stable container: the tbody re-renders on selection,
-  // so the browser never synthesizes a native dblclick here).
-  let openKey = '';
-  let openAt = 0;
+  const isDblClick = createDblClickTracker();
   refs.tbody.addEventListener('click', (ev) => {
     const tr = ev.target.closest('tr.list-row[data-i]');
     if (!tr) return;
     const row = curRows[Number(tr.dataset.i)];
     if (!row) return;
-    const key = rowKey(row);
-    const now = Date.now();
-    if (key === openKey && now - openAt < 400) {
-      openKey = '';
-      openAt = 0;
+    const key = findingRowKey(row);
+    if (isDblClick(key)) {
       setState({ selectedTargetKey: row.target, activeTab: 'targets' }, 'findings:view');
       return;
     }
-    openKey = key;
-    openAt = now;
     setState({ selectedFindingKey: key }, 'findings:select');
   });
 
@@ -138,17 +117,17 @@ export function render(root) {
   const rows = (curRows = getAllFindings(s.kg, s.findingsStatusFilter));
 
   if (!s.selectedFindingKey && rows.length > 0) {
-    setState({ selectedFindingKey: rowKey(rows[0]) }, 'findings:autoselect');
+    setState({ selectedFindingKey: findingRowKey(rows[0]) }, 'findings:autoselect');
     s = getState();
   }
   const selKey = s.selectedFindingKey;
-  curSelected = rows.find((f) => rowKey(f) === selKey) || null;
+  curSelected = rows.find((f) => findingRowKey(f) === selKey) || null;
 
   const prevScroll = refs.tbody.parentElement.scrollTop;
   refs.empty.hidden = rows.length > 0;
   refs.tbody.innerHTML = rows
     .map((f, i) => {
-      const sel = rowKey(f) === selKey ? ' selected' : '';
+      const sel = findingRowKey(f) === selKey ? ' selected' : '';
       return (
         `<tr class="list-row${sel}" data-i="${i}">` +
         `<td>${severityBadgeHTML(f.severity)}</td>` +

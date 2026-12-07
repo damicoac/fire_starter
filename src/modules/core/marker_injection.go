@@ -13,7 +13,6 @@ import (
 // the fallback parameters when the URL carries no query at all), judged by a
 // payload-specific marker against a payload-free baseline.
 type markerInjectionSpec struct {
-	name     string
 	payloads []string
 
 	// isMarker reports whether a probe body carries the technique's execution
@@ -44,8 +43,6 @@ type markerInjectionSpec struct {
 type markerProbeHit struct {
 	Payload string
 	Request *http.Request
-	Status  int
-	Body    string
 }
 
 // markerInjectionStats aggregates one campaign: the baseline-absent marker
@@ -164,7 +161,7 @@ func runMarkerProbe(ctx context.Context, client *http.Client, target *url.URL, s
 	}
 
 	if spec.isMarker(body, payload) {
-		return &markerProbeHit{Payload: payload, Request: req, Status: resp.StatusCode, Body: body}, probeFailed
+		return &markerProbeHit{Payload: payload, Request: req}, probeFailed
 	}
 	return nil, probeFailed
 }

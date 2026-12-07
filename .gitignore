@@ -1,5 +1,7 @@
 .worktrees/
 .DS_Store
+.env
+.env.local
 .crush/
 .superpowers/
 .antigravitycli

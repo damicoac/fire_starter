@@ -49,18 +49,65 @@ func (e *ViolationError) Error() string {
 	return fmt.Sprintf("target-bearing value %q under key %q is outside the engagement scope", e.Value, e.Key)
 }
 
-// Guard is an immutable allow-set of IP addresses. Construct one with
-// NewGuard or NewLoopbackGuard; all methods are safe for concurrent use.
+// DefaultCloudMetadataDenyCIDRs lists cloud instance metadata and link-local
+// ranges blocked by default on non-loopback -serve deployments to prevent SSRF
+// into cloud host metadata services.
+var DefaultCloudMetadataDenyCIDRs = []string{
+	"169.254.169.254/32",
+	"169.254.0.0/16",
+	"fd00:ec2::254/128",
+	"fe80::/10",
+}
+
+// Guard is an immutable allow-set of IP addresses with an optional deny-list
+// of CIDRs that always take precedence over the allow-set. Construct one with
+// NewGuard, NewGuardWithDeny, or NewLoopbackGuard; all methods are safe for
+// concurrent use.
 type Guard struct {
 	allowedIPs   map[string]bool // canonical net.ParseIP(...).String() forms
+	denyNets     []*net.IPNet
 	loopbackOnly bool
+}
+
+// ParseCIDRs parses a slice of CIDR strings (or bare IP literals, converted to
+// /32 or /128) into *net.IPNet values, skipping invalid or empty entries.
+func ParseCIDRs(entries []string) []*net.IPNet {
+	var nets []*net.IPNet
+	for _, raw := range entries {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if _, ipNet, err := net.ParseCIDR(s); err == nil {
+			nets = append(nets, ipNet)
+			continue
+		}
+		if ip := net.ParseIP(s); ip != nil {
+			bits := 128
+			if ip4 := ip.To4(); ip4 != nil {
+				ip = ip4
+				bits = 32
+			}
+			nets = append(nets, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+		}
+	}
+	return nets
 }
 
 // NewGuard builds a guard whose allow-set is the canonical forms of the
 // given IP strings. Unparseable entries are skipped — they contribute
 // nothing and cannot widen the scope.
 func NewGuard(allowedIPs []string) *Guard {
-	g := &Guard{allowedIPs: make(map[string]bool, len(allowedIPs))}
+	return NewGuardWithDeny(allowedIPs, nil)
+}
+
+// NewGuardWithDeny builds a guard with both an allow-set and CIDR deny-list.
+// Denied ranges are rejected even if explicitly listed in allowedIPs.
+func NewGuardWithDeny(allowedIPs []string, denyCIDRs []string) *Guard {
+	g := &Guard{
+		allowedIPs: make(map[string]bool, len(allowedIPs)),
+		denyNets:   ParseCIDRs(denyCIDRs),
+	}
 	for _, entry := range allowedIPs {
 		if parsed := net.ParseIP(strings.TrimSpace(entry)); parsed != nil {
 			g.allowedIPs[parsed.String()] = true
@@ -78,7 +125,7 @@ func NewLoopbackGuard() *Guard {
 }
 
 // AllowIP reports whether the IP literal is in scope. Unparseable input is
-// never allowed; a nil Guard allows nothing.
+// never allowed; a nil Guard allows nothing; denied CIDRs always lose.
 func (g *Guard) AllowIP(ip string) bool {
 	if g == nil {
 		return false
@@ -86,6 +133,11 @@ func (g *Guard) AllowIP(ip string) bool {
 	parsed := net.ParseIP(strings.TrimSpace(ip))
 	if parsed == nil {
 		return false
+	}
+	for _, dn := range g.denyNets {
+		if dn.Contains(parsed) {
+			return false
+		}
 	}
 	if g.loopbackOnly {
 		return parsed.IsLoopback()

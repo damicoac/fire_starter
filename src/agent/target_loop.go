@@ -24,9 +24,9 @@ func compactHistory(history []fantasy.Message, maxRecentMessages int) []fantasy.
 	var header []fantasy.Message
 	var intermediate []fantasy.Message
 
-	if len(history) > 0 && history[0].Role == "system" {
+	if history[0].Role == "system" {
 		header = append(header, history[0])
-		if len(history) > 1 && history[1].Role == "user" {
+		if history[1].Role == "user" {
 			header = append(header, history[1])
 			intermediate = history[2:]
 		} else {
@@ -205,7 +205,7 @@ func efficiencySuffix(cfg Config) string {
 // rankTools filters the executor's technique tools to those applicable to the
 // target's current phase, scores them, dedupes by name keeping the best score,
 // then randomizes ties and sorts descending.
-func rankTools(env *agentEnv, targetObj *matrix.Target, snapshot matrix.KnowledgeSnapshot, httpRequestState *httpRequestGateState) []scoredTool {
+func rankTools(env *agentEnv, targetObj *matrix.Target, httpRequestState *httpRequestGateState) []scoredTool {
 	scored := make([]scoredTool, 0)
 	if targetObj == nil {
 		return scored
@@ -213,7 +213,7 @@ func rankTools(env *agentEnv, targetObj *matrix.Target, snapshot matrix.Knowledg
 	for _, t := range env.executor.Tools() {
 		toolStage := matrix.Phase(t.Phase)
 		if toolStage == targetObj.CurrentPhase || toolStage == matrix.PhaseReconnaissance || t.Name == "decision_http_request" {
-			st := scoreTool(t, targetObj, snapshot, httpRequestState)
+			st := scoreTool(t, targetObj, httpRequestState)
 			if st.Score >= 0 {
 				scored = append(scored, st)
 			}
@@ -519,7 +519,7 @@ func splitSubmitToolCall(toolCalls []fantasy.ToolCallContent) (*fantasy.ToolCall
 // it. The caller passes the decision it already computed for this iteration's
 // snapshot, so no fresh snapshot is taken on the submit turn. It reports
 // whether the target loop should stop.
-func handleSubmitToolCall(ctx context.Context, env *agentEnv, currentTarget string, tc fantasy.ToolCallContent, canComplete bool, blockReason string) (bool, string) {
+func handleSubmitToolCall(env *agentEnv, currentTarget string, tc fantasy.ToolCallContent, canComplete bool, blockReason string) (bool, string) {
 	selectedPhase := matrix.PhaseReconnaissance
 	if stage, ok := env.toolStageByName[tc.ToolName]; ok {
 		selectedPhase = stage
@@ -558,7 +558,7 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 		*env.globalIters++
 
 		targetObj := currentTargetObject(env, currentTarget)
-		techniqueTools := selectTopTools(env, rankTools(env, targetObj, snapshot, env.httpRequestState))
+		techniqueTools := selectTopTools(env, rankTools(env, targetObj, env.httpRequestState))
 
 		canCompleteNow, submitReason := canCompleteTarget(snapshot, currentTarget, env.cfg.EfficiencyMode)
 		log.Debugf("Phase controls: can_complete=%t reason=%s", canCompleteNow, submitReason)
@@ -579,9 +579,7 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 			if consecutiveLLMErrors >= 5 {
 				return fmt.Errorf("exceeded maximum consecutive LLM errors (5): %w", err)
 			}
-			if env.globalIters != nil {
-				*env.globalIters--
-			}
+			*env.globalIters--
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -613,7 +611,7 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 			})
 		}
 		for _, tc := range otherTcs {
-			res, _ := dispatchToolCall(ctx, env, tc, "", currentTarget)
+			res := dispatchToolCall(ctx, env, tc, "", currentTarget)
 			toolResultParts = append(toolResultParts, fantasy.ToolResultPart{
 				ToolCallID: tc.ToolCallID,
 				Output:     fantasy.ToolResultOutputContentText{Text: res},
@@ -621,7 +619,7 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 		}
 
 		if submitTc != nil {
-			completed, blockReason := handleSubmitToolCall(ctx, env, currentTarget, *submitTc, canCompleteNow, submitReason)
+			completed, blockReason := handleSubmitToolCall(env, currentTarget, *submitTc, canCompleteNow, submitReason)
 			if completed {
 				return nil
 			}
@@ -631,12 +629,10 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 			})
 		}
 
-		if len(toolResultParts) > 0 {
-			history = append(history, fantasy.Message{
-				Role:    "tool",
-				Content: toolResultParts,
-			})
-		}
+		history = append(history, fantasy.Message{
+			Role:    "tool",
+			Content: toolResultParts,
+		})
 	}
 
 	log.Warnf("Target agent for %s reached MaxIters (%d) without completing.", currentTarget, env.cfg.MaxIters)

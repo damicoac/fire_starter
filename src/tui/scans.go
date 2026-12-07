@@ -92,9 +92,7 @@ func scanListRow(item list.Item) (string, bool) {
 }
 
 func scanListHeader(width int) string {
-	title := paneTitleStyle.Render(" Scans")
-	legend := mutedStyle.Render(" n new · enter follow · x stop · d delete · r refresh · / filter")
-	return truncateEllipsis(title, width) + "\n" + truncateEllipsis(legend, width)
+	return listHeader(" Scans", " n new · enter follow · x stop · d delete · r refresh · / filter", width)
 }
 
 // updateScansList replaces the registry (and rows), keeping the highlighted

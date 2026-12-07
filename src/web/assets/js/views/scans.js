@@ -4,8 +4,9 @@
 // rendered signature (ids/statuses/durations/selection) changes.
 
 import { getState, setState } from '/js/state.js';
-import { escapeHTML, formatDuration, statusColorVar } from '/js/format.js';
+import { escapeHTML, formatDuration, scanGlyph, scanStatusColorVar } from '/js/format.js';
 import { followScan, stopScan, deleteScan, refreshScans } from '/js/actions.js';
+import { createDblClickTracker } from '/js/dom.js';
 
 const NO_SCANS_EMPTY = 'No scans yet — click + New Scan to configure and start one.';
 const DISCONNECTED_EMPTY = '⚠ server unreachable — retrying…';
@@ -14,17 +15,7 @@ const FILTER_EMPTY = 'No scans match the current filter.';
 let lastRoot = null;   // active .tab-view root (for focusFilter from the key router)
 let prevSig = null;    // rendered signature of the list (null = force render)
 
-// ── row helpers (ports of scanGlyph / scanStatusColor / scanElapsed) ───────
-
-function glyphOf(status) {
-  switch (status) {
-    case 'running': return '●';
-    case 'finished': return '✔';
-    case 'error': return '✖';
-    case 'stopped': return '■';
-    default: return '·';
-  }
-}
+// ── row helpers ────────────────────────────────────────────────────────────
 
 /** Elapsed (running) or total (terminal) duration string, '' when unknown.
  * Shared by the Scans rows and the top-bar status line (chrome.js). */
@@ -64,15 +55,10 @@ function ensureSkeleton(root) {
       '<button class="btn" id="scan-refresh">Refresh</button>' +
       '<input class="filter-input" id="scan-filter" placeholder="filter (id or target)" autocomplete="off" spellcheck="false">' +
     '</div>' +
-    '<div class="scan-error" data-msg="" hidden></div>' +
     '<div id="scan-list" style="flex:1;min-height:0;overflow-y:auto"></div>';
   list = root.querySelector('#scan-list');
 
-  // Double-click-to-follow via two rapid clicks on the same row (detected on
-  // this stable container: rows re-render on selection, so the browser never
-  // synthesizes a native dblclick here).
-  let openId = '';
-  let openAt = 0;
+  const isDblClick = createDblClickTracker();
   root.addEventListener('click', (e) => {
     const actBtn = e.target.closest('[data-act]');
     if (actBtn) {
@@ -93,21 +79,12 @@ function ensureSkeleton(root) {
       refreshScans();
       return;
     }
-    if (e.target.closest('.error-dismiss')) {
-      setState({ statusBanner: '' }, 'scan:dismiss-error');
-      return;
-    }
     const row = e.target.closest('.list-row');
     if (row && row.dataset.id) {
-      const now = Date.now();
-      if (row.dataset.id === openId && now - openAt < 400) {
-        openId = '';
-        openAt = 0;
+      if (isDblClick(row.dataset.id)) {
         followScan(row.dataset.id, 'scans');
         return;
       }
-      openId = row.dataset.id;
-      openAt = now;
       setState({ selectedScanId: row.dataset.id }, 'scan:select');
     }
   });
@@ -124,14 +101,14 @@ function ensureSkeleton(root) {
 
 function rowHTML(sc, now, s) {
   const status = sc.status || '';
-  const color = statusColorVar(status) || '--fg-muted';
+  const color = scanStatusColorVar(status);
   const target = sc.target || '(no target)';
   const dur = scanElapsedText(sc, now);
   const sel = sc.id === s.selectedScanId ? ' selected' : '';
   const running = status === 'running';
   return (
     `<div class="list-row${sel}" data-id="${escapeHTML(sc.id || '')}">` +
-      `<span style="color:var(${color})">${glyphOf(status)}</span>` +
+      `<span style="color:var(${color})">${scanGlyph(status)}</span>` +
       `<span class="f-muted">${escapeHTML(sc.id || '')}</span>` +
       `<span style="color:var(${color})">${escapeHTML(status)}</span>` +
       `<span style="overflow:hidden;text-overflow:ellipsis">${escapeHTML(target)}</span>` +
@@ -155,23 +132,6 @@ function listHTML(list, now, s) {
   return list.map((sc) => rowHTML(sc, now, s)).join('');
 }
 
-function syncErrorSlot(root, s) {
-  const slot = root.querySelector('.scan-error');
-  if (!slot) return;
-  const msg = s.statusBanner || '';
-  if ((slot.dataset.msg || '') === msg) return;
-  slot.dataset.msg = msg;
-  if (!msg) {
-    slot.hidden = true;
-    slot.innerHTML = '';
-    return;
-  }
-  slot.hidden = false;
-  slot.innerHTML =
-    `<div class="error-banner">${escapeHTML(msg)}` +
-    '<button class="btn error-dismiss">dismiss</button></div>';
-}
-
 function syncFilterInput(root, s) {
   const input = root.querySelector('#scan-filter');
   const want = s.scansFilter || '';
@@ -190,7 +150,6 @@ export function render(root) {
   if (!listEl || !root) return;
   const s = getState();
 
-  syncErrorSlot(root, s);
   syncFilterInput(root, s);
 
   const list = filteredScans(s);

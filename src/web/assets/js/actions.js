@@ -2,11 +2,18 @@
 // network operations. Views import these; app.js orchestrates pollers/keys
 // on top. Keeps views free of transport concerns and import cycles.
 
-import { ApiClient, normalizeBaseURL } from './api.js';
+import { ApiClient } from './api.js';
 import { getState, setState, appendLogs } from './state.js';
 
 let api = new ApiClient();
 let stopStream = null; // abort fn of the live SSE stream
+
+api.onAuthError = () => {
+  const s = getState();
+  if (!s.authRequired || s.activeModal !== 'connect') {
+    setState({ authRequired: true, activeModal: 'connect' }, 'auth');
+  }
+};
 
 export function getApi() {
   return api;
@@ -48,10 +55,8 @@ export function followScan(id, fromTab = '') {
     followedScanId: id,
     selectedScanId: id,
     streamGen: gen,
-    streamError: '',
     finishedReportLine: '',
     reportMD: '',
-    reportMissed: false,
     reportLoading: false,
     reportScrollTopPending: false,
     allLogs: [],
@@ -63,7 +68,7 @@ export function followScan(id, fromTab = '') {
   stopStream = api.streamScan(id, gen, {
     onReset: (g) => {
       if (g !== getState().streamGen) return;
-      setState({ allLogs: [], kg: null, finishedReportLine: '', reportMD: '', reportMissed: false, streamError: '' }, 'sse');
+      setState({ allLogs: [], kg: null, finishedReportLine: '', reportMD: '' }, 'sse');
     },
     onLog: (g, entry) => {
       if (g !== getState().streamGen) return;
@@ -80,14 +85,14 @@ export function followScan(id, fromTab = '') {
     },
     onError: (g, error) => {
       if (g !== getState().streamGen) return;
-      setState({ streamError: error, finishedReportLine: '✖ ' + error }, 'sse');
+      setState({ finishedReportLine: '✖ ' + error }, 'sse');
     },
     onStopped: (g) => {
       if (g !== getState().streamGen) return;
       setState({ finishedReportLine: '■ scan stopped' }, 'sse');
     },
     onTerminalError: (msg) => {
-      setState({ streamError: msg }, 'sse');
+      setState({ finishedReportLine: '✖ ' + msg }, 'sse');
     },
   });
 
@@ -111,11 +116,11 @@ export async function loadReport(id) {
   try {
     const r = await api.getReport(id);
     if (getState().followedScanId !== id) return;
-    setState({ reportLoading: false, reportMD: r.ready ? r.markdown : '', reportMissed: !r.ready }, 'report');
+    setState({ reportLoading: false, reportMD: r.ready ? r.markdown : '' }, 'report');
   } catch (e) {
     // 0 = transport failure. Never leave reportLoading stuck, and never
     // reject: callers are fire-and-forget (SSE finished, report-tab activation).
-    if (getState().followedScanId === id) setState({ reportLoading: false, reportMissed: true }, 'report');
+    if (getState().followedScanId === id) setState({ reportLoading: false }, 'report');
   }
 }
 
@@ -163,10 +168,12 @@ export async function testConnect() {
   try {
     await api.listScans();
   } catch (e) {
+    const statusEl = document.getElementById('connect-status');
+    if (statusEl) statusEl.textContent = e && e.message ? e.message : String(e);
     toast(e.message || String(e), true);
     throw e;
   }
-  setState({ connDown: false, activeModal: null }, 'connect');
+  setState({ connDown: false, authRequired: false, activeModal: null }, 'connect');
   toast('Connected');
   await refreshScans();
   return true;
@@ -177,5 +184,3 @@ export function abortStream() {
   if (stopStream) stopStream();
   stopStream = null;
 }
-
-export { normalizeBaseURL };

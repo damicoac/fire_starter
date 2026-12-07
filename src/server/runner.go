@@ -25,13 +25,29 @@ type scanRunner interface {
 	start(ctx context.Context, cfg agent.Config, emit func(api.WorkerEvent)) (io.Closer, error)
 }
 
+type workerContextKey int
+
+const (
+	ctxKeyScanID workerContextKey = iota
+	ctxKeyExtraEnv
+)
+
+func withWorkerEnv(ctx context.Context, scanID string, extraEnv []string) context.Context {
+	ctx = context.WithValue(ctx, ctxKeyScanID, scanID)
+	if len(extraEnv) > 0 {
+		ctx = context.WithValue(ctx, ctxKeyExtraEnv, extraEnv)
+	}
+	return ctx
+}
+
 // subprocessRunner runs the worker subprocess of the server's own binary.
-// The worker inherits the server's CWD (decision files, report paths).
+// The worker inherits the server's CWD and receives FIRE_STARTER_SCAN_ID and
+// any OOB broker / egress policy env vars from the server context.
 type subprocessRunner struct {
 	self string
 }
 
-func (r subprocessRunner) start(_ context.Context, cfg agent.Config, emit func(api.WorkerEvent)) (io.Closer, error) {
+func (r subprocessRunner) start(ctx context.Context, cfg agent.Config, emit func(api.WorkerEvent)) (io.Closer, error) {
 	cfgJSON, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("marshal config: %w", err)
@@ -52,6 +68,14 @@ func (r subprocessRunner) start(_ context.Context, cfg agent.Config, emit func(a
 	}
 
 	cmd := exec.Command(r.self, "-scan-worker", "-config", tmpPath)
+	env := os.Environ()
+	if scanID, ok := ctx.Value(ctxKeyScanID).(string); ok && scanID != "" {
+		env = append(env, "FIRE_STARTER_SCAN_ID="+scanID)
+	}
+	if extraEnv, ok := ctx.Value(ctxKeyExtraEnv).([]string); ok && len(extraEnv) > 0 {
+		env = append(env, extraEnv...)
+	}
+	cmd.Env = env
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		os.Remove(tmpPath)
@@ -66,7 +90,7 @@ func (r subprocessRunner) start(_ context.Context, cfg agent.Config, emit func(a
 	}
 
 	waitDone := make(chan struct{})
-	stopper := &processStopper{cmd: cmd, tmpPath: tmpPath, waitDone: waitDone}
+	stopper := &processStopper{cmd: cmd, waitDone: waitDone}
 
 	go func() {
 		defer close(waitDone)
@@ -124,7 +148,6 @@ func stdoutFailureDetail(scanErr error, waitErr error, ps *os.ProcessState) stri
 // processStopper stops the worker: SIGTERM, stopGrace to exit, then SIGKILL.
 type processStopper struct {
 	cmd      *exec.Cmd
-	tmpPath  string
 	waitDone chan struct{} // closed by the stdout monitor after Wait
 	once     sync.Once
 }

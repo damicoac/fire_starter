@@ -2,7 +2,7 @@
 // Zero dependencies. Views read via getState()/selectors and mutate only
 // through setState(patch, reason); every mutation notifies subscribers.
 
-import { SEVERITY_RANK, severityRankOf } from './format.js';
+import { severityRankOf } from './format.js';
 
 // DEFAULT_SCAN_CONFIG mirrors api.DefaultScanConfig() verbatim (src/web/web_test.go
 // drifts this literal against the Go defaults — keep both in lockstep).
@@ -27,7 +27,7 @@ export const DEFAULT_SCAN_CONFIG = {
 
 export const TABS = ['scans', 'logs', 'targets', 'sitemap', 'findings', 'report'];
 
-export const LOG_CAP = 2000;
+const LOG_CAP = 2000;
 export const LOG_FILTERS = ['', 'tools', 'chat', 'errors'];
 
 export const SITEMAP_FILTERS = ['all', 'no3xx', 'no4xx'];
@@ -35,10 +35,12 @@ export const SITEMAP_FILTERS = ['all', 'no3xx', 'no4xx'];
 export const FINDINGS_STATUS_CYCLE = ['', 'confirmed', 'candidate', 'informational', 'disproven'];
 
 const initialState = {
+  // Navigation
+  activeTab: 'scans',
+
   // Connection
-  baseURL: '',            // '' = same-origin
+  authRequired: false,    // true after 401/403 until token succeeds
   connDown: false,        // last registry poll failed
-  statusBanner: '',       // transient global message ("" hides)
 
   // Scans
   scans: [],
@@ -46,7 +48,6 @@ const initialState = {
   selectedScanId: '',     // highlighted row in the Scans tab
   followedScanId: '',     // scan whose SSE stream we consume
   streamGen: 0,
-  streamError: '',
   finishedReportLine: '', // the finished event's one-line report summary
 
   // Logs
@@ -78,7 +79,6 @@ const initialState = {
 
   // Report
   reportMD: '',
-  reportMissed: false,
   reportLoading: false,
   reportScrollTopPending: false,
 
@@ -204,5 +204,3 @@ export function getPhaseCounts(kg) {
   }
   return counts;
 }
-
-export { SEVERITY_RANK };

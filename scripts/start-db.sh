@@ -24,7 +24,7 @@ DB_USER="${DB_USER:-postgres}"
 DB_PASS="${DB_PASS:-${FIRE_STARTER_PG_PASSWORD:-fire_starter}}"
 DB_PORT="${DB_PORT:-${FIRE_STARTER_PG_PORT:-5433}}"
 
-# Determine container CLI binary: Apple Container ('container') or Docker ('docker')
+# Determine container CLI binary: Apple Container ('container'), Docker ('docker'), or Podman ('podman')
 find_container_cli() {
     if [ -n "${CONTAINER_BIN:-}" ] && command -v "$CONTAINER_BIN" >/dev/null 2>&1; then
         echo "$CONTAINER_BIN"
@@ -36,6 +36,10 @@ find_container_cli() {
     fi
     if command -v docker >/dev/null 2>&1; then
         echo "docker"
+        return 0
+    fi
+    if command -v podman >/dev/null 2>&1; then
+        echo "podman"
         return 0
     fi
     echo ""
@@ -57,8 +61,8 @@ error() { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 
 check_prerequisites() {
     if [ -z "$CLI" ]; then
-        error "Neither Apple Container ('container') nor Docker ('docker') found in PATH."
-        error "Please install Apple Containers (https://github.com/apple/container) or Docker."
+        error "No supported container runtime ('container', 'docker', or 'podman') found in PATH."
+        error "Please install Apple Containers (https://github.com/apple/container), Docker, or Podman."
         exit 1
     fi
     info "Using container runtime: ${CLI}"
@@ -73,9 +77,9 @@ ensure_runtime_active() {
             info "Starting Apple Container system services..."
             container system start 2>/dev/null || warn "System start command returned non-zero, verifying if responsive..."
         fi
-    elif [ "$CLI" = "docker" ]; then
-        if ! docker info >/dev/null 2>&1; then
-            error "Docker daemon is not running. Please start Docker Desktop or the docker service."
+    elif [ "$CLI" = "docker" ] || [ "$CLI" = "podman" ]; then
+        if ! "$CLI" info >/dev/null 2>&1; then
+            error "${CLI} runtime is not responsive. Please start ${CLI} before running this script."
             exit 1
         fi
     fi
@@ -85,7 +89,7 @@ is_container_running() {
     if [ "$CLI" = "container" ]; then
         container list 2>/dev/null | awk '{print $1}' | grep -qx "$PG_CONTAINER_NAME"
     else
-        docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$PG_CONTAINER_NAME"
+        "$CLI" ps --format '{{.Names}}' 2>/dev/null | grep -qx "$PG_CONTAINER_NAME"
     fi
 }
 
@@ -93,7 +97,7 @@ container_exists() {
     if [ "$CLI" = "container" ]; then
         container list --all 2>/dev/null | awk '{print $1}' | grep -qx "$PG_CONTAINER_NAME"
     else
-        docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$PG_CONTAINER_NAME"
+        "$CLI" ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$PG_CONTAINER_NAME"
     fi
 }
 
@@ -199,7 +203,7 @@ show_status() {
         echo "=== Container List ==="
         container list --all 2>/dev/null || true
     else
-        docker ps -a --filter "name=${PG_CONTAINER_NAME}" 2>/dev/null || true
+        "$CLI" ps -a --filter "name=${PG_CONTAINER_NAME}" 2>/dev/null || true
     fi
     echo ""
     echo "=== Host Database Storage (${PG_HOST_DIR}) ==="

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -42,7 +43,7 @@ func (s *httpRequestGateState) reseedForTarget(kg *matrix.KnowledgeGraph, target
 	s.lastTargetFingerprint = ""
 	s.lastAuthFingerprint = ""
 	if existingTarget, ok := kg.GetTarget(target); ok {
-		s.hasExecuted = contains(existingTarget.ExecutedTools, "decision_http_request")
+		s.hasExecuted = slices.Contains(existingTarget.ExecutedTools, "decision_http_request")
 		s.lastTargetFingerprint = httpRequestTargetFingerprint(existingTarget)
 		s.lastAuthFingerprint = httpRequestAuthFingerprint(existingTarget)
 	}
@@ -132,10 +133,6 @@ func joinSortedInts(values []int) string {
 		parts = append(parts, fmt.Sprintf("%d", value))
 	}
 	return strings.Join(parts, ",")
-}
-
-func sortStrings(values []string) {
-	sort.Strings(values)
 }
 
 func credentialSignalFingerprint(credentials []matrix.CredentialInfo) string {
@@ -238,24 +235,6 @@ func updateHTTPRequestGateState(state *httpRequestGateState, target *matrix.Targ
 	state.lastAuthFingerprint = httpRequestAuthFingerprint(target)
 }
 
-func contains(values []string, target string) bool {
-	for _, value := range values {
-		if value == target {
-			return true
-		}
-	}
-	return false
-}
-
-func hasPort(ports []int, target int) bool {
-	for _, p := range ports {
-		if p == target {
-			return true
-		}
-	}
-	return false
-}
-
 // discoveredServiceFamilies maps the services the port scanner identified on
 // open ports onto the tool families they unlock (ssh, db, ftp).
 func discoveredServiceFamilies(target *matrix.Target) map[string]bool {
@@ -273,7 +252,7 @@ func discoveredServiceFamilies(target *matrix.Target) map[string]bool {
 	return families
 }
 
-func scoreTool(def executor.ToolDefinition, target *matrix.Target, snapshot matrix.KnowledgeSnapshot, httpRequestState *httpRequestGateState) scoredTool {
+func scoreTool(def executor.ToolDefinition, target *matrix.Target, httpRequestState *httpRequestGateState) scoredTool {
 	stage := matrix.Phase(def.Phase)
 	score := 0
 	reasons := make([]string, 0, 4)
@@ -293,7 +272,7 @@ func scoreTool(def executor.ToolDefinition, target *matrix.Target, snapshot matr
 		// without updating the live gate state (applyHTTPRequestGate runs
 		// only in the target loop); the history must close the +50
 		// initial-probe offer too.
-		executedInHistory := contains(target.ExecutedTools, "decision_http_request")
+		executedInHistory := slices.Contains(target.ExecutedTools, "decision_http_request")
 		switch {
 		case httpRequestState == nil:
 			if executedInHistory {
@@ -330,7 +309,7 @@ func scoreTool(def executor.ToolDefinition, target *matrix.Target, snapshot matr
 
 	name := strings.ToLower(def.Name)
 	serviceFamilies := discoveredServiceFamilies(target)
-	if strings.Contains(name, "ssh") && hasPort(target.OpenPorts, 22) {
+	if strings.Contains(name, "ssh") && slices.Contains(target.OpenPorts, 22) {
 		score += 3
 		reasons = append(reasons, "ssh port 22 is open")
 	}
@@ -338,8 +317,8 @@ func scoreTool(def executor.ToolDefinition, target *matrix.Target, snapshot matr
 		score += 3
 		reasons = append(reasons, "ssh service discovered on an open port")
 	}
-	hasWebPort := hasPort(target.OpenPorts, 80) || hasPort(target.OpenPorts, 443) || hasPort(target.OpenPorts, 8080) || hasPort(target.OpenPorts, 8443) || strings.HasPrefix(target.Value, "http://") || strings.HasPrefix(target.Value, "https://")
-	if (strings.Contains(name, "sql") || strings.Contains(name, "database") || strings.Contains(name, "db")) && (hasWebPort || hasPort(target.OpenPorts, 3306) || hasPort(target.OpenPorts, 5432)) {
+	hasWebPort := slices.Contains(target.OpenPorts, 80) || slices.Contains(target.OpenPorts, 443) || slices.Contains(target.OpenPorts, 8080) || slices.Contains(target.OpenPorts, 8443) || strings.HasPrefix(target.Value, "http://") || strings.HasPrefix(target.Value, "https://")
+	if (strings.Contains(name, "sql") || strings.Contains(name, "database") || strings.Contains(name, "db")) && (hasWebPort || slices.Contains(target.OpenPorts, 3306) || slices.Contains(target.OpenPorts, 5432)) {
 		score += 3
 		reasons = append(reasons, "database or web interface is available")
 	}
@@ -347,7 +326,7 @@ func scoreTool(def executor.ToolDefinition, target *matrix.Target, snapshot matr
 		score += 3
 		reasons = append(reasons, "database service discovered on an open port")
 	}
-	if strings.Contains(name, "ftp") && hasPort(target.OpenPorts, 21) {
+	if strings.Contains(name, "ftp") && slices.Contains(target.OpenPorts, 21) {
 		score += 3
 		reasons = append(reasons, "ftp port 21 is open")
 	}

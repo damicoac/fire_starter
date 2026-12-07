@@ -5,12 +5,16 @@ package server
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -20,6 +24,8 @@ import (
 	"fire_starter/src/api"
 	"fire_starter/src/matrix"
 	"fire_starter/src/web"
+	"github.com/charmbracelet/log"
+	"github.com/google/uuid"
 )
 
 const (
@@ -38,9 +44,10 @@ const (
 )
 
 var (
-	errNoTarget = errors.New("target is required")
-	errNotFound = errors.New("scan not found")
-	errConflict = errors.New("conflict")
+	errNoTarget     = errors.New("target is required")
+	errNotFound     = errors.New("scan not found")
+	errConflict     = errors.New("conflict")
+	errPolicyDenied = errors.New("rejected by server policy")
 
 	// ErrTooManyScans is returned by StartScan when the registry already
 	// holds the maximum number of concurrent (running) scans.
@@ -65,45 +72,126 @@ func (e *DuplicateScanError) Error() string {
 
 // scan is one registry entry and its live state.
 type scan struct {
-	id            string
-	cfg           agent.Config
-	normTarget    string // host-scope-normalized target, for dedup
-	status        api.ScanStatus
-	createdAt     time.Time
-	finishedAt    time.Time
-	result        string
-	errMsg        string
-	reportPath    string
-	reportReady   bool
-	logs          []api.LogEntry
-	lastKG        []byte
-	terminal      *api.WorkerEvent
-	stopRequested bool
-	stop          io.Closer
-	cancel        context.CancelFunc
-	subs          map[chan api.WorkerEvent]struct{}
+	id             string
+	cfg            agent.Config
+	normTarget     string // host-scope-normalized target, for dedup
+	status         api.ScanStatus
+	createdAt      time.Time
+	finishedAt     time.Time
+	result         string
+	errMsg         string
+	reportPath     string
+	ephemeralDir   string // non-empty when reportPath lives in an OS temp dir to clean up after ingest
+	reportReady    bool
+	reportMarkdown string
+	findingsJSON   string
+	findingsSARIF  string
+	logs           []api.LogEntry
+	lastKG         []byte
+	terminal       *api.WorkerEvent
+	stopRequested  bool
+	stop           io.Closer
+	cancel         context.CancelFunc
+	subs           map[chan api.WorkerEvent]struct{}
 }
 
 // Server manages the scan registry and serves the REST API.
 type Server struct {
-	mu         sync.Mutex
-	scans      map[string]*scan
-	order      []string // insertion order; lists are newest-first
-	nextID     int
-	maxScans   int // cap on concurrently running scans; <=0 means default
-	runner     scanRunner
-	self       string
-	reportsDir string
-	rootCtx    context.Context
-	rootCancel context.CancelFunc
-	corsOrigin string       // opt-in Access-Control-Allow-Origin; "" = no CORS
-	webHandler http.Handler // static web client; nil disables UI serving
+	mu                 sync.Mutex
+	scans              map[string]*scan
+	order              []string // insertion order; lists are newest-first
+	nextID             int
+	maxScans           int // cap on concurrently running scans; <=0 means default
+	runner             scanRunner
+	bindHost           string
+	token              string
+	allowUnauth        bool
+	store              matrix.Store
+	readyCheck         func(context.Context) error
+	reportsDir         string
+	lockDBURI          bool
+	enforcedDBURI      string
+	allowCustomBaseURL bool
+	baseURLPolicySet   bool
+	allowedBaseURLs    []string
+	defaultOOBHost     string
+	oobBroker          *OOBBroker
+	extraWorkerEnv     []string
+	rootCtx            context.Context
+	rootCancel         context.CancelFunc
+	corsOrigin         string       // opt-in Access-Control-Allow-Origin; "" = no CORS
+	webHandler         http.Handler // static web client; nil disables UI serving
 }
 
 // Option configures a Server at construction.
 type Option func(*Server)
 
 func WithRunner(r scanRunner) Option { return func(s *Server) { s.runner = r } }
+func WithHost(host string) Option    { return func(s *Server) { s.bindHost = strings.TrimSpace(host) } }
+func WithToken(tok string) Option    { return func(s *Server) { s.token = strings.TrimSpace(tok) } }
+func WithAllowUnauthenticated(allow bool) Option {
+	return func(s *Server) { s.allowUnauth = allow }
+}
+
+// WithStore backs the scan registry and report/finding artifacts with a
+// persistent matrix.Store (PostgreSQL, SQLite, etc.). When configured,
+// scan IDs are UUIDs and scan history + reports survive server restarts.
+func WithStore(st matrix.Store) Option { return func(s *Server) { s.store = st } }
+
+// WithReadyCheck overrides the database readiness check served by GET /readyz.
+func WithReadyCheck(fn func(context.Context) error) Option {
+	return func(s *Server) { s.readyCheck = fn }
+}
+
+// WithReportsDir configures where per-scan report files are written on disk.
+// Setting an empty dir ("") runs statelessly: workers write to a short-lived
+// temp directory that is ingested into the Store and deleted on completion.
+func WithReportsDir(dir string) Option {
+	return func(s *Server) {
+		s.reportsDir = strings.TrimSpace(dir)
+	}
+}
+
+// WithEnforceDBURI overrides any caller-supplied db_uri on POST /api/v1/scans
+// with dsn so API clients cannot redirect scan workers to arbitrary databases.
+func WithEnforceDBURI(dsn string) Option {
+	return func(s *Server) {
+		s.lockDBURI = true
+		s.enforcedDBURI = strings.TrimSpace(dsn)
+	}
+}
+
+// WithBaseURLPolicy controls whether API callers may supply a custom provider
+// base_url. On non-loopback binds custom base_url defaults to disallowed unless
+// allowCustom is true or the URL matches one of allowedPrefixes.
+func WithBaseURLPolicy(allowCustom bool, allowedPrefixes []string) Option {
+	return func(s *Server) {
+		s.baseURLPolicySet = true
+		s.allowCustomBaseURL = allowCustom
+		s.allowedBaseURLs = nil
+		for _, p := range allowedPrefixes {
+			if t := strings.TrimRight(strings.TrimSpace(p), "/"); t != "" {
+				s.allowedBaseURLs = append(s.allowedBaseURLs, t)
+			}
+		}
+	}
+}
+
+// WithDefaultOOBHost sets the default oob_public_host applied when a scan
+// request does not specify one.
+func WithDefaultOOBHost(host string) Option {
+	return func(s *Server) { s.defaultOOBHost = strings.TrimSpace(host) }
+}
+
+// WithOOBBroker attaches a multiplexed OOB callback broker to the server
+// (mounted at /oob/{id} and advertised to workers via env vars).
+func WithOOBBroker(b *OOBBroker) Option { return func(s *Server) { s.oobBroker = b } }
+
+// WithExtraWorkerEnv appends KEY=VALUE entries to spawned worker environments
+// (e.g. FIRE_STARTER_DENY_CIDRS).
+func WithExtraWorkerEnv(env []string) Option {
+	return func(s *Server) { s.extraWorkerEnv = append([]string(nil), env...) }
+}
 
 // WithMaxScans caps how many scans may run concurrently; values <= 0 keep
 // the default.
@@ -120,8 +208,9 @@ func WithCORSOrigin(origin string) Option {
 // serving the embedded UI (tests that only exercise the API use this).
 func WithWebHandler(h http.Handler) Option { return func(s *Server) { s.webHandler = h } }
 
-// New builds a Server. The API can start scans against arbitrary targets,
-// so network-level access restriction is the caller's responsibility.
+// New builds a Server. Non-loopback binds require an API bearer token unless
+// WithAllowUnauthenticated(true) is explicitly opted into (e.g. behind an
+// upstream authenticating reverse proxy or VPN).
 func New(opts ...Option) (*Server, error) {
 	s := &Server{
 		scans:      make(map[string]*scan),
@@ -135,17 +224,141 @@ func New(opts ...Option) (*Server, error) {
 	if s.maxScans <= 0 {
 		s.maxScans = 2
 	}
+	if !s.baseURLPolicySet {
+		// Safe default: allow custom base_url on loopback dev binds (e.g. local
+		// Ollama), deny on non-loopback binds unless explicitly allowed.
+		s.allowCustomBaseURL = IsLoopbackHost(s.bindHost)
+	}
 	if s.runner == nil {
-		if s.self == "" {
-			exe, err := os.Executable()
-			if err != nil {
-				return nil, fmt.Errorf("resolve executable: %w", err)
-			}
-			s.self = exe
+		exe, err := os.Executable()
+		if err != nil {
+			return nil, fmt.Errorf("resolve executable: %w", err)
 		}
-		s.runner = subprocessRunner{self: s.self}
+		s.runner = subprocessRunner{self: exe}
+	}
+	if !IsLoopbackHost(s.bindHost) && s.token == "" && !s.allowUnauth {
+		return nil, errors.New("binding a non-loopback address requires an API token (-api-token / FIRE_STARTER_API_TOKEN) or explicit opt-out (-allow-unauthenticated / FIRE_STARTER_ALLOW_UNAUTHENTICATED=true)")
+	}
+	if s.store != nil {
+		s.hydrateFromStore()
 	}
 	return s, nil
+}
+
+func (s *Server) hydrateFromStore() {
+	if n, err := s.store.MarkRunningScansInterrupted("server restarted"); err != nil {
+		log.Warnf("failed to mark interrupted scans: %v", err)
+	} else if n > 0 {
+		log.Infof("marked %d previously running scan(s) as stopped after restart", n)
+	}
+	stored, err := s.store.ListScans(maxTerminalScans)
+	if err != nil {
+		log.Warnf("failed to load scan history from store: %v", err)
+		return
+	}
+	// ListScans returns newest-first; insert oldest-first into s.order so
+	// Server.ListScans() preserves newest-first ordering.
+	for i := len(stored) - 1; i >= 0; i-- {
+		st := stored[i]
+		sc := &scan{
+			id:             st.ID,
+			cfg:            agent.Config{Target: st.Target, Provider: st.Provider, Model: st.Model},
+			normTarget:     st.NormTarget,
+			status:         api.ScanStatus(st.Status),
+			createdAt:      st.CreatedAt,
+			result:         st.Result,
+			errMsg:         st.Error,
+			reportReady:    st.ReportReady,
+			reportMarkdown: st.ReportMarkdown,
+			findingsJSON:   st.FindingsJSON,
+			findingsSARIF:  st.FindingsSARIF,
+			lastKG:         st.LastKGJSON,
+			subs:           make(map[chan api.WorkerEvent]struct{}),
+		}
+		if st.FinishedAt != nil {
+			sc.finishedAt = *st.FinishedAt
+		}
+		switch sc.status {
+		case api.StatusFinished:
+			ev := api.WorkerEvent{Type: api.EventFinished, Report: sc.result}
+			sc.terminal = &ev
+		case api.StatusError:
+			ev := api.WorkerEvent{Type: api.EventError, Error: sc.errMsg}
+			sc.terminal = &ev
+		case api.StatusStopped:
+			ev := api.WorkerEvent{Type: api.EventStopped}
+			sc.terminal = &ev
+		}
+		s.scans[sc.id] = sc
+		s.order = append(s.order, sc.id)
+	}
+}
+
+// IsLoopbackHost reports whether host is a loopback bind target: empty,
+// localhost, ::1, any 127.0.0.0/8 address, or another loopback IP.
+func IsLoopbackHost(host string) bool {
+	host = strings.TrimSpace(host)
+	host = strings.Trim(host, "[]")
+	host = strings.ToLower(host)
+	if host == "" || host == "localhost" || host == "::1" || strings.HasPrefix(host, "127.") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func cleanURLPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	c := path.Clean("/" + p)
+	return strings.TrimRight(c, "/")
+}
+
+func (s *Server) validateBaseURL(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || s.allowCustomBaseURL {
+		return nil
+	}
+	cand, err := url.Parse(trimmed)
+	if err != nil || cand.Host == "" || cand.User != nil {
+		return fmt.Errorf("%w: custom base_url is disabled by server policy", errPolicyDenied)
+	}
+	scheme := strings.ToLower(cand.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("%w: custom base_url is disabled by server policy", errPolicyDenied)
+	}
+	candPath := cleanURLPath(cand.Path)
+	for _, allowed := range s.allowedBaseURLs {
+		al, err := url.Parse(allowed)
+		if err != nil || al.Host == "" {
+			continue
+		}
+		if strings.ToLower(al.Scheme) != scheme || !strings.EqualFold(al.Host, cand.Host) {
+			continue
+		}
+		alPath := cleanURLPath(al.Path)
+		if alPath == "" || candPath == alPath || strings.HasPrefix(candPath, alPath+"/") {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: custom base_url is disabled by server policy", errPolicyDenied)
+}
+
+func redactConfigJSON(cfg agent.Config) string {
+	cp := cfg
+	cp.DBURI = matrix.RedactDSN(cfg.DBURI)
+	if len(cfg.Credentials) > 0 {
+		cp.Credentials = make([]agent.Credential, len(cfg.Credentials))
+		for i, c := range cfg.Credentials {
+			cp.Credentials[i] = agent.Credential{Username: c.Username, Password: "****"}
+		}
+	}
+	b, err := json.Marshal(cp)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
 }
 
 // StartScan validates the config, applies defaults, registers a new scan and
@@ -155,7 +368,16 @@ func (s *Server) StartScan(ctx context.Context, cfg agent.Config) (api.ScanSumma
 	if strings.TrimSpace(cfg.Target) == "" {
 		return api.ScanSummary{}, errNoTarget
 	}
+	if err := s.validateBaseURL(cfg.BaseURL); err != nil {
+		return api.ScanSummary{}, err
+	}
 	cfg = agent.NormalizeConfig(cfg)
+	if s.lockDBURI {
+		cfg.DBURI = s.enforcedDBURI
+	}
+	if strings.TrimSpace(cfg.OOBPublicHost) == "" && s.defaultOOBHost != "" {
+		cfg.OOBPublicHost = s.defaultOOBHost
+	}
 	normalized := matrix.HostScopeTarget(strings.TrimSpace(cfg.Target))
 
 	s.mu.Lock()
@@ -175,41 +397,84 @@ func (s *Server) StartScan(ctx context.Context, cfg agent.Config) (api.ScanSumma
 		s.mu.Unlock()
 		return api.ScanSummary{}, ErrTooManyScans
 	}
-	s.nextID++
-	id := fmt.Sprintf("s%d", s.nextID)
-	reportDir := filepath.Join(s.reportsDir, id)
-	if err := os.MkdirAll(reportDir, 0700); err != nil {
-		s.mu.Unlock()
-		return api.ScanSummary{}, fmt.Errorf("create report dir: %w", err)
+	var id string
+	if s.store != nil {
+		id = uuid.NewString()
+	} else {
+		s.nextID++
+		id = fmt.Sprintf("s%d", s.nextID)
+	}
+	var reportDir, ephemeralDir string
+	if s.reportsDir != "" {
+		reportDir = filepath.Join(s.reportsDir, id)
+		if err := os.MkdirAll(reportDir, 0700); err != nil {
+			s.mu.Unlock()
+			return api.ScanSummary{}, fmt.Errorf("create report dir: %w", err)
+		}
+	} else {
+		dir, err := os.MkdirTemp("", "fire-starter-report-*")
+		if err != nil {
+			s.mu.Unlock()
+			return api.ScanSummary{}, fmt.Errorf("create temp report dir: %w", err)
+		}
+		reportDir = dir
+		ephemeralDir = dir
 	}
 	cfg.ReportPath = filepath.Join(reportDir, "report.md")
 	scanCtx, cancel := context.WithCancel(s.rootCtx)
+	var extraEnv []string
+	if len(s.extraWorkerEnv) > 0 {
+		extraEnv = append(extraEnv, s.extraWorkerEnv...)
+	}
+	if s.oobBroker != nil {
+		extraEnv = append(extraEnv, s.oobBroker.WorkerEnv()...)
+	}
+	workerCtx := withWorkerEnv(scanCtx, id, extraEnv)
+	now := time.Now().UTC()
 	sc := &scan{
-		id:         id,
-		cfg:        cfg,
-		normTarget: normalized,
-		status:     api.StatusRunning,
-		createdAt:  time.Now(),
-		reportPath: cfg.ReportPath,
-		cancel:     cancel,
-		subs:       make(map[chan api.WorkerEvent]struct{}),
+		id:           id,
+		cfg:          cfg,
+		normTarget:   normalized,
+		status:       api.StatusRunning,
+		createdAt:    now,
+		reportPath:   cfg.ReportPath,
+		ephemeralDir: ephemeralDir,
+		cancel:       cancel,
+		subs:         make(map[chan api.WorkerEvent]struct{}),
 	}
 	s.scans[id] = sc
 	s.order = append(s.order, id)
 	runner := s.runner
+	store := s.store
 	s.mu.Unlock()
 
-	stopper, err := runner.start(scanCtx, cfg, func(ev api.WorkerEvent) { s.applyEvent(sc, ev) })
+	if store != nil {
+		if err := store.CreateScan(matrix.StoredScan{
+			ID:         id,
+			Target:     cfg.Target,
+			NormTarget: normalized,
+			Provider:   cfg.Provider,
+			Model:      cfg.Model,
+			ConfigJSON: redactConfigJSON(cfg),
+			Status:     string(api.StatusRunning),
+			CreatedAt:  now,
+		}); err != nil {
+			log.Warnf("failed to persist scan %s creation: %v", id, err)
+		}
+	}
+
+	stopper, err := runner.start(workerCtx, cfg, func(ev api.WorkerEvent) { s.applyEvent(sc, ev) })
 	if err != nil {
 		s.mu.Lock()
 		delete(s.scans, id)
-		for i, oid := range s.order {
-			if oid == id {
-				s.order = append(s.order[:i], s.order[i+1:]...)
-				break
-			}
-		}
+		s.removeFromOrderLocked(id)
 		s.mu.Unlock()
+		if ephemeralDir != "" {
+			_ = os.RemoveAll(ephemeralDir)
+		}
+		if store != nil {
+			_ = store.DeleteScan(id)
+		}
 		cancel()
 		return api.ScanSummary{}, fmt.Errorf("start scan worker: %w", err)
 	}
@@ -234,8 +499,22 @@ func (s *Server) StartScan(ctx context.Context, cfg agent.Config) (api.ScanSumma
 
 // applyEvent folds one worker event into the scan's state and broadcasts it.
 func (s *Server) applyEvent(sc *scan, ev api.WorkerEvent) {
+	if ev.Type == api.EventFinished {
+		s.applyFinishedEvent(sc, ev)
+		return
+	}
+
+	var (
+		store          matrix.Store
+		persistKG      []byte
+		persistState   *matrix.StoredScan
+		ephemeralClean string
+		scanID         string
+	)
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	store = s.store
+	scanID = sc.id
 
 	switch ev.Type {
 	case api.EventLog:
@@ -245,22 +524,137 @@ func (s *Server) applyEvent(sc *scan, ev api.WorkerEvent) {
 		}
 	case api.EventKG:
 		sc.lastKG = append([]byte(nil), ev.Data...)
-	case api.EventFinished:
-		if sc.status != api.StatusRunning || sc.stopRequested {
-			return
+		if store != nil {
+			persistKG = sc.lastKG
 		}
-		sc.result = ev.Report
-		s.markLocked(sc, api.StatusFinished, ev)
 	case api.EventError:
 		// An error racing an explicit stop (the graceful cancel surfaces as
 		// "context canceled") is noise: the stop transition wins.
 		if sc.status != api.StatusRunning || sc.stopRequested {
+			s.mu.Unlock()
 			return
 		}
 		sc.errMsg = ev.Error
 		s.markLocked(sc, api.StatusError, ev)
+		ephemeralClean = sc.ephemeralDir
+		if store != nil {
+			st := s.toStoredScanLocked(sc)
+			persistState = &st
+		}
 	}
 	s.broadcastLocked(sc, ev)
+	s.mu.Unlock()
+
+	if ephemeralClean != "" {
+		_ = os.RemoveAll(ephemeralClean)
+	}
+	if store != nil && len(persistKG) > 0 {
+		if err := store.UpdateScanKG(scanID, persistKG); err != nil {
+			log.Warnf("failed to persist kg for scan %s: %v", scanID, err)
+		}
+	}
+	if store != nil && persistState != nil {
+		if err := store.UpdateScan(*persistState); err != nil {
+			log.Warnf("failed to persist state for scan %s: %v", scanID, err)
+		}
+	}
+}
+
+// applyFinishedEvent ingests report and machine-readable exports BEFORE
+// broadcasting the SSE finished event and BEFORE deleting any ephemeral temp
+// directory, eliminating any window where a client reacting to `finished` sees
+// a 404 from /report or /findings.*.
+func (s *Server) applyFinishedEvent(sc *scan, ev api.WorkerEvent) {
+	s.mu.Lock()
+	if sc.status != api.StatusRunning || sc.stopRequested {
+		s.mu.Unlock()
+		return
+	}
+	reportPath := sc.reportPath
+	ephemeralDir := sc.ephemeralDir
+	store := s.store
+	scanID := sc.id
+	s.mu.Unlock()
+
+	reportMD, findingsJSON, findingsSARIF := readReportArtifacts(reportPath)
+	if store != nil && (reportMD != "" || findingsJSON != "" || findingsSARIF != "") {
+		if err := store.SaveScanArtifacts(scanID, reportMD, findingsJSON, findingsSARIF); err != nil {
+			log.Warnf("failed to persist artifacts for scan %s: %v", scanID, err)
+		}
+	}
+
+	var persistState *matrix.StoredScan
+	s.mu.Lock()
+	if sc.status != api.StatusRunning || sc.stopRequested {
+		s.mu.Unlock()
+		if ephemeralDir != "" {
+			_ = os.RemoveAll(ephemeralDir)
+		}
+		return
+	}
+	if reportMD != "" {
+		sc.reportMarkdown = reportMD
+	}
+	if findingsJSON != "" {
+		sc.findingsJSON = findingsJSON
+	}
+	if findingsSARIF != "" {
+		sc.findingsSARIF = findingsSARIF
+	}
+	sc.result = ev.Report
+	s.markLocked(sc, api.StatusFinished, ev)
+	if store != nil {
+		st := s.toStoredScanLocked(sc)
+		persistState = &st
+	}
+	s.broadcastLocked(sc, ev)
+	s.mu.Unlock()
+
+	if store != nil && persistState != nil {
+		if err := store.UpdateScan(*persistState); err != nil {
+			log.Warnf("failed to persist finished scan %s: %v", scanID, err)
+		}
+	}
+	if ephemeralDir != "" {
+		_ = os.RemoveAll(ephemeralDir)
+	}
+}
+
+func readReportArtifacts(reportPath string) (reportMD, findingsJSON, findingsSARIF string) {
+	if reportPath == "" {
+		return "", "", ""
+	}
+	if b, err := os.ReadFile(reportPath); err == nil {
+		reportMD = string(b)
+	}
+	dir := filepath.Dir(reportPath)
+	if b, err := os.ReadFile(filepath.Join(dir, "fire_starter_findings.json")); err == nil {
+		findingsJSON = string(b)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "fire_starter_findings.sarif")); err == nil {
+		findingsSARIF = string(b)
+	}
+	return reportMD, findingsJSON, findingsSARIF
+}
+
+func (s *Server) toStoredScanLocked(sc *scan) matrix.StoredScan {
+	st := matrix.StoredScan{
+		ID:          sc.id,
+		Target:      sc.cfg.Target,
+		NormTarget:  sc.normTarget,
+		Provider:    sc.cfg.Provider,
+		Model:       sc.cfg.Model,
+		Status:      string(sc.status),
+		CreatedAt:   sc.createdAt,
+		Result:      sc.result,
+		Error:       sc.errMsg,
+		ReportReady: sc.reportReady,
+	}
+	if !sc.finishedAt.IsZero() {
+		t := sc.finishedAt
+		st.FinishedAt = &t
+	}
+	return st
 }
 
 // markLocked transitions to a terminal status, records the canonical
@@ -349,30 +743,67 @@ func (s *Server) stopScan(sc *scan) {
 		_ = stopper.Close()
 	}
 
+	var (
+		store          matrix.Store
+		persistState   *matrix.StoredScan
+		ephemeralClean string
+	)
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	store = s.store
 	if sc.status == api.StatusRunning {
 		s.markLocked(sc, api.StatusStopped, api.WorkerEvent{Type: api.EventStopped})
 		s.broadcastLocked(sc, api.WorkerEvent{Type: api.EventStopped})
+		ephemeralClean = sc.ephemeralDir
+		if store != nil {
+			st := s.toStoredScanLocked(sc)
+			persistState = &st
+		}
+	}
+	s.mu.Unlock()
+
+	if ephemeralClean != "" {
+		_ = os.RemoveAll(ephemeralClean)
+	}
+	if store != nil && persistState != nil {
+		if err := store.UpdateScan(*persistState); err != nil {
+			log.Warnf("failed to persist stopped scan %s: %v", persistState.ID, err)
+		}
 	}
 }
 
-// DeleteScan removes a finished/stopped/errored scan from the registry.
+// DeleteScan removes a finished/stopped/errored scan from the registry (and
+// from the persistent Store, including historical scans pruned from memory).
 func (s *Server) DeleteScan(id string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	sc := s.scans[id]
+	store := s.store
 	if sc == nil {
+		s.mu.Unlock()
+		if store != nil {
+			st, ok, err := store.GetScan(id)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errNotFound
+			}
+			if api.ScanStatus(st.Status) == api.StatusRunning {
+				return errConflict
+			}
+			return store.DeleteScan(id)
+		}
 		return errNotFound
 	}
 	if sc.status == api.StatusRunning {
+		s.mu.Unlock()
 		return errConflict
 	}
 	delete(s.scans, id)
-	for i, oid := range s.order {
-		if oid == id {
-			s.order = append(s.order[:i], s.order[i+1:]...)
-			break
+	s.removeFromOrderLocked(id)
+	s.mu.Unlock()
+	if store != nil {
+		if err := store.DeleteScan(id); err != nil {
+			log.Warnf("failed to delete scan %s from store: %v", id, err)
 		}
 	}
 	return nil
@@ -391,15 +822,36 @@ func (s *Server) ListScans() []api.ScanSummary {
 	return out
 }
 
-// GetScan returns one scan's summary, including the report result.
+// GetScan returns one scan's summary, including the report result. Falls back
+// to the persistent Store for terminal scans pruned from the in-memory cache.
 func (s *Server) GetScan(id string) (api.ScanSummary, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	sc := s.scans[id]
-	if sc == nil {
-		return api.ScanSummary{}, errNotFound
+	if sc != nil {
+		sum := s.summaryLocked(sc, true)
+		s.mu.Unlock()
+		return sum, nil
 	}
-	return s.summaryLocked(sc, true), nil
+	store := s.store
+	s.mu.Unlock()
+	if store != nil {
+		st, ok, err := store.GetScan(id)
+		if err == nil && ok {
+			return api.ScanSummary{
+				ID:          st.ID,
+				Target:      st.Target,
+				Provider:    st.Provider,
+				Model:       st.Model,
+				Status:      api.ScanStatus(st.Status),
+				CreatedAt:   st.CreatedAt,
+				FinishedAt:  st.FinishedAt,
+				Error:       st.Error,
+				ReportReady: st.ReportReady,
+				Result:      st.Result,
+			}, nil
+		}
+	}
+	return api.ScanSummary{}, errNotFound
 }
 
 // Shutdown stops all running workers in parallel, bounded by ctx, and
@@ -430,11 +882,17 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	select {
 	case <-done:
 		s.rootCancel()
+		if s.oobBroker != nil {
+			_ = s.oobBroker.Close(ctx)
+		}
 		return nil
 	case <-ctx.Done():
 		// Deadline expired while stops were in flight: release the root
 		// context too, then report the deadline.
 		s.rootCancel()
+		if s.oobBroker != nil {
+			_ = s.oobBroker.Close(ctx)
+		}
 		return ctx.Err()
 	}
 }
@@ -474,15 +932,46 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"status":"ok"}`)
 	})
+	mux.HandleFunc("GET /readyz", s.handleReadyz)
+	if s.oobBroker != nil {
+		mux.HandleFunc("/oob/", s.oobBroker.ServePublic)
+	}
 	mux.HandleFunc("POST /api/v1/scans", s.handleCreateScan)
 	mux.HandleFunc("GET /api/v1/scans", s.handleListScans)
 	mux.HandleFunc("GET /api/v1/scans/{id}", s.handleGetScan)
 	mux.HandleFunc("POST /api/v1/scans/{id}/stop", s.handleStopScan)
 	mux.HandleFunc("DELETE /api/v1/scans/{id}", s.handleDeleteScan)
 	mux.HandleFunc("GET /api/v1/scans/{id}/report", s.handleReport)
+	mux.HandleFunc("GET /api/v1/scans/{id}/findings.json", s.handleFindingsJSON)
+	mux.HandleFunc("GET /api/v1/scans/{id}/findings.sarif", s.handleFindingsSARIF)
 	mux.HandleFunc("GET /api/v1/scans/{id}/events", s.handleEvents)
 	if s.webHandler != nil {
 		mux.Handle("GET /", s.webHandler)
+	}
+
+	// auth guards /api/ paths only when a bearer token is configured; the
+	// static UI, /healthz, and /readyz stay publicly readable so browsers can
+	// load the SPA and prompt for the token on the first 401.
+	auth := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !strings.HasPrefix(r.URL.Path, "/api/") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			s.mu.Lock()
+			token := s.token
+			s.mu.Unlock()
+			if token == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if !validBearerToken(r, token) {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="fire_starter"`)
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
 	}
 
 	// cors wraps the handler only when an origin was configured; the default
@@ -506,11 +995,11 @@ func (s *Server) Handler() http.Handler {
 					w.Header().Set("Access-Control-Allow-Origin", origin)
 				}
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 				w.Header().Set("Access-Control-Max-Age", "600")
 			}
-			// Answer /api/ preflights before dispatch; browsers send OPTIONS
-			// without credentials.
+			// Answer /api/ preflights before auth/dispatch; browsers send
+			// OPTIONS without credentials.
 			if r.Method == http.MethodOptions && strings.HasPrefix(r.URL.Path, "/api/") {
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -519,7 +1008,7 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 
-	return cors(mux)
+	return cors(auth(mux))
 }
 
 func (s *Server) handleCreateScan(w http.ResponseWriter, r *http.Request) {
@@ -546,7 +1035,7 @@ func (s *Server) handleCreateScan(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "existing_id": dup.ExistingID})
 		case errors.Is(err, ErrTooManyScans):
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
-		case errors.Is(err, errNoTarget):
+		case errors.Is(err, errNoTarget), errors.Is(err, errPolicyDenied):
 			http.Error(w, err.Error(), http.StatusBadRequest)
 		default:
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -598,25 +1087,131 @@ func writeScanErr(w http.ResponseWriter, err error) {
 	}
 }
 
+func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+
+	var (
+		err     error
+		backend string
+	)
+	switch {
+	case s.readyCheck != nil:
+		err = s.readyCheck(ctx)
+	case s.store != nil:
+		backend = s.store.Backend()
+		err = s.store.Ping(ctx)
+	}
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"status": "unavailable",
+			"error":  err.Error(),
+		})
+		return
+	}
+	resp := map[string]string{"status": "ready"}
+	if backend != "" {
+		resp["backend"] = backend
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) removeFromOrderLocked(id string) {
+	for i, oid := range s.order {
+		if oid == id {
+			s.order = append(s.order[:i], s.order[i+1:]...)
+			return
+		}
+	}
+}
+
+func validBearerToken(r *http.Request, token string) bool {
+	hdr := r.Header.Get("Authorization")
+	const prefix = "Bearer "
+	return strings.HasPrefix(hdr, prefix) && subtle.ConstantTimeCompare([]byte(hdr[len(prefix):]), []byte(token)) == 1
+}
+
 func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
+	s.serveScanArtifact(w, r, "", "text/markdown; charset=utf-8", "report not ready",
+		func(sc *scan) string { return sc.reportMarkdown },
+		func(st matrix.StoredScan) string { return st.ReportMarkdown },
+	)
+}
+
+func (s *Server) handleFindingsJSON(w http.ResponseWriter, r *http.Request) {
+	s.serveScanArtifact(w, r, "fire_starter_findings.json", "application/json", "findings export not ready",
+		func(sc *scan) string { return sc.findingsJSON },
+		func(st matrix.StoredScan) string { return st.FindingsJSON },
+	)
+}
+
+func (s *Server) handleFindingsSARIF(w http.ResponseWriter, r *http.Request) {
+	s.serveScanArtifact(w, r, "fire_starter_findings.sarif", "application/sarif+json", "findings export not ready",
+		func(sc *scan) string { return sc.findingsSARIF },
+		func(st matrix.StoredScan) string { return st.FindingsSARIF },
+	)
+}
+
+func (s *Server) serveScanArtifact(
+	w http.ResponseWriter,
+	r *http.Request,
+	filename string,
+	contentType string,
+	notReadyMsg string,
+	fromMem func(*scan) string,
+	fromStore func(matrix.StoredScan) string,
+) {
+	id := r.PathValue("id")
 	s.mu.Lock()
-	sc := s.scans[r.PathValue("id")]
-	var path string
+	sc := s.scans[id]
+	var path, cached string
 	if sc != nil {
 		path = sc.reportPath
+		cached = fromMem(sc)
 	}
+	store := s.store
 	s.mu.Unlock()
 	if sc == nil {
+		if store != nil {
+			if st, ok, err := store.GetScan(id); err == nil && ok {
+				if body := fromStore(st); body != "" {
+					w.Header().Set("Content-Type", contentType)
+					_, _ = w.Write([]byte(body))
+					return
+				}
+				http.Error(w, notReadyMsg, http.StatusNotFound)
+				return
+			}
+		}
 		http.Error(w, errNotFound.Error(), http.StatusNotFound)
 		return
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		http.Error(w, "report not ready", http.StatusNotFound)
+	if cached != "" {
+		w.Header().Set("Content-Type", contentType)
+		_, _ = w.Write([]byte(cached))
 		return
 	}
-	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-	w.Write(data)
+	if path != "" {
+		diskPath := path
+		if filename != "" {
+			diskPath = filepath.Join(filepath.Dir(path), filename)
+		}
+		if data, err := os.ReadFile(diskPath); err == nil {
+			w.Header().Set("Content-Type", contentType)
+			_, _ = w.Write(data)
+			return
+		}
+	}
+	if store != nil {
+		if st, ok, err := store.GetScan(id); err == nil && ok {
+			if body := fromStore(st); body != "" {
+				w.Header().Set("Content-Type", contentType)
+				_, _ = w.Write([]byte(body))
+				return
+			}
+		}
+	}
+	http.Error(w, notReadyMsg, http.StatusNotFound)
 }
 
 // eventFrame shapes one worker event for SSE: the event name and the bare
@@ -704,6 +1299,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
 
 	for _, entry := range logs {
 		name, data := eventFrame(api.WorkerEvent{Type: api.EventLog, Entry: entry})

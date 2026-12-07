@@ -51,7 +51,6 @@ func (m *LDAPInjectionTesting) Execute(ctx context.Context) ([]LDAPInjectionTest
 	}
 
 	stats, runErr := runMarkerInjection(ctx, m.Client, m.MaxThreads, parsedURL, markerInjectionSpec{
-		name:           "LDAP injection testing",
 		payloads:       ldapPayloads,
 		isMarker:       func(body, _ string) bool { return containsLDAPErrorMarker(strings.ToLower(body)) },
 		paramFallbacks: []string{"username", "user"},

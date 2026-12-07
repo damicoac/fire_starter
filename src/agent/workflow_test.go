@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -286,10 +287,9 @@ func TestDeriveDefaultTargetDomains(t *testing.T) {
 func TestScoreTool_HTTPRequestAllowedBeforeFirstExecution(t *testing.T) {
 	def := executor.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
 	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance}
-	snapshot := matrix.KnowledgeSnapshot{TargetPhases: map[string]matrix.Phase{"example.com": matrix.PhaseReconnaissance}}
 	state := &httpRequestGateState{}
 
-	scored := scoreTool(def, target, snapshot, state)
+	scored := scoreTool(def, target, state)
 	if scored.Score < 50 {
 		t.Fatalf("expected initial http_request to remain highly ranked, got %d (%v)", scored.Score, scored.Reasons)
 	}
@@ -298,11 +298,10 @@ func TestScoreTool_HTTPRequestAllowedBeforeFirstExecution(t *testing.T) {
 func TestScoreTool_HTTPRequestBlockedWithoutNewIntelligence(t *testing.T) {
 	def := executor.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
 	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance}
-	snapshot := matrix.KnowledgeSnapshot{TargetPhases: map[string]matrix.Phase{"example.com": matrix.PhaseReconnaissance}}
 	state := &httpRequestGateState{}
 
 	updateHTTPRequestGateState(state, target)
-	scored := scoreTool(def, target, snapshot, state)
+	scored := scoreTool(def, target, state)
 	if scored.Score >= 0 {
 		t.Fatalf("expected http_request to be blocked without new intelligence, got %d (%v)", scored.Score, scored.Reasons)
 	}
@@ -311,15 +310,12 @@ func TestScoreTool_HTTPRequestBlockedWithoutNewIntelligence(t *testing.T) {
 func TestScoreTool_HTTPRequestReenabledAfterNewIntelligence(t *testing.T) {
 	def := executor.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
 	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance}
-	baseline := matrix.KnowledgeSnapshot{DiscoveredURLCount: 1, TargetPhases: map[string]matrix.Phase{"example.com": matrix.PhaseReconnaissance}}
 	state := &httpRequestGateState{}
 
 	updateHTTPRequestGateState(state, target)
 
 	target.Vulnerabilities = append(target.Vulnerabilities, "interesting response behavior")
-	updated := baseline
-	updated.DiscoveredURLCount = 2
-	scored := scoreTool(def, target, updated, state)
+	scored := scoreTool(def, target, state)
 	if scored.Score < 0 {
 		t.Fatalf("expected http_request to be reenabled after new intelligence, got %d (%v)", scored.Score, scored.Reasons)
 	}
@@ -328,13 +324,12 @@ func TestScoreTool_HTTPRequestReenabledAfterNewIntelligence(t *testing.T) {
 func TestScoreTool_HTTPRequestAllowsOneAuthReopenPerTargetState(t *testing.T) {
 	def := executor.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
 	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance}
-	snapshot := matrix.KnowledgeSnapshot{TargetPhases: map[string]matrix.Phase{"example.com": matrix.PhaseReconnaissance}}
 	state := &httpRequestGateState{}
 
 	updateHTTPRequestGateState(state, target)
 	target.Tokens = append(target.Tokens, "session=abc")
 
-	scored := scoreTool(def, target, snapshot, state)
+	scored := scoreTool(def, target, state)
 	if scored.Score < 0 {
 		t.Fatalf("expected one auth-driven reopen, got %d (%v)", scored.Score, scored.Reasons)
 	}
@@ -342,7 +337,7 @@ func TestScoreTool_HTTPRequestAllowsOneAuthReopenPerTargetState(t *testing.T) {
 	state.setGate(target.Value, authReopenGateKey(httpRequestTargetFingerprint(target), httpRequestAuthFingerprint(target)))
 	updateHTTPRequestGateState(state, target)
 	target.Tokens = append(target.Tokens, "session=def")
-	scored = scoreTool(def, target, snapshot, state)
+	scored = scoreTool(def, target, state)
 	if scored.Score >= 0 {
 		t.Fatalf("expected repeated same-signal auth churn to stay blocked, got %d (%v)", scored.Score, scored.Reasons)
 	}
@@ -351,12 +346,11 @@ func TestScoreTool_HTTPRequestAllowsOneAuthReopenPerTargetState(t *testing.T) {
 func TestScoreTool_HTTPRequestAllowsMateriallyDifferentAuthState(t *testing.T) {
 	def := executor.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
 	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance}
-	snapshot := matrix.KnowledgeSnapshot{TargetPhases: map[string]matrix.Phase{"example.com": matrix.PhaseReconnaissance}}
 	state := &httpRequestGateState{}
 
 	updateHTTPRequestGateState(state, target)
 	target.Tokens = append(target.Tokens, "session=abc")
-	first := scoreTool(def, target, snapshot, state)
+	first := scoreTool(def, target, state)
 	if first.Score < 0 {
 		t.Fatalf("expected first auth state to reopen, got %d (%v)", first.Score, first.Reasons)
 	}
@@ -364,7 +358,7 @@ func TestScoreTool_HTTPRequestAllowsMateriallyDifferentAuthState(t *testing.T) {
 	state.setGate(target.Value, authReopenGateKey(httpRequestTargetFingerprint(target), httpRequestAuthFingerprint(target)))
 	updateHTTPRequestGateState(state, target)
 	target.Tokens = append(target.Tokens, "Authorization: Bearer token")
-	second := scoreTool(def, target, snapshot, state)
+	second := scoreTool(def, target, state)
 	if second.Score < 0 {
 		t.Fatalf("expected materially different auth state to reopen, got %d (%v)", second.Score, second.Reasons)
 	}
@@ -373,17 +367,11 @@ func TestScoreTool_HTTPRequestAllowsMateriallyDifferentAuthState(t *testing.T) {
 func TestScoreTool_HTTPRequestIgnoresGlobalSnapshotNoise(t *testing.T) {
 	def := executor.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
 	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance}
-	baseline := matrix.KnowledgeSnapshot{DiscoveredURLCount: 1, TargetPhases: map[string]matrix.Phase{"example.com": matrix.PhaseReconnaissance}}
 	state := &httpRequestGateState{}
 
 	updateHTTPRequestGateState(state, target)
 
-	noisy := baseline
-	noisy.DiscoveredURLCount = 99
-	noisy.VulnerabilityCount = 5
-	noisy.TargetPhases["other.example.com"] = matrix.PhaseScanning
-
-	scored := scoreTool(def, target, noisy, state)
+	scored := scoreTool(def, target, state)
 	if scored.Score >= 0 {
 		t.Fatalf("expected unrelated global changes to keep http_request blocked, got %d (%v)", scored.Score, scored.Reasons)
 	}
@@ -392,7 +380,6 @@ func TestScoreTool_HTTPRequestIgnoresGlobalSnapshotNoise(t *testing.T) {
 func TestScoreToolHTTPRequestGateHonorsExecutedHistory(t *testing.T) {
 	def := executor.ToolDefinition{Name: "decision_http_request", Technique: "http-request"}
 	target := &matrix.Target{Value: "example.com", CurrentPhase: matrix.PhaseReconnaissance}
-	snapshot := matrix.KnowledgeSnapshot{TargetPhases: map[string]matrix.Phase{"example.com": matrix.PhaseReconnaissance}}
 	state := &httpRequestGateState{
 		lastTargetFingerprint: httpRequestTargetFingerprint(target),
 		lastAuthFingerprint:   httpRequestAuthFingerprint(target),
@@ -401,20 +388,20 @@ func TestScoreToolHTTPRequestGateHonorsExecutedHistory(t *testing.T) {
 	// Helper hole: the tool ran (history) but the live gate state was never
 	// updated, so the fingerprints match and no initial probe may be offered.
 	target.ExecutedTools = []string{"decision_http_request"}
-	scored := scoreTool(def, target, snapshot, state)
+	scored := scoreTool(def, target, state)
 	if scored.Score != -100 || len(scored.Reasons) == 0 || scored.Reasons[0] != "no new target intelligence since last http_request" {
 		t.Fatalf("history-executed with stale gate state must stay blocked, got %d (%v)", scored.Score, scored.Reasons)
 	}
 
 	target.ExecutedTools = nil
-	scored = scoreTool(def, target, snapshot, state)
-	if scored.Score < 50 || !contains(scored.Reasons, "http_request allowed for initial target probe") {
+	scored = scoreTool(def, target, state)
+	if scored.Score < 50 || !slices.Contains(scored.Reasons, "http_request allowed for initial target probe") {
 		t.Fatalf("expected initial-probe +50 without execution history, got %d (%v)", scored.Score, scored.Reasons)
 	}
 
 	// Restored targets arrive with history but no live gate state at all.
 	target.ExecutedTools = []string{"decision_http_request"}
-	scored = scoreTool(def, target, snapshot, nil)
+	scored = scoreTool(def, target, nil)
 	if scored.Score != -100 || len(scored.Reasons) == 0 || scored.Reasons[0] != "already executed on this target" {
 		t.Fatalf("nil gate state with execution history must stay blocked, got %d (%v)", scored.Score, scored.Reasons)
 	}
@@ -546,7 +533,6 @@ func TestEpisodicMemoryAndTokenWiring(t *testing.T) {
 	// Verify episodic memory query
 	kg.Memory.Store(matrix.MemoryEntry{
 		Content:   "Tool: portscan | Target: target1.com | Summary: Open ports 80, 443",
-		Source:    "portscan",
 		Timestamp: time.Now(),
 	})
 
@@ -652,7 +638,7 @@ func TestRestorePersistedTargetsReplaysExecutedTools(t *testing.T) {
 		t.Fatalf("restored ExecutedTools = %#v, want [decision_nmap]", target.ExecutedTools)
 	}
 
-	scored := scoreTool(executor.ToolDefinition{Name: "decision_nmap", Phase: "reconnaissance"}, target, matrix.KnowledgeSnapshot{}, nil)
+	scored := scoreTool(executor.ToolDefinition{Name: "decision_nmap", Phase: "reconnaissance"}, target, nil)
 	if scored.Score != -100 {
 		t.Fatalf("scoreTool for restored tool = %d, want -100 (already executed on this target)", scored.Score)
 	}
@@ -1095,7 +1081,7 @@ func TestRestorePersistedTargetsFaithfulForStaticAssetRows(t *testing.T) {
 	if target.CurrentPhase != matrix.PhaseReconnaissance {
 		t.Fatalf("folded CurrentPhase = %q, want %q", target.CurrentPhase, matrix.PhaseReconnaissance)
 	}
-	scored := scoreTool(executor.ToolDefinition{Name: "decision_nmap", Phase: "reconnaissance"}, target, matrix.KnowledgeSnapshot{}, nil)
+	scored := scoreTool(executor.ToolDefinition{Name: "decision_nmap", Phase: "reconnaissance"}, target, nil)
 	if scored.Score != -100 {
 		t.Fatalf("scoreTool for folded tool on host target = %d, want -100", scored.Score)
 	}

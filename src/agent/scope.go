@@ -2,6 +2,7 @@ package agent
 
 import (
 	"net"
+	"os"
 	"strings"
 
 	"fire_starter/src/scope"
@@ -34,5 +35,9 @@ func ConfigScopeGuard(cfg Config) *scope.Guard {
 		allowed = append(allowed, scope.ResolveIPs(trimmed)...)
 	}
 	allowed = append(allowed, scope.ResolveIPs(cfg.Target)...)
-	return scope.NewGuard(allowed)
+	var denyCIDRs []string
+	if raw := strings.TrimSpace(os.Getenv("FIRE_STARTER_DENY_CIDRS")); raw != "" {
+		denyCIDRs = strings.Split(raw, ",")
+	}
+	return scope.NewGuardWithDeny(allowed, denyCIDRs)
 }

@@ -1,0 +1,90 @@
+# Cloud-agnostic container stack (works with Docker Compose and Podman Compose).
+#
+# Quick start (local or cloud VM):
+#   cp .env.example .env
+#   docker compose up -d
+#
+# Optional profiles:
+#   --profile tls        Add Caddy reverse proxy with automatic HTTPS (cloud VM/VPS)
+#   --profile local-llm  Add local Ollama container for offline/local LLM inference
+#
+# External managed database:
+#   docker compose -f compose.yaml -f compose.external-db.yaml up -d
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-fire_starter}
+      POSTGRES_USER: ${POSTGRES_USER:-fire_starter}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fire_starter_change_me}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fire_starter} -d ${POSTGRES_DB:-fire_starter}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  fire_starter:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: ${FIRE_STARTER_IMAGE:-fire-starter:latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${FIRE_STARTER_BIND_HOST:-127.0.0.1}:${FIRE_STARTER_PORT:-8765}:8765"
+    environment:
+      FIRE_STARTER_DB_BACKEND: "${FIRE_STARTER_DB_BACKEND:-postgres}"
+      FIRE_STARTER_DB_URI: "${FIRE_STARTER_DB_URI:-postgres://${POSTGRES_USER:-fire_starter}:${POSTGRES_PASSWORD:-fire_starter_change_me}@postgres:5432/${POSTGRES_DB:-fire_starter}?sslmode=disable}"
+      FIRE_STARTER_API_TOKEN: "${FIRE_STARTER_API_TOKEN:-}"
+      FIRE_STARTER_ALLOW_UNAUTHENTICATED: "${FIRE_STARTER_ALLOW_UNAUTHENTICATED:-false}"
+      FIRE_STARTER_MAX_SCANS: "${FIRE_STARTER_MAX_SCANS:-2}"
+      FIRE_STARTER_CORS_ORIGIN: "${FIRE_STARTER_CORS_ORIGIN:-}"
+      FIRE_STARTER_OOB_HOST: "${FIRE_STARTER_OOB_HOST:-}"
+      FIRE_STARTER_LOG_FORMAT: "${FIRE_STARTER_LOG_FORMAT:-json}"
+      FIRE_STARTER_ALLOW_CUSTOM_BASE_URL: "${FIRE_STARTER_ALLOW_CUSTOM_BASE_URL:-}"
+      FIRE_STARTER_ALLOWED_BASE_URLS: "${FIRE_STARTER_ALLOWED_BASE_URLS:-http://ollama:11434}"
+      FIRE_STARTER_DENY_CIDRS: "${FIRE_STARTER_DENY_CIDRS:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["tls"]
+    restart: unless-stopped
+    depends_on:
+      fire_starter:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      FIRE_STARTER_DOMAIN: "${FIRE_STARTER_DOMAIN:-localhost}"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["local-llm"]
+    restart: unless-stopped
+    volumes:
+      - ollama_data:/root/.ollama
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:
+  ollama_data:

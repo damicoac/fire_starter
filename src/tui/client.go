@@ -32,6 +32,7 @@ const (
 // no-ops.
 type Client struct {
 	BaseURL string
+	Token   string
 	HTTP    *http.Client
 }
 
@@ -42,12 +43,19 @@ func (c *Client) httpc() *http.Client {
 	return http.DefaultClient
 }
 
+func (c *Client) setAuth(req *http.Request) {
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+}
+
 // ListScans returns all scans, newest first.
 func (c *Client) ListScans(ctx context.Context) ([]api.ScanSummary, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/api/v1/scans", nil)
 	if err != nil {
 		return nil, err
 	}
+	c.setAuth(req)
 	resp, err := c.httpc().Do(req)
 	if err != nil {
 		return nil, err
@@ -76,6 +84,7 @@ func (c *Client) CreateScan(ctx context.Context, cfg api.ScanConfig) (api.ScanSu
 		return api.ScanSummary{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	c.setAuth(req)
 	resp, err := c.httpc().Do(req)
 	if err != nil {
 		return api.ScanSummary{}, err
@@ -107,6 +116,7 @@ func (c *Client) simpleScanAction(ctx context.Context, method, path string) erro
 	if err != nil {
 		return err
 	}
+	c.setAuth(req)
 	resp, err := c.httpc().Do(req)
 	if err != nil {
 		return err
@@ -126,6 +136,7 @@ func (c *Client) GetReport(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	c.setAuth(req)
 	resp, err := c.httpc().Do(req)
 	if err != nil {
 		return "", err
@@ -169,6 +180,7 @@ func (c *Client) Stream(ctx context.Context, id string, gen int64, out chan<- te
 			return
 		}
 		req.Header.Set("Accept", "text/event-stream")
+		c.setAuth(req)
 		resp, err := c.httpc().Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -198,7 +210,7 @@ func (c *Client) Stream(ctx context.Context, id string, gen int64, out chan<- te
 		}
 
 		out <- StreamResetMsg{Gen: gen}
-		err = api.ReadEvents(resp.Body, func(event string, data []byte) error {
+		_ = api.ReadEvents(resp.Body, func(event string, data []byte) error {
 			delivered = true
 			switch event {
 			case "log":

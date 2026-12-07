@@ -125,7 +125,7 @@ func (m *APISpecDiscovery) Execute(ctx context.Context) ([]APISpecResult, error)
 			hadTransportFailure = true
 			continue
 		}
-		body, _, err := ReadBoundedBodyWithTruncation(resp.Body, MaxResponseBodyBytes)
+		body, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
 		resp.Body.Close()
 		if err != nil || resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 			continue

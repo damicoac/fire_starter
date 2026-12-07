@@ -122,7 +122,7 @@ func (s *SensitiveDataExposureAnalysis) Execute(ctx context.Context) ([]sensitiv
 
 		for _, sm := range ScanSecrets(body) {
 			request := ""
-			if req := s.buildGet(pageURL, cookies); req != nil {
+			if req := s.buildGet(ctx, pageURL, cookies); req != nil {
 				request = GenerateCurlCommand(req, nil)
 			}
 			s.RecordFullPoC(
@@ -181,7 +181,7 @@ func (s *SensitiveDataExposureAnalysis) Execute(ctx context.Context) ([]sensitiv
 }
 
 func (s *SensitiveDataExposureAnalysis) fetchPage(ctx context.Context, client *http.Client, pageURL, cookies string) (string, int, error) {
-	req := s.buildGet(pageURL, cookies)
+	req := s.buildGet(ctx, pageURL, cookies)
 	if req == nil {
 		return "", 0, fmt.Errorf("invalid url %q", pageURL)
 	}
@@ -197,8 +197,8 @@ func (s *SensitiveDataExposureAnalysis) fetchPage(ctx context.Context, client *h
 	return string(bodyBytes), resp.StatusCode, nil
 }
 
-func (s *SensitiveDataExposureAnalysis) buildGet(pageURL, cookies string) *http.Request {
-	req, err := http.NewRequest(http.MethodGet, pageURL, nil)
+func (s *SensitiveDataExposureAnalysis) buildGet(ctx context.Context, pageURL, cookies string) *http.Request {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
 		return nil
 	}
@@ -231,14 +231,7 @@ func init() {
 		}
 		maxDepth := PayloadInt(payload, "max_depth", 2)
 
-		var extraURLs []string
-		if urlsAny, ok := payload["urls"].([]any); ok {
-			for _, u := range urlsAny {
-				if s, ok := u.(string); ok && s != "" {
-					extraURLs = append(extraURLs, s)
-				}
-			}
-		}
+		extraURLs := PayloadStrings(payload, "urls")
 
 		var resultData []string
 		switch rd := payload["result_data"].(type) {

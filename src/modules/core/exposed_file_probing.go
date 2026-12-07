@@ -19,8 +19,6 @@ package core
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -177,11 +175,7 @@ func soft404FingerprintOf(status int, body, path string) soft404Signature {
 // randomProbeToken returns an unpredictable path segment for the soft-404
 // baseline so caches/CDNs cannot serve a colliding real page.
 func randomProbeToken() string {
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return fmt.Sprintf("probe%d", time.Now().UnixNano())
-	}
-	return hex.EncodeToString(b)
+	return randomHexToken(8, fmt.Sprintf("probe%d", time.Now().UnixNano()))
 }
 
 // sitemapLocRE extracts <loc> entries from sitemap.xml responses.

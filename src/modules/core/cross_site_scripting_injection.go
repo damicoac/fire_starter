@@ -294,7 +294,7 @@ func (m *CrossSiteScriptingInjection) testContextPayload(ctx context.Context, u 
 
 	client := m.Client
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = NewHTTPClient(10 * time.Second)
 	}
 
 	resp, err := client.Do(req)
@@ -346,19 +346,5 @@ func (m *CrossSiteScriptingInjection) testContextPayload(ctx context.Context, u 
 }
 
 func init() {
-	RegisterModule("cross_site_scripting_injection", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting CrossSiteScriptingInjection on: %s", target))
-
-		tester := NewCrossSiteScriptingInjection(target)
-		tester.SetThreads(PayloadInt(payload, "threads", 5))
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("cross_site_scripting_injection", "CrossSiteScriptingInjection", NewCrossSiteScriptingInjection)
 }

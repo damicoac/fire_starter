@@ -214,7 +214,7 @@ func (m *RobustnessFuzzing) probeOneParam(ctx context.Context, testURL *url.URL,
 	}
 	// Read the (bounded) body so a connection reset mid-response surfaces as
 	// crash evidence instead of being silently discarded.
-	_, _, readErr := ReadBoundedBodyWithTruncation(resp.Body, MaxResponseBodyBytes)
+	_, readErr := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
 	resp.Body.Close()
 	if readErr != nil && robustnessIsCrash(readErr) {
 		m.recordCrashFinding(req, payload)
@@ -287,19 +287,5 @@ func (m *RobustnessFuzzing) recordCrashFinding(req *http.Request, payload string
 }
 
 func init() {
-	RegisterModule("robustness_fuzzing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting RobustnessFuzzing on: %s", target))
-
-		tester := NewRobustnessFuzzing(target)
-		tester.SetThreads(PayloadInt(payload, "threads", 5))
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("robustness_fuzzing", "RobustnessFuzzing", NewRobustnessFuzzing)
 }

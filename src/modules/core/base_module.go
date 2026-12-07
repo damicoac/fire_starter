@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -106,10 +107,6 @@ type BaseModule struct {
 	PoCs            []ProofOfConcept
 }
 
-func (b *BaseModule) GetBaseModule() *BaseModule {
-	return b
-}
-
 func (b *BaseModule) SetCookies(cookies string) {
 	b.Mu.Lock()
 	defer b.Mu.Unlock()
@@ -158,8 +155,6 @@ func (b *BaseModule) SetThreads(count int) {
 }
 
 type OOBInteraction struct {
-	ID        string
-	Protocol  string // "http" or "dns"
 	RemoteIP  string
 	Path      string
 	UserAgent string
@@ -169,10 +164,10 @@ type OOBInteraction struct {
 // OOBHit is one out-of-band callback received by the OOB listener, rendered
 // in the shape modules record as proof-of-concept evidence.
 type OOBHit struct {
-	SourceIP  string
-	Path      string
-	UserAgent string
-	Timestamp time.Time
+	SourceIP  string    `json:"source_ip"`
+	Path      string    `json:"path"`
+	UserAgent string    `json:"user_agent"`
+	Timestamp time.Time `json:"timestamp"`
 }
 
 // oobNoCallbackControl is the false-condition/baseline sentinel used when
@@ -241,6 +236,13 @@ type OOBManager struct {
 	// the interaction cap and for forged/unknown callbacks rejected by the
 	// listener. It is an observability seam: no logger package is imported.
 	OnLog func(string)
+
+	// Multiplexed server broker fields (populated when running as a worker
+	// subprocess under -serve with FIRE_STARTER_OOB_BROKER_URL set).
+	brokerURL    string
+	brokerToken  string
+	brokerPrefix string
+	brokerClient *http.Client
 }
 
 // oobMaxInteractions bounds the distinct registered interaction ids held in
@@ -288,14 +290,28 @@ func hostHasPort(host string) bool {
 }
 
 func (m *OOBManager) StartOOBReceiver(listenAddr string) error {
+	// When running under -serve with a shared OOB broker and a non-loopback
+	// public host, delegate OOB callbacks to the server's multiplexed listener
+	// instead of binding a per-scan ephemeral/conflicting port.
+	m.Mu.Lock()
+	publicHost := normalizeOOBHost(m.PublicHost)
+	m.Mu.Unlock()
+	if brokerURL := strings.TrimRight(strings.TrimSpace(os.Getenv("FIRE_STARTER_OOB_BROKER_URL")), "/"); brokerURL != "" && publicHost != "" && !oobHostIsLoopback(publicHost) {
+		m.Mu.Lock()
+		m.brokerURL = brokerURL
+		m.brokerToken = strings.TrimSpace(os.Getenv("FIRE_STARTER_OOB_BROKER_TOKEN"))
+		m.brokerPrefix = strings.TrimRight(strings.TrimSpace(os.Getenv("FIRE_STARTER_OOB_BROKER_PREFIX")), "/")
+		m.brokerClient = &http.Client{Timeout: 3 * time.Second}
+		m.Interactions = make(map[string][]OOBInteraction)
+		m.Mu.Unlock()
+		return nil
+	}
+
 	// With a configured public host the callback must be reachable from the
 	// target's network, so bind on all interfaces instead of loopback. When
 	// the public host carries an explicit port, the listener must use that
 	// same port: GenerateOOBPayload names it verbatim, so an ephemeral bind
 	// would leave callbacks pointing at a port nobody listens on.
-	m.Mu.Lock()
-	publicHost := normalizeOOBHost(m.PublicHost)
-	m.Mu.Unlock()
 	if publicHost != "" && !oobHostIsLoopback(publicHost) {
 		if _, port, err := net.SplitHostPort(publicHost); err == nil && port != "" {
 			listenAddr = net.JoinHostPort("0.0.0.0", port)
@@ -334,8 +350,6 @@ func (m *OOBManager) StartOOBReceiver(listenAddr string) error {
 			return
 		}
 		interaction := OOBInteraction{
-			ID:        id,
-			Protocol:  "http",
 			RemoteIP:  r.RemoteAddr,
 			Path:      r.URL.Path,
 			UserAgent: r.UserAgent(),
@@ -365,8 +379,30 @@ func (m *OOBManager) StopOOBReceiver() {
 	// Shutdown waits for in-flight handlers which themselves need m.Mu.
 	m.Mu.Lock()
 	server, listener := m.Server, m.Listener
+	brokerURL, brokerToken, brokerClient := m.brokerURL, m.brokerToken, m.brokerClient
+	var brokerIDs []string
+	if brokerURL != "" && len(m.Interactions) > 0 {
+		brokerIDs = make([]string, 0, len(m.Interactions))
+		for id := range m.Interactions {
+			brokerIDs = append(brokerIDs, id)
+		}
+	}
 	m.Server, m.Listener = nil, nil
+	m.brokerURL, m.brokerToken, m.brokerPrefix, m.brokerClient = "", "", "", nil
 	m.Mu.Unlock()
+
+	if brokerURL != "" && brokerClient != nil && len(brokerIDs) > 0 {
+		body, _ := json.Marshal(struct {
+			IDs []string `json:"ids"`
+		}{IDs: brokerIDs})
+		if req, err := http.NewRequest(http.MethodDelete, brokerURL+"/register", bytes.NewReader(body)); err == nil {
+			req.Header.Set("Authorization", "Bearer "+brokerToken)
+			req.Header.Set("Content-Type", "application/json")
+			if resp, err := brokerClient.Do(req); err == nil {
+				_ = resp.Body.Close()
+			}
+		}
+	}
 
 	if server != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -382,6 +418,10 @@ func (m *OOBManager) GenerateOOBPayload() (string, string) {
 	m.Mu.Lock()
 	host := normalizeOOBHost(m.PublicHost)
 	listener := m.Listener
+	brokerURL := m.brokerURL
+	brokerToken := m.brokerToken
+	brokerPrefix := m.brokerPrefix
+	brokerClient := m.brokerClient
 	m.Mu.Unlock()
 
 	// No resolvable OOB host: a degenerate "/<id>" payload would produce a
@@ -407,6 +447,36 @@ func (m *OOBManager) GenerateOOBPayload() (string, string) {
 		return "", ""
 	}
 	id := hex.EncodeToString(buf)
+
+	if brokerURL != "" && brokerClient != nil {
+		body, _ := json.Marshal(struct {
+			ID string `json:"id"`
+		}{ID: id})
+		req, err := http.NewRequest(http.MethodPost, brokerURL+"/register", bytes.NewReader(body))
+		if err != nil {
+			return "", ""
+		}
+		req.Header.Set("Authorization", "Bearer "+brokerToken)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := brokerClient.Do(req)
+		if err != nil {
+			return "", ""
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			return "", ""
+		}
+		m.Mu.Lock()
+		if m.Interactions == nil {
+			m.Interactions = make(map[string][]OOBInteraction)
+		}
+		m.Interactions[id] = []OOBInteraction{}
+		m.Mu.Unlock()
+		if brokerPrefix != "" {
+			return fmt.Sprintf("%s%s/%s", host, brokerPrefix, id), id
+		}
+		return fmt.Sprintf("%s/%s", host, id), id
+	}
 
 	// Register the id so the listener can distinguish legit callbacks from
 	// forged ones, bounded at oobMaxInteractions distinct entries so an
@@ -434,6 +504,42 @@ func (m *OOBManager) GenerateOOBPayload() (string, string) {
 // interaction ids.
 func (m *OOBManager) Hits(id string) []OOBHit {
 	m.Mu.Lock()
+	brokerURL := m.brokerURL
+	brokerToken := m.brokerToken
+	brokerClient := m.brokerClient
+	if brokerURL != "" && brokerClient != nil {
+		var ids []string
+		if id != "" {
+			ids = []string{id}
+		} else {
+			for knownID := range m.Interactions {
+				ids = append(ids, knownID)
+			}
+		}
+		m.Mu.Unlock()
+		if len(ids) == 0 {
+			return nil
+		}
+		req, err := http.NewRequest(http.MethodGet, brokerURL+"/hits?ids="+url.QueryEscape(strings.Join(ids, ",")), nil)
+		if err != nil {
+			return nil
+		}
+		req.Header.Set("Authorization", "Bearer "+brokerToken)
+		resp, err := brokerClient.Do(req)
+		if err != nil {
+			return nil
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil
+		}
+		var hits []OOBHit
+		if err := json.NewDecoder(resp.Body).Decode(&hits); err != nil {
+			return nil
+		}
+		sort.Slice(hits, func(i, j int) bool { return hits[i].Timestamp.Before(hits[j].Timestamp) })
+		return hits
+	}
 	defer m.Mu.Unlock()
 	hits := make([]OOBHit, 0)
 	for interactionID, interactions := range m.Interactions {
@@ -820,7 +926,7 @@ func (b *BaseModule) DiscoverReflection(ctx context.Context, u *url.URL, vector 
 
 	client := b.Client
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = NewHTTPClient(10 * time.Second)
 	}
 
 	b.AttachSessionCookies(req, vector)

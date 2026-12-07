@@ -26,7 +26,7 @@ func requireTestDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getDB failed: %v", err)
 	}
-	if _, err := db.Exec(`TRUNCATE TABLE schema_version, execution_log, target_state, executed_payloads, vuln RESTART IDENTITY`); err != nil {
+	if _, err := db.Exec(`TRUNCATE TABLE schema_version, execution_log, target_state, executed_payloads, vuln, scans RESTART IDENTITY`); err != nil {
 		t.Fatalf("truncate tables failed: %v", err)
 	}
 	t.Cleanup(ResetDBForTest)

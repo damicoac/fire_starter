@@ -23,9 +23,24 @@ go build -o fire_starter ./cmd/fire_starter
 
 ## 3. Run a first engagement
 
+### Native Go binary (local TUI + local SQLite)
+
 ```bash
 ./fire_starter -target http://127.0.0.1
 ```
+
+This starts the interactive TUI immediately and stores findings and target state in `./fire_starter.db` (no Docker or Postgres required).
+
+### Containerized Server + Web UI + PostgreSQL
+
+```bash
+cp .env.example .env
+# Set FIRE_STARTER_API_TOKEN and your LLM API key in .env
+docker compose up -d --build
+# Open http://127.0.0.1:8765/
+```
+
+See [deployment.md](deployment.md) for cloud VM HTTPS (`--profile tls`), external managed databases, and custom database backends.
 
 Alternatively, point the TUI at an existing server instead of starting one locally: `./fire_starter -server http://127.0.0.1:8765` (set `FIRE_STARTER_API_TOKEN` when the server requires a bearer token).
 

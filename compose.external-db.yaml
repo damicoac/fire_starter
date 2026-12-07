@@ -1,0 +1,15 @@
+# Compose override for external / managed databases (PostgreSQL, etc.).
+# Disables the bundled postgres container and uses FIRE_STARTER_DB_URI from .env.
+#
+# Usage:
+#   docker compose -f compose.yaml -f compose.external-db.yaml up -d
+#   docker compose -f compose.yaml -f compose.external-db.yaml --profile tls up -d
+
+services:
+  postgres:
+    profiles: ["disabled"]
+
+  fire_starter:
+    depends_on: !reset []
+    environment:
+      FIRE_STARTER_DB_URI: "${FIRE_STARTER_DB_URI:?set FIRE_STARTER_DB_URI in .env when using compose.external-db.yaml}"

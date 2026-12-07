@@ -32,10 +32,7 @@ const (
 )
 
 // SSHCredential is one username/password pair to replay.
-type SSHCredential struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
-}
+type SSHCredential = Credential
 
 // SSHCredentialReplay replays supplied credential pairs against SSH endpoints
 // (post-exploitation: the agent feeds targets from port-scanning results and
@@ -46,7 +43,6 @@ type SSHCredentialReplay struct {
 	Targets     []string
 	Credentials []SSHCredential
 
-	Mu      sync.Mutex
 	results []SSHReplayResult
 }
 
@@ -380,24 +376,5 @@ func parseSSHTargets(payload map[string]any) []string {
 // payload shape ({"username","password"} pairs) and falls back to the single
 // payload-level username/password injected by the session plumbing.
 func parseSSHCredentials(payload map[string]any) []SSHCredential {
-	var credentials []SSHCredential
-	if credsAny, ok := payload["credentials"].([]any); ok {
-		for _, item := range credsAny {
-			if m, ok := item.(map[string]any); ok {
-				username := PayloadString(m, "username", "")
-				password := PayloadString(m, "password", "")
-				if username != "" {
-					credentials = append(credentials, SSHCredential{Username: username, Password: password})
-				}
-			}
-		}
-	}
-	if len(credentials) == 0 {
-		username := PayloadString(payload, "username", "")
-		password := PayloadString(payload, "password", "")
-		if username != "" {
-			credentials = append(credentials, SSHCredential{Username: username, Password: password})
-		}
-	}
-	return credentials
+	return parseCredentialsPayload(payload, false)
 }

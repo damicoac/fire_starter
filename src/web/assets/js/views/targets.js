@@ -13,11 +13,35 @@ import {
   statusBadgeHTML,
 } from '/js/format.js';
 import { toast } from '/js/actions.js';
+import { createDblClickTracker } from '/js/dom.js';
 
 let refs = null;
-let curSorted = [];   // sorted targets backing the current render (map-button index lookup)
 let curTokens = [];   // tokens of the inspected target (click-to-copy lookup)
 let lastSelectedKey = ''; // scroll-into-view only when the selection moves
+
+/** Targets matching the current filter; shared with app.js keyboard navigation. */
+export function filteredTargets(s) {
+  const filter = (s.targetsFilter || '').trim().toLowerCase();
+  return getSortedTargets(s.kg).filter(
+    (t) => !filter || String(t.value).toLowerCase().includes(filter),
+  );
+}
+
+/** Switch to the Network Map focused on targetValue (using unfiltered KG index). */
+export function jumpToTargetMap(targetValue, reason = 'targets:map') {
+  const s = getState();
+  const key = targetValue || s.selectedTargetKey;
+  const all = getSortedTargets(s.kg);
+  const idx = all.findIndex((t) => t.value === key);
+  setState({
+    activeTab: 'sitemap',
+    sitemapTargetIdx: idx >= 0 ? idx : s.sitemapTargetIdx,
+    selectedTargetKey: key,
+    selectedNodeHost: key,
+    selectedNodePath: '/',
+    sitemapGraphScope: 'target',
+  }, reason);
+}
 
 function grayBadgeHTML(label) {
   return badgeHTML('--gray-light', label);
@@ -40,18 +64,6 @@ function targetRowHTML(t, kg) {
     counterPill('T', (t.tokens || []).length, '--purple', false),
   ];
   return parts.join(` ${sep} `);
-}
-
-function portsHTML(t) {
-  const ports = t.open_ports || [];
-  if (ports.length === 0) return 'None';
-  const ps = t.port_services;
-  if (ps && typeof ps === 'object' && !Array.isArray(ps)) {
-    return ports
-      .map((p) => (ps[p] ? `${p} (${escapeHTML(String(ps[p]))})` : String(p)))
-      .join(', ');
-  }
-  return ports.join(', ');
 }
 
 function vulnsHTML(kg, t) {
@@ -101,9 +113,9 @@ function inspectorHTML(s, kg, t) {
     `<div class="progress-fill" style="width:${pct}%;background:var(${phaseColorVar(phase)})"></div>` +
     '</div></div>';
 
-  const ports = portsHTML(t);
-  if (ports !== 'None' || (t.open_ports || []).length > 0) {
-    html += `<section><h4 class="sec-ports">Open Ports</h4><div>${ports}</div></section>`;
+  const openPorts = t.open_ports || [];
+  if (openPorts.length > 0) {
+    html += `<section><h4 class="sec-ports">Open Ports</h4><div>${openPorts.join(', ')}</div></section>`;
   }
   const vulns = vulnsHTML(kg, t);
   if (vulns) {
@@ -170,36 +182,20 @@ export function mount(root) {
     if (getState().targetsFilter !== v) setState({ targetsFilter: v }, 'targets:filter');
   });
 
-  // Double-click-to-open via two rapid clicks on the same row. The list
-  // re-renders (innerHTML replace) on every selection change, so the browser
-  // never synthesizes a native dblclick here — detect it on this stable
-  // container instead.
-  let openKey = '';
-  let openAt = 0;
+  const isDblClick = createDblClickTracker();
   list.addEventListener('click', (ev) => {
     const row = ev.target.closest('.list-row[data-key]');
     if (!row) return;
     setState({ selectedTargetKey: row.dataset.key }, 'targets:select');
-    const now = Date.now();
-    if (row.dataset.key === openKey && now - openAt < 400) {
-      openKey = '';
-      openAt = 0;
-      let idx = curSorted.findIndex((t) => t.value === row.dataset.key);
-      if (idx < 0) idx = 0;
-      setState({ selectedTargetKey: row.dataset.key, sitemapTargetIdx: idx, activeTab: 'sitemap' }, 'targets:map');
-      return;
+    if (isDblClick(row.dataset.key)) {
+      jumpToTargetMap(row.dataset.key, 'targets:map');
     }
-    openKey = row.dataset.key;
-    openAt = now;
   });
 
   // Inspector content is replaced wholesale on render; delegate on the pane.
   inspector.addEventListener('click', (ev) => {
     if (ev.target.closest('#view-in-map')) {
-      const key = getState().selectedTargetKey;
-      let idx = curSorted.findIndex((t) => t.value === key);
-      if (idx < 0) idx = 0;
-      setState({ selectedTargetKey: key, sitemapTargetIdx: idx, activeTab: 'sitemap' }, 'targets:map');
+      jumpToTargetMap(getState().selectedTargetKey, 'targets:map');
       return;
     }
     if (ev.target.closest('#reveal-secrets')) {
@@ -222,7 +218,6 @@ export function mount(root) {
     }
   });
 
-  curSorted = [];
   curTokens = [];
   lastSelectedKey = '';
 }
@@ -239,10 +234,7 @@ export function render(root) {
 
   if (refs.filter.value !== s.targetsFilter) refs.filter.value = s.targetsFilter;
 
-  const filter = s.targetsFilter.trim().toLowerCase();
-  const visible = curSorted = getSortedTargets(s.kg).filter(
-    (t) => !filter || String(t.value).toLowerCase().includes(filter),
-  );
+  const visible = filteredTargets(s);
 
   if (!s.selectedTargetKey && visible.length > 0) {
     setState({ selectedTargetKey: visible[0].value }, 'targets:autoselect');

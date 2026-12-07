@@ -56,13 +56,65 @@ export const PHASE_SHORT = {
   "reporting": "Report",
 };
 
-export const SEVERITY_RANK = {
+const SEVERITY_RANK = {
   critical: 0,
   high: 1,
   medium: 2,
   low: 3,
   informational: 4,
 };
+
+const SCAN_GLYPHS = {
+  running: '●',
+  finished: '✔',
+  error: '✖',
+  stopped: '■',
+};
+
+const SCAN_STATUS_VARS = {
+  running: '--green',
+  finished: '--green-soft',
+  error: '--red',
+  stopped: '--fg-muted',
+};
+
+const SCAN_STATUS_FG = {
+  '--green': 'f-green',
+  '--green-soft': 'f-gsoft',
+  '--red': 'f-red',
+  '--fg-muted': 'f-muted',
+};
+
+export function scanGlyph(status, fallback = '·') {
+  return ownGet(SCAN_GLYPHS, String(status ?? '')) ?? fallback;
+}
+
+export function scanStatusColorVar(status) {
+  return ownGet(SCAN_STATUS_VARS, String(status ?? '')) ?? '--fg-muted';
+}
+
+export function scanStatusFgClass(status) {
+  return ownGet(SCAN_STATUS_FG, scanStatusColorVar(status)) ?? 'f-muted';
+}
+
+const SEVERITY_SUMMARY_ORDER = [
+  ['critical', 'Critical'],
+  ['high', 'High'],
+  ['medium', 'Medium'],
+  ['low', 'Low'],
+  ['informational', 'Informational'],
+];
+
+export function severitySummaryBadgesHTML(counts, { lowercase = false, emptyHTML = '' } = {}) {
+  let total = 0;
+  const out = [];
+  for (const [sev, label] of SEVERITY_SUMMARY_ORDER) {
+    const n = (counts && counts[sev]) || 0;
+    total += n;
+    if (n > 0) out.push(badgeHTML(severityColorVar(sev), `${lowercase ? sev : label} ${n}`));
+  }
+  return total === 0 ? emptyHTML : out.join(' ');
+}
 
 // ANSI-256 palettes from src/tui/styles.go.
 const PHASE_ANSI = {
@@ -115,11 +167,8 @@ const ANSI_BADGE = {
   86: "b-cyan",
   33: "b-blue",
   111: "b-chat",
-  99: "b-purple",
   46: "b-green",
-  42: "b-gsoft",
   28: "b-gdark",
-  220: "b-yellow",
   226: "b-ybright",
   214: "b-orange",
   202: "b-odeep",
@@ -212,7 +261,7 @@ export function badgeHTML(colorVar, label) {
 
 // Decodes a Go %q double-quoted literal (must start with `"` and consume the
 // ENTIRE input, mirroring strconv.Unquote). Returns null on any parse error.
-export function unquoteGoString(src) {
+function unquoteGoString(src) {
   const s = String(src ?? "");
   if (!s.startsWith('"')) return null;
   let out = "";
@@ -290,16 +339,8 @@ function spliceBadge(line, marker, badge) {
   return escapeHTML(line.slice(0, idx)) + badge + escapeHTML(line.slice(idx + marker.length));
 }
 
-function hashString(s) {
-  let h = 5381;
-  for (let i = 0; i < s.length; i++) h = (((h << 5) + h + s.charCodeAt(i)) >>> 0) >>> 0;
-  return h.toString(36);
-}
-
-// entry: LogEntry {category, text}; opts: {collapseSummaries, expandedOverride,
-// summaryId?}. Returns the entry's HTML WITHOUT the outer `.log-line` wrapper
-// (callers wrap it). data-summary-id uses opts.summaryId when given, else a
-// stable hash of the summary body.
+// entry: LogEntry {category, text}; opts: {collapseSummaries, expandedOverride}.
+// Returns the entry's HTML WITHOUT the outer `.log-line` wrapper.
 export function renderLogEntry(entry, opts = {}) {
   const text = entry && typeof entry.text === "string" ? entry.text : "";
   let ts = "";
@@ -372,13 +413,9 @@ export function renderLogEntry(entry, opts = {}) {
           const lines = body.split("\n");
           const extra = lines.length - 1;
           if (extra > 0) {
-            const id =
-              opts.summaryId !== undefined && opts.summaryId !== null
-                ? String(opts.summaryId)
-                : `s${hashString(body)}`;
             bodyHTML =
               `${escapeHTML(lines[0])} ` +
-              `<button class="log-summary-toggle" data-summary-id="${escapeHTML(id)}">[+${extra} lines]</button>`;
+              `<button class="log-summary-toggle">[+${extra} lines]</button>`;
           } else {
             bodyHTML = escapeHTML(body);
           }

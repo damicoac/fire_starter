@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"time"
 
@@ -69,14 +70,14 @@ type agentEnv struct {
 // validation so log_vulnerability updates the original record. currentTarget
 // is the target the calling loop operates on; it scopes knowledge-graph
 // queries, vulnerability attribution, and helper evidence checks.
-func dispatchToolCall(ctx context.Context, env *agentEnv, call fantasy.ToolCallContent, origVulnID string, currentTarget string) (string, error) {
+func dispatchToolCall(ctx context.Context, env *agentEnv, call fantasy.ToolCallContent, origVulnID string, currentTarget string) string {
 	helperMode := origVulnID != ""
 
 	// Helpers validate findings; only the orchestrator target loop may
 	// complete a target. (The target loop intercepts target_completed in
 	// splitSubmitToolCall before dispatch, so this only fires for helpers.)
 	if helperMode && call.ToolName == "target_completed" {
-		return "TOOL_ERROR: helper sub-agent cannot complete the orchestrator target.", nil
+		return "TOOL_ERROR: helper sub-agent cannot complete the orchestrator target."
 	}
 
 	if !helperMode {
@@ -89,13 +90,13 @@ func dispatchToolCall(ctx context.Context, env *agentEnv, call fantasy.ToolCallC
 
 	switch call.ToolName {
 	case "advance_target_phase":
-		return dispatchAdvanceTargetPhase(env, call, helperMode), nil
+		return dispatchAdvanceTargetPhase(env, call, helperMode)
 	case "log_vulnerability":
-		return dispatchLogVulnerability(env, call, origVulnID, helperMode, currentTarget), nil
+		return dispatchLogVulnerability(env, call, origVulnID, helperMode, currentTarget)
 	case "query_knowledge_graph":
-		return dispatchQueryKnowledgeGraph(env, call, currentTarget), nil
+		return dispatchQueryKnowledgeGraph(env, call, currentTarget)
 	}
-	return dispatchTechniqueTool(ctx, env, call, helperMode, currentTarget), nil
+	return dispatchTechniqueTool(ctx, env, call, helperMode, currentTarget)
 }
 
 // dispatchAdvanceTargetPhase advances a target to the next red team phase. The
@@ -520,7 +521,7 @@ func allowlistedIPsSummary(allowlist map[string]bool) string {
 	for ip := range allowlist {
 		ips = append(ips, ip)
 	}
-	sortStrings(ips)
+	sort.Strings(ips)
 	return strings.Join(ips, ", ")
 }
 

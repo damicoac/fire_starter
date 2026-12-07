@@ -9,22 +9,45 @@ import (
 	"sync"
 )
 
-// DefaultDBURI is the built-in Postgres connection URI used when neither
-// FIRE_STARTER_DB_URI nor DATABASE_URL is set: the bundled fire-starter-postgres
-// container on loopback port 5433 (5432 is taken by sibling projects) with TLS
-// disabled for local use.
-const DefaultDBURI = "postgres://postgres:fire_starter@127.0.0.1:5433/fire_starter?sslmode=disable"
+// DefaultLocalSQLiteURI is the zero-setup local database URI used when running
+// the native Go binary without FIRE_STARTER_DB_URI, DATABASE_URL, or an
+// explicit non-SQLite FIRE_STARTER_DB_BACKEND (containers bake in
+// FIRE_STARTER_DB_BACKEND=postgres so they require a Postgres DSN instead).
+const DefaultLocalSQLiteURI = "sqlite://fire_starter.db"
+
+func readDSNEnvOrFile(envKey string) string {
+	if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+		return v
+	}
+	if p := strings.TrimSpace(os.Getenv(envKey + "_FILE")); p != "" {
+		if b, err := os.ReadFile(p); err == nil {
+			if v := strings.TrimSpace(string(b)); v != "" {
+				return v
+			}
+		}
+	}
+	return ""
+}
 
 // ResolveDBURI resolves the effective database connection URI:
-// FIRE_STARTER_DB_URI, then DATABASE_URL, then DefaultDBURI. Empty or
-// whitespace-only variables count as unset.
+// FIRE_STARTER_DB_URI (_FILE), then DATABASE_URL (_FILE), then the backend
+// default (DefaultLocalSQLiteURI when FIRE_STARTER_DB_BACKEND is unset or
+// sqlite; "memory://" for memory; empty for remote backends like postgres so
+// container deployments fail fast when no DSN is configured).
 func ResolveDBURI() string {
 	for _, key := range []string{"FIRE_STARTER_DB_URI", "DATABASE_URL"} {
-		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if v := readDSNEnvOrFile(key); v != "" {
 			return v
 		}
 	}
-	return DefaultDBURI
+	switch ConfiguredBackend() {
+	case "", "sqlite":
+		return DefaultLocalSQLiteURI
+	case "memory":
+		return "memory://"
+	default:
+		return ""
+	}
 }
 
 // TestDSN returns the DSN of the disposable PostgreSQL instance used by the
@@ -275,14 +298,23 @@ func parseKeywordDSNFields(dsn string) (fields []dsnField, ok bool) {
 	return fields, true
 }
 
-// RedactDSN masks the password in dsn for logging. URL form: url.User(username)
-// replaces url.UserPassword. Keyword form: every password value becomes ****,
-// parsed exactly the way lib/pq's fromDSN parses them — spaces are allowed
-// around '=', bare values end at whitespace with backslash escapes, and values
-// may be single-quoted. Anything unparsable returns the sentinel.
+// RedactDSN masks credentials in dsn for safe logging across all supported
+// backends (URL DSNs like postgres:// / mysql://, local sqlite:// / file: /
+// memory:// paths, and libpq keyword=value DSNs). Unparseable keyword DSNs
+// return the sentinel.
 func RedactDSN(dsn string) string {
-	if isURLDSN(dsn) {
-		u, err := url.Parse(dsn)
+	trimmed := strings.TrimSpace(dsn)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "sqlite://") || strings.HasPrefix(lower, "sqlite3://") ||
+		strings.HasPrefix(lower, "file:") || strings.HasPrefix(lower, "memory://") ||
+		lower == ":memory:" {
+		return trimmed
+	}
+	if strings.Contains(trimmed, "://") {
+		u, err := url.Parse(trimmed)
 		if err != nil {
 			return redactedDSNSentinel
 		}
@@ -293,6 +325,11 @@ func RedactDSN(dsn string) string {
 			}
 		}
 		return u.String()
+	}
+	// Bare filesystem path (e.g., "fire_starter.db" or "/data/fire_starter.db")
+	// without '=' keyword pairs contains no credentials.
+	if !strings.Contains(trimmed, "=") {
+		return trimmed
 	}
 	return redactKeywordDSN(dsn)
 }

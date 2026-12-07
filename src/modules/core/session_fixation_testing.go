@@ -19,7 +19,6 @@ type SessionFixationTesting struct {
 
 	probeAttempts int
 	probeErrors   int
-	lastProbeErr  error
 
 	// postClient does not follow redirects: the rotation cookie is issued on
 	// the 302 hop, which a redirect-following client never sees in
@@ -223,7 +222,6 @@ func (m *SessionFixationTesting) testCookie(ctx context.Context, cookieName stri
 	if err != nil {
 		m.Mu.Lock()
 		m.probeErrors++
-		m.lastProbeErr = err
 		m.Mu.Unlock()
 		return
 	}

@@ -73,10 +73,7 @@ type KGVulnerability struct {
 
 // KGCredential is one harvested credential pair shown in the target
 // inspector.
-type KGCredential struct {
-	Username string
-	Password string
-}
+type KGCredential = api.Credential
 
 type KGTarget struct {
 	Value                string
@@ -88,7 +85,7 @@ type KGTarget struct {
 	Vulnerabilities      []string
 	VulnerabilityDetails []KGVulnerability
 	Credentials          []KGCredential
-	SiteMap              *matrix.SiteMap `json:"site_map,omitempty"`
+	SiteMap              *matrix.SiteMap
 }
 
 // tab identifies one of the six full-screen workbench tabs.
@@ -208,10 +205,7 @@ func parseKG(data []byte, existingTargets []KGTarget) []KGTarget {
 				siteMap = nil
 			}
 		}
-		creds := make([]KGCredential, 0, len(t.Credentials))
-		for _, c := range t.Credentials {
-			creds = append(creds, KGCredential{Username: c.Username, Password: c.Password})
-		}
+		creds := append([]KGCredential(nil), t.Credentials...)
 		newTargets = append(newTargets, KGTarget{
 			Value:                t.Value,
 			Type:                 t.Type,
@@ -752,7 +746,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.finalReport = msg.Report
 		if m.finalReport != "" {
 			reportText := "\n" + lipgloss.NewStyle().Foreground(lipgloss.Color("86")).Render("--- Final Report ---\n"+m.finalReport)
-			m.allLogs = append(m.allLogs, LogEntry{Category: LogCategoryGeneral, Text: reportText})
+			m.appendLog(LogEntry{Category: LogCategoryGeneral, Text: reportText})
 			if m.activeTab == tabLogs && m.ready {
 				m.refreshLogs(true)
 			}
@@ -771,7 +765,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.finished = true
 		if msg.Error != "" {
 			entry := LogEntry{Category: LogCategoryErrors, Text: "⚠ " + msg.Error}
-			m.allLogs = append(m.allLogs, entry)
+			m.appendLog(entry)
 			if m.activeTab == tabLogs && m.ready {
 				m.refreshLogs(true)
 			}
@@ -810,7 +804,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		// Stop/delete/scan failures outside the form surface as error logs.
-		m.allLogs = append(m.allLogs, LogEntry{Category: LogCategoryErrors, Text: "⚠ " + msg.Error})
+		m.appendLog(LogEntry{Category: LogCategoryErrors, Text: "⚠ " + msg.Error})
 		if m.activeTab == tabLogs && m.ready {
 			m.refreshLogs(true)
 		}
@@ -946,14 +940,14 @@ func (m Model) topBarView() string {
 		if elapsed := scanElapsed(*s); elapsed != "" {
 			info += " · " + elapsed
 		}
-		status = glyph + statusStyle.Render(" "+truncateEllipsis(info, max(20, m.width/2)))
+		status = glyph + mutedStyle.Render(" "+truncateEllipsis(info, max(20, m.width/2)))
 	} else if m.finished {
-		status = statusStyle.Render("Finished")
+		status = mutedStyle.Render("Finished")
 	} else {
-		status = m.spinner.View() + statusStyle.Render(" Working…")
+		status = m.spinner.View() + mutedStyle.Render(" Working…")
 	}
-	elapsed := statusStyle.Render("⏱ " + formatDuration(time.Since(m.start)))
-	targets := statusStyle.Render(fmt.Sprintf("Targets %d", len(m.kgTargets)))
+	elapsed := mutedStyle.Render("⏱ " + formatDuration(time.Since(m.start)))
+	targets := mutedStyle.Render(fmt.Sprintf("Targets %d", len(m.kgTargets)))
 	var conn string
 	if m.connDown {
 		conn = warnStyle.Render("⚠ server unreachable")
@@ -1087,7 +1081,7 @@ func (m Model) tabContentView() string {
 	return ""
 }
 
-func (m Model) helpOverlay(base string) string {
+func (m Model) helpOverlay() string {
 	box := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color("205")).
@@ -1110,7 +1104,7 @@ func (m Model) View() string {
 	// any residual overflow so the terminal never scrolls the top away.
 	view = lipgloss.NewStyle().Height(m.height).MaxHeight(m.height).Render(view)
 	if m.showHelp {
-		view = m.helpOverlay(view)
+		view = m.helpOverlay()
 	}
 	return view
 }

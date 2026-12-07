@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -46,7 +45,6 @@ type jwtBaselineSnapshot struct {
 
 type jwtProbeOutcome struct {
 	name       string
-	token      string
 	statusCode int
 	body       string
 	err        error
@@ -106,10 +104,6 @@ func baselineUsesJWTSession(b jwtBaselineSnapshot) bool {
 	return false
 }
 
-// errJWTProbeFailed stands in for a probe request that could not be built,
-// sent, or read; only its presence is consumed (failedProbes accounting).
-var errJWTProbeFailed = errors.New("jwt probe request failed")
-
 func (m *JWTSecurityAudit) probeNoToken(ctx context.Context) jwtProbeOutcome {
 	req, err := http.NewRequestWithContext(ctx, "GET", m.Target, nil)
 	if err != nil {
@@ -131,18 +125,18 @@ func (m *JWTSecurityAudit) probeNoToken(ctx context.Context) jwtProbeOutcome {
 func (m *JWTSecurityAudit) probeToken(ctx context.Context, name string, token string) jwtProbeOutcome {
 	req, err := http.NewRequestWithContext(ctx, "GET", m.Target, nil)
 	if err != nil {
-		return jwtProbeOutcome{name: name, token: token, err: err}
+		return jwtProbeOutcome{name: name, err: err}
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 
 	resp, err := m.Client.Do(req)
 	if err != nil {
-		return jwtProbeOutcome{name: name, token: token, err: err}
+		return jwtProbeOutcome{name: name, err: err}
 	}
 	defer resp.Body.Close()
 	respBody, _ := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
 
-	return jwtProbeOutcome{name: name, token: token, statusCode: resp.StatusCode, body: strings.ToLower(string(respBody))}
+	return jwtProbeOutcome{name: name, statusCode: resp.StatusCode, body: strings.ToLower(string(respBody))}
 }
 
 func isAuthAcceptedStatus(statusCode int) bool {

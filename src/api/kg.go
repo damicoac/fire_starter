@@ -31,11 +31,8 @@ type KGTargetDTO struct {
 	SiteMap         json.RawMessage   `json:"site_map,omitempty"`
 }
 
-// KGCredentialDTO mirrors matrix.CredentialInfo.
-type KGCredentialDTO struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
-}
+// KGCredentialDTO aliases Credential so wire credential pairs share one definition.
+type KGCredentialDTO = Credential
 
 // KGVulnerabilityDTO mirrors the marshaled form of matrix.VulnInfo, whose
 // fields carry no json tags — encoding/json emits the Go field names, so

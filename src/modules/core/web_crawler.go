@@ -274,14 +274,7 @@ func init() {
 		maxDepth := PayloadInt(payload, "max_depth", 2)
 		onLog(fmt.Sprintf("Starting WebCrawler on: %s with depth %d", target, maxDepth))
 
-		var customURLs []string
-		if urlsAny, ok := payload["urls"].([]any); ok {
-			for _, u := range urlsAny {
-				if s, ok := u.(string); ok && s != "" {
-					customURLs = append(customURLs, s)
-				}
-			}
-		}
+		customURLs := PayloadStrings(payload, "urls")
 
 		crawler := NewWebCrawler(target, customURLs, maxDepth)
 

@@ -270,12 +270,7 @@ func dedupVulnerabilities(ctx context.Context, model fantasy.LanguageModel, vuln
 		log.Debugf("LLM finding-merge pass failed; keeping deterministic dedup: %v", err)
 		return deduped
 	}
-	var respText string
-	for _, c := range resp.Content {
-		if tc, ok := c.(fantasy.TextContent); ok {
-			respText += tc.Text
-		}
-	}
+	respText := extractFantasyText(resp)
 	var ops []llmMergeOp
 	if err := json.Unmarshal([]byte(respText), &ops); err != nil {
 		log.Debugf("LLM finding-merge output is not valid JSON; keeping deterministic dedup: %v", err)
@@ -332,13 +327,17 @@ func generateNarrativeReport(ctx context.Context, model fantasy.LanguageModel, v
 		log.Errorf("Failed to generate final report via LLM: %v", err)
 		return ""
 	}
-	var reportStr string
+	return extractFantasyText(resp)
+}
+
+func extractFantasyText(resp *fantasy.Response) string {
+	var b strings.Builder
 	for _, c := range resp.Content {
 		if tc, ok := c.(fantasy.TextContent); ok {
-			reportStr += tc.Text
+			b.WriteString(tc.Text)
 		}
 	}
-	return reportStr
+	return b.String()
 }
 
 // generateFinalReport produces the final executive report, appends the

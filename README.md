@@ -21,8 +21,9 @@ Fire Starter is a Go-based autonomous security assessment agent built for author
 - Dedicated assessment confidence evaluation (`src/modules/core/assessment_confidence.go`) to prevent false positives
 - Modular Go execution layer with self-registering module factories in `src/modules/core`
 - Shared knowledge graph that tracks targets, open ports, session credentials, tokens, and vulnerability evidence
-- Postgres-backed persistence for execution logs, vulnerability records, and per-target engagement state (phase, executed tools, credentials, site map)
-- Markdown report output in `fire_starter_report.md` separating confirmed vulnerabilities from informational findings
+- Pluggable persistence (`matrix.Store`): local pure-Go SQLite (`fire_starter.db`) by default when running the native Go binary + TUI, and PostgreSQL by default when running containerized Server (`-serve`) + Web UI (with easy extension for other backends)
+- Embedded zero-dependency Web UI served at `/` in `-serve` mode alongside REST/SSE endpoints
+- Markdown report output plus machine-readable JSON and SARIF exports stored in the database and optionally mirrored on disk
 - Configurable provider support for OpenAI, Anthropic, Gemini, and local OpenAI-compatible endpoints (ollama and google are accepted as aliases for local and gemini)
 - Optional efficiency mode for aggressively triaging low-value targets
 
@@ -97,26 +98,32 @@ Re-issues stored proof-of-concept requests against live targets without a provid
 
 MCP clients launch the binary and speak JSON-RPC 2.0 over STDIO; target scope is loopback-only unless `-config` widens it (see [CLI flags](#cli-flags)).
 
-## Database
+## Database & Deployment
 
-Fire Starter stores its persisted state (findings, execution logs, per-target engagement state) in PostgreSQL; the legacy `fire_starter.db` SQLite file is no longer read or written and any existing file is left untouched.
+Fire Starter uses a pluggable database layer (`matrix.Store`) with two default operating modes:
 
-Start a local PostgreSQL container with the bundled helper (Apple `container` preferred, Docker fallback; data survives restarts):
+- **Native Go binary (local CLI / TUI)**: defaults to a local pure-Go SQLite file (`sqlite://fire_starter.db`) with zero external setup—just build and run `./fire_starter`.
+- **Containerized Server + Web UI (`Containerfile` / `compose.yaml`)**: defaults to `-serve -addr 0.0.0.0:8765` with PostgreSQL (`FIRE_STARTER_DB_BACKEND=postgres`).
+
+### Quick container stack (local or cloud VM)
 
 ```bash
-scripts/start-db.sh start    # also: stop | restart | status | logs
+cp .env.example .env
+# Set FIRE_STARTER_API_TOKEN and your LLM provider key in .env
+docker compose up -d --build
+# Open http://127.0.0.1:8765/
 ```
 
-The app reads its connection string from `FIRE_STARTER_DB_URI` and fails fast at startup if the database is unreachable. If that happens, run `scripts/start-db.sh status` (or `container logs fire-starter-postgres`) and start the database before rerunning. `deploy-container.sh` brings the database up and wires the DSN automatically.
+For HTTPS on any cloud VM (`--profile tls`), external managed databases (`compose.external-db.yaml`), local Ollama (`--profile local-llm`), security hardening, and adding custom database backends, see [docs/deployment.md](docs/deployment.md).
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `FIRE_STARTER_DB_URI` | set automatically by `deploy-container.sh` | PostgreSQL connection URI the app connects with |
-| `FIRE_STARTER_PG_PORT` | `5433` | host port for the PostgreSQL container (mapped to 5432, loopback only) |
-| `FIRE_STARTER_PG_DATA` | `~/fire_starter_postgres` | host directory backing `/var/lib/postgresql/data` |
-| `FIRE_STARTER_PG_PASSWORD` | `fire_starter` | PostgreSQL superuser password |
+| `FIRE_STARTER_DB_BACKEND` | `sqlite` (native) / `postgres` (container) | Database backend (`sqlite`, `postgres`, `memory`, or custom registered backend) |
+| `FIRE_STARTER_DB_URI` / `DATABASE_URL` | `sqlite://fire_starter.db` (native) / required for `postgres` | Database connection URI (`*_FILE` variants supported) |
+| `FIRE_STARTER_API_TOKEN` | _(empty)_ | Bearer token required on non-loopback `-serve` binds (`*_FILE` supported) |
+| `FIRE_STARTER_ALLOW_UNAUTHENTICATED` | `false` | Opt-out for non-loopback `-serve` behind an authenticating proxy/VPN |
+| `PORT` / `FIRE_STARTER_ADDR` | `127.0.0.1:8765` (`0.0.0.0:8765` in container) | Listen address for `-serve` |
 
-Lower-level knobs (`PG_CONTAINER_NAME`, `PG_IMAGE`, `DB_NAME`, `DB_USER`, `DB_PASS`, `CONTAINER_BIN`) are honored by `scripts/start-db.sh` as well. Schema migrations are applied by the binary itself when it opens the database; the script only creates it.
 See [docs/deployment.md](docs/deployment.md) for the complete environment-variable table, secrets via `*_FILE`, and all deployment topologies.
 
 ## CLI flags
@@ -280,6 +287,7 @@ CI also runs `golangci-lint` with Go `1.26.2`.
 ## Documentation
 
 - `docs/quick_start.md`: user setup and usage guide
+- `docs/deployment.md`: local, container, cloud-agnostic VM, and pluggable DB backend guide
 - `docs/test.md`: verification workflow
 - `docs/building_modules.md`: module authoring guide
 - `docs/agent_data_flow_diagram.md`: orchestration and data flow overview

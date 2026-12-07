@@ -1,0 +1,8 @@
+{$FIRE_STARTER_DOMAIN:localhost} {
+	encode gzip
+
+	reverse_proxy fire_starter:8765 {
+		# Disable response buffering so SSE scan streams flush immediately.
+		flush_interval -1
+	}
+}

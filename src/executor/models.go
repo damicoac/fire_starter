@@ -8,14 +8,13 @@ import (
 )
 
 type Decision struct {
-	UseCase              string         `json:"use_case"`
-	Technique            string         `json:"technique"`
-	Function             string         `json:"function"`
-	ProblemTheToolSolves string         `json:"problem_the_tool_solves"`
-	Identifier           string         `json:"identifier"`
-	Payload              map[string]any `json:"payload,omitempty"`
-	Phase                string         `json:"phase,omitempty"`
-	AttackID             string         `json:"attack_id,omitempty"`
+	UseCase              string `json:"use_case"`
+	Technique            string `json:"technique"`
+	Function             string `json:"function"`
+	ProblemTheToolSolves string `json:"problem_the_tool_solves"`
+	Identifier           string `json:"identifier"`
+	Phase                string `json:"phase,omitempty"`
+	AttackID             string `json:"attack_id,omitempty"`
 }
 
 type DecisionData struct {
@@ -43,22 +42,11 @@ type ToolDefinition struct {
 //go:embed decisions.json
 var embeddedDecisions []byte
 
-// readDecisionsFile returns the decisions catalog embedded at build time from
-// src/executor/decisions.json, so packaged binaries keep working without the
-// source tree. The embedded copy itself cannot fail to load; the error return
-// keeps LoadDecisions' propagation shape intact.
-func readDecisionsFile() ([]byte, error) {
-	return embeddedDecisions, nil
-}
-
-// LoadDecisions reads and parses the decisions configuration into a slice of Decisions.
+// LoadDecisions parses the decisions catalog embedded at build time from
+// src/executor/decisions.json into a slice of Decisions.
 func LoadDecisions() ([]Decision, error) {
-	bytes, err := readDecisionsFile()
-	if err != nil {
-		return nil, err
-	}
 	var data DecisionData
-	if err := json.Unmarshal(bytes, &data); err != nil {
+	if err := json.Unmarshal(embeddedDecisions, &data); err != nil {
 		return nil, err
 	}
 	return data.Decisions, nil

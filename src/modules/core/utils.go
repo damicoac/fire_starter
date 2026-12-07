@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/http"
@@ -213,26 +215,8 @@ func EnsureHTTPPrefix(target string) string {
 // ExtractHostIP returns the host of target only when it is an IP literal
 // (IPv4 or bracketed IPv6); every actual hostname yields "".
 func ExtractHostIP(target string) string {
-	trimmed := strings.TrimSpace(target)
-	if trimmed == "" {
-		return ""
-	}
-
-	candidate := trimmed
-	if !strings.Contains(candidate, "://") {
-		candidate = EnsureHTTPPrefix(candidate)
-	}
-
-	parsed, err := url.Parse(candidate)
-	if err != nil {
-		return ""
-	}
-
-	host := strings.TrimSpace(parsed.Hostname())
-	if host == "" {
-		return ""
-	}
-	if net.ParseIP(host) == nil {
+	host := ExtractTargetHost(target)
+	if host == "" || net.ParseIP(host) == nil {
 		return ""
 	}
 	if strings.Contains(host, ":") {
@@ -241,6 +225,16 @@ func ExtractHostIP(target string) string {
 		return "[" + host + "]"
 	}
 	return host
+}
+
+// randomHexToken generates nBytes of cryptographically random hex, returning
+// fallback if crypto/rand fails.
+func randomHexToken(nBytes int, fallback string) string {
+	buf := make([]byte, nBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return fallback
+	}
+	return hex.EncodeToString(buf)
 }
 
 // ExtractTargetHost extracts the hostname from a URL or target string, supporting both domains and IP addresses.

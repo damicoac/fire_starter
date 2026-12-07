@@ -19,8 +19,6 @@ package core
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -46,7 +44,6 @@ type hhiCandidate struct {
 	URL    string // absolute URL to probe
 	Method string // GET for path matches, the form's method for email forms
 	Body   string // url-encoded form body for POST candidates, empty for GET
-	Source string // how it was found: "path-match" or "email-form"
 }
 
 // hhiCandidatePathRE matches candidate paths per the module contract.
@@ -86,11 +83,7 @@ func NewHostHeaderInjection(target string) *HostHeaderInjection {
 
 // hhiRandomMarker returns an ephemeral attacker-<8hex>.example.com marker.
 func hhiRandomMarker() string {
-	buf := make([]byte, 4)
-	if _, err := rand.Read(buf); err != nil {
-		return "attacker-00000000.example.com"
-	}
-	return "attacker-" + hex.EncodeToString(buf) + ".example.com"
+	return "attacker-" + randomHexToken(4, "00000000") + ".example.com"
 }
 
 // hhiFormBody renders a discovered form's fields into a POST body: hidden
@@ -144,7 +137,7 @@ func (m *HostHeaderInjection) discoverHostHeaderCandidates(ctx context.Context, 
 			continue
 		}
 		if hhiCandidatePathRE.MatchString(parsed.Path) {
-			addCandidate(hhiCandidate{URL: pageURL, Method: http.MethodGet, Source: "path-match"})
+			addCandidate(hhiCandidate{URL: pageURL, Method: http.MethodGet})
 		}
 	}
 
@@ -170,7 +163,7 @@ func (m *HostHeaderInjection) discoverHostHeaderCandidates(ctx context.Context, 
 			// Parse the individual form so fields and the resolved action
 			// stay consistent with the inner HTML the email check ran on.
 			for _, form := range csrfParseForms(fm[0], base) {
-				addCandidate(hhiCandidate{URL: form.Action, Method: http.MethodPost, Body: hhiFormBody(form), Source: "email-form"})
+				addCandidate(hhiCandidate{URL: form.Action, Method: http.MethodPost, Body: hhiFormBody(form)})
 			}
 		}
 	}

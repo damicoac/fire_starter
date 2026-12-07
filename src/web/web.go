@@ -32,7 +32,8 @@ func Assets() fs.FS {
 // mistyped /api/... URLs must fail loudly instead of silently returning the
 // HTML shell. Basic hardening headers ride along on every response.
 func Handler() http.Handler {
-	fileServer := http.FileServer(http.FS(Assets()))
+	assets := Assets()
+	fileServer := http.FileServer(http.FS(assets))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -49,7 +50,7 @@ func Handler() http.Handler {
 			if clean == "" || clean == "." {
 				clean = "index.html"
 			}
-			info, err := fs.Stat(Assets(), clean)
+			info, err := fs.Stat(assets, clean)
 			if err != nil || info.IsDir() {
 				// Also 404 directories: http.FileServer would render a
 				// listing of the embedded assets.

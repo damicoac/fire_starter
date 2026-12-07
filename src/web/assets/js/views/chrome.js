@@ -9,7 +9,7 @@ import {
 } from '/js/state.js';
 import {
   escapeHTML, formatDuration, PHASE_ORDER, PHASE_SHORT,
-  severityColorVar, phaseColorVar, badgeHTML,
+  phaseColorVar, scanGlyph, scanStatusFgClass, severitySummaryBadgesHTML,
 } from '/js/format.js';
 import { normalizeBaseURL } from '/js/api.js';
 import { getApi, testConnect } from '/js/actions.js';
@@ -40,29 +40,6 @@ const SESSION_START = Date.now();
 
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 let spinnerIdx = 0;
-
-// Port of scanGlyph / scanStatusColor (src/tui/scans.go:30-56).
-const SCAN_GLYPHS = { running: '●', finished: '✔', error: '✖', stopped: '■' };
-const SCAN_STATUS_VARS = {
-  running: '--green',      // ANSI 46
-  finished: '--green-soft',// ANSI 42
-  error: '--red',          // ANSI 196
-  stopped: '--fg-muted',   // ANSI 240
-};
-const SCAN_STATUS_FG = {
-  '--green': 'f-green',
-  '--green-soft': 'f-gsoft',
-  '--red': 'f-red',
-  '--fg-muted': 'f-muted',
-};
-
-const SEVERITY_BADGES = [
-  ['critical', 'Critical'],
-  ['high', 'High'],
-  ['medium', 'Medium'],
-  ['low', 'Low'],
-  ['informational', 'Informational'],
-];
 
 // FullHelp groups (src/tui/keys.go:59-66) plus the web-only additions column.
 const HELP_GROUPS = [
@@ -111,7 +88,7 @@ export function tickChrome() {
 
 // ── Small HTML helpers ─────────────────────────────────────────────────────
 
-function serverButtonHTML(st) {
+function serverButtonHTML() {
   return `<button class="top-server-btn" type="button">⚙ Server</button>`;
 }
 
@@ -124,9 +101,8 @@ function selectedScan(st) {
 }
 
 function scanStatusHTML(sel) {
-  const varName = SCAN_STATUS_VARS[sel.status] || '--fg-muted';
-  const glyph = SCAN_GLYPHS[sel.status] || '·';
-  const fg = SCAN_STATUS_FG[varName] || 'f-muted';
+  const glyph = scanGlyph(sel.status);
+  const fg = scanStatusFgClass(sel.status);
   const target = sel.target || '(no target)';
   let info = `${sel.id} · ${target} · ${sel.status}`;
   const elapsed = scanElapsedText(sel);
@@ -135,16 +111,9 @@ function scanStatusHTML(sel) {
 }
 
 function severityBadgesHTML(kg) {
-  const counts = getSeverityCounts(kg);
-  let total = 0;
-  const out = [];
-  for (const [sev, label] of SEVERITY_BADGES) {
-    const n = counts[sev] || 0;
-    total += n;
-    if (n > 0) out.push(badgeHTML(severityColorVar(sev), `${label} ${n}`));
-  }
-  if (total === 0) return '<span class="top-muted">Vulns 0</span>';
-  return out.join(' ');
+  return severitySummaryBadgesHTML(getSeverityCounts(kg), {
+    emptyHTML: '<span class="top-muted">Vulns 0</span>',
+  });
 }
 
 function topLine1HTML(st) {
@@ -205,19 +174,26 @@ function helpPanelHTML() {
 
 function connectPanelHTML() {
   const st = getState();
+  const api = getApi();
+  const hint = st.authRequired ? 'API token required to access this server.' : '';
   return `
     <h2>⚙ Server Connection</h2>
     <div class="form-grid">
       <div class="form-row">
         <label class="f-label" for="connect-url">Server URL</label>
-        <input type="text" id="connect-url" value="${escapeHTML(st.baseURL || '')}"
+        <input type="text" id="connect-url" value="${escapeHTML(api.baseURL || '')}"
                placeholder="http://host:port (blank = same-origin)" autocomplete="url" spellcheck="false">
+      </div>
+      <div class="form-row">
+        <label class="f-label" for="connect-token">API Token</label>
+        <input type="password" id="connect-token" value="${escapeHTML(api.token || '')}"
+               placeholder="Optional bearer token (required for remote/cloud servers)" autocomplete="off" spellcheck="false">
       </div>
     </div>
     <div class="form-actions">
       <button class="btn" type="button" id="connect-test">Connect &amp; Test</button>
     </div>
-    <div class="form-err" id="connect-status"></div>`;
+    <div class="form-err" id="connect-status">${escapeHTML(hint)}</div>`;
 }
 
 /** Toggle + populate the help overlay. Called by the coordinator on every
@@ -255,6 +231,7 @@ export function renderConnectModal() {
 function submitConnect() {
   const urlInput = document.getElementById('connect-url');
   if (!urlInput) return;
+  const tokenInput = document.getElementById('connect-token');
   const status = document.getElementById('connect-status');
   if (status) status.textContent = '';
 
@@ -266,7 +243,7 @@ function submitConnect() {
 
   const api = getApi();
   api.setBaseURL(normalized);
-  setState({ baseURL: normalized }, 'connect');
+  if (tokenInput) api.setToken(tokenInput.value);
 
   // testConnect() (coordinator): lists scans, toasts + closes this modal on
   // success, writes the failure to #connect-status otherwise.

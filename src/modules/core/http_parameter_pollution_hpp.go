@@ -198,19 +198,5 @@ func hppConcatenationEvidence(body, originalVal, pollutedVal string) bool {
 }
 
 func init() {
-	RegisterModule("http_parameter_pollution_hpp", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting HttpParameterPollutionHpp on: %s", target))
-
-		tester := NewHttpParameterPollutionHpp(target)
-		tester.SetThreads(PayloadInt(payload, "threads", 5))
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("http_parameter_pollution_hpp", "HttpParameterPollutionHpp", NewHttpParameterPollutionHpp)
 }

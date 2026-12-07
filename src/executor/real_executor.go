@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 
 	modules "fire_starter/src/modules/core"
@@ -39,8 +38,6 @@ func New(decisions []Decision) (*Real, error) {
 			if mod, err := factory(dummyPayload, func(string) {}); err == nil && mod != nil {
 				underlying := mod.GetUnderlying()
 				if _, ok := underlying.(modules.SessionAware); ok {
-					sessionAwareTools[tool.Name] = true
-				} else if _, ok := underlying.(interface{ GetBaseModule() *modules.BaseModule }); ok {
 					sessionAwareTools[tool.Name] = true
 				}
 			}
@@ -132,8 +129,6 @@ func (e *Real) executeDecision(ctx context.Context, decision Decision, payload m
 		if cookiesStr != "" {
 			if sa, ok := module.(modules.SessionAware); ok {
 				sa.SetCookies(cookiesStr)
-			} else if hasBaseModule, ok := module.(interface{ GetBaseModule() *modules.BaseModule }); ok {
-				hasBaseModule.GetBaseModule().SetCookies(cookiesStr)
 			}
 		}
 	}
@@ -152,25 +147,9 @@ func (e *Real) executeDecision(ctx context.Context, decision Decision, payload m
 		injectCookies(module.GetUnderlying())
 
 		// Configure thread concurrency if specified in payload and module supports it
-		if threadsVal, ok := payload["threads"]; ok {
-			var threads int
-			switch v := threadsVal.(type) {
-			case int:
-				threads = v
-			case float64:
-				threads = int(v)
-			case string:
-				threads, _ = strconv.Atoi(v)
-			}
-			if threads > 0 {
-				if tc, ok := module.GetUnderlying().(modules.ThreadConfigurable); ok {
-					tc.SetThreads(threads)
-				} else if hasBaseModule, ok := module.GetUnderlying().(interface{ GetBaseModule() *modules.BaseModule }); ok {
-					base := hasBaseModule.GetBaseModule()
-					if base != nil {
-						base.SetThreads(threads)
-					}
-				}
+		if threads := modules.PayloadInt(payload, "threads", 0); threads > 0 {
+			if tc, ok := module.GetUnderlying().(modules.ThreadConfigurable); ok {
+				tc.SetThreads(threads)
 			}
 		}
 
@@ -198,14 +177,6 @@ func (e *Real) executeDecision(ctx context.Context, decision Decision, payload m
 				pocs := pp.GetPoCs()
 				if len(pocs) > 0 {
 					resultOutput["reproduction_steps"] = pocs
-				}
-			} else if hasBaseModule, ok := module.GetUnderlying().(interface{ GetBaseModule() *modules.BaseModule }); ok {
-				base := hasBaseModule.GetBaseModule()
-				if base != nil {
-					pocs := base.GetPoCs()
-					if len(pocs) > 0 {
-						resultOutput["reproduction_steps"] = pocs
-					}
 				}
 			}
 		}

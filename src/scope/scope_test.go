@@ -174,3 +174,19 @@ func TestNewGuardSkipsUnparseable(t *testing.T) {
 		t.Errorf("AllowedIPs = %v, want only the two parseable entries", got)
 	}
 }
+
+func TestGuardDenyCIDRsOverrideAllowlist(t *testing.T) {
+	g := NewGuardWithDeny(
+		[]string{"169.254.169.254", "203.0.113.10", "fe80::1"},
+		DefaultCloudMetadataDenyCIDRs,
+	)
+	if g.AllowIP("169.254.169.254") {
+		t.Fatal("expected cloud metadata IPv4 to be blocked even when in allowlist")
+	}
+	if g.AllowIP("fe80::1") {
+		t.Fatal("expected link-local IPv6 to be blocked even when in allowlist")
+	}
+	if !g.AllowIP("203.0.113.10") {
+		t.Fatal("expected authorized public IP to remain allowed")
+	}
+}

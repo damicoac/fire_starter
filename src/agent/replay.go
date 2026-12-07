@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -45,8 +44,6 @@ const (
 	// replayHTTPTimeout bounds each replayed request; replay must never hang
 	// the run on a dead target.
 	replayHTTPTimeout = 15 * time.Second
-	// replayBodyCap bounds how much of the replay response body is read.
-	replayBodyCap = 8 * 1024
 	// replayBodyHeadBytes is the normalized body prefix compared against the
 	// stored PoC response.
 	replayBodyHeadBytes = 256
@@ -124,7 +121,7 @@ func replayFinding(client *http.Client, v matrix.VulnInfo) replayRow {
 		row.Detail = "stored request carries no absolute URL"
 		return row
 	}
-	if targetHost := replayTargetHost(v.TargetDomain); targetHost != "" && !strings.EqualFold(httpReq.URL.Hostname(), targetHost) {
+	if targetHost := core.ExtractTargetHost(v.TargetDomain); targetHost != "" && !strings.EqualFold(httpReq.URL.Hostname(), targetHost) {
 		row.Verdict = ReplayVerdictNoEvidence
 		row.Detail = fmt.Sprintf("stored request host %q does not match finding target %q", httpReq.URL.Hostname(), v.TargetDomain)
 		return row
@@ -137,7 +134,7 @@ func replayFinding(client *http.Client, v matrix.VulnInfo) replayRow {
 		return row
 	}
 	defer resp.Body.Close()
-	body, _ := core.ReadBoundedBody(resp.Body, replayBodyCap)
+	body, _ := core.ReadBoundedBody(resp.Body, core.MaxPoCResponseBytes)
 
 	// A legacy finding with a request but neither a stored status nor a
 	// stored response has nothing to compare against.
@@ -179,7 +176,7 @@ func extractStoredPoCRequest(testCode string) (string, bool) {
 		if strings.HasPrefix(line, "curl ") {
 			return line, true
 		}
-		if method, rest, ok := parseRawRequestLine(line); ok {
+		if isRawRequestLine(line) {
 			// Collect the rest of the raw request: headers up to a blank
 			// line, then the body.
 			var block strings.Builder
@@ -200,30 +197,24 @@ func extractStoredPoCRequest(testCode string) (string, bool) {
 				block.WriteString("\n")
 				block.WriteString(next)
 			}
-			_ = method
-			_ = rest
 			return block.String(), true
 		}
 	}
 	return "", false
 }
 
-// parseRawRequestLine reports whether line is an HTTP/1.x request line and
-// returns its method and request-target.
-func parseRawRequestLine(line string) (method, target string, ok bool) {
+// isRawRequestLine reports whether line is an HTTP/1.x request line.
+func isRawRequestLine(line string) bool {
 	fields := strings.Fields(line)
 	if len(fields) != 3 {
-		return "", "", false
+		return false
 	}
 	switch fields[0] {
 	case "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS":
 	default:
-		return "", "", false
+		return false
 	}
-	if !strings.HasPrefix(fields[2], "HTTP/1.") {
-		return "", "", false
-	}
-	return fields[0], fields[1], true
+	return strings.HasPrefix(fields[2], "HTTP/1.")
 }
 
 // buildReplayRequest turns stored request text into an *http.Request. The
@@ -247,23 +238,6 @@ func buildReplayRequest(requestText string) (*http.Request, error) {
 	// requests that still carry it.
 	req.RequestURI = ""
 	return req, nil
-}
-
-// replayTargetHost returns the hostname of a stored target domain, tolerating
-// scheme-less and NormalizeURL-mangled forms ("example.com", "example.com/x",
-// "http://example.com:8080").
-func replayTargetHost(targetDomain string) string {
-	t := strings.TrimSpace(targetDomain)
-	if t == "" {
-		return ""
-	}
-	if !strings.Contains(t, "//") {
-		t = "http://" + t
-	}
-	if u, err := url.Parse(t); err == nil {
-		return u.Hostname()
-	}
-	return ""
 }
 
 // buildRequestFromCurl translates a curl command line into an *http.Request.

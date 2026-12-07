@@ -21,6 +21,7 @@ import (
 	"golang.org/x/net/publicsuffix"
 
 	"fire_starter/src/executor"
+	core "fire_starter/src/modules/core"
 )
 
 // GenerateVulnID generates a deterministic hash for a vulnerability based on its target and description.
@@ -150,15 +151,8 @@ type CredentialInfo struct {
 	Password string `json:"password"`
 }
 
-// ProofOfConcept is the layering-bound twin of core.ProofOfConcept
-// (src/modules/core/base_module.go); an import cycle keeps them separate, so
-// fields and JSON tags must stay in sync by hand.
-type ProofOfConcept struct {
-	Description string `json:"description"`
-	Request     string `json:"request"`
-	Response    string `json:"response"`
-	StatusCode  int    `json:"status_code"`
-}
+// ProofOfConcept aliases core.ProofOfConcept so both packages share one type.
+type ProofOfConcept = core.ProofOfConcept
 
 type TestCase struct {
 	VulnID      string           `json:"vuln_id"`
@@ -400,13 +394,9 @@ func (t *Target) Clone(includeTestCases bool) *Target {
 func (kg *KnowledgeGraph) GetTarget(value string) (*Target, bool) {
 	kg.mu.RLock()
 	defer kg.mu.RUnlock()
-	normalized := NormalizeURL(value)
-	t, ok := kg.targets[normalized]
+	t, ok := kg.lookupTargetLocked(NormalizeURL(value), value)
 	if !ok {
-		t, ok = kg.targets[value]
-		if !ok {
-			return nil, false
-		}
+		return nil, false
 	}
 	return t.Clone(true), true
 }
@@ -503,13 +493,9 @@ func (kg *KnowledgeGraph) MutateTarget(value string, fn func(t *Target)) bool {
 	defer kg.triggerUpdate()
 	kg.mu.Lock()
 	defer kg.mu.Unlock()
-	normalized := NormalizeURL(value)
-	t, ok := kg.targets[normalized]
+	t, ok := kg.lookupTargetLocked(NormalizeURL(value), value)
 	if !ok {
-		t, ok = kg.targets[value]
-		if !ok {
-			return false
-		}
+		return false
 	}
 	fn(t)
 	return true
@@ -534,16 +520,34 @@ type ExtractedIntelligence struct {
 	Summary         string           `json:"summary"`
 }
 
+func truncateToolResult(resultData string) string {
+	if len(resultData) > 30000 {
+		return resultData[:30000] + "... [TRUNCATED]"
+	}
+	return resultData
+}
+
+func extractPoCsFromMap(m map[string]any) []ProofOfConcept {
+	steps, ok := m["reproduction_steps"]
+	if !ok {
+		return nil
+	}
+	stepsBytes, err := json.Marshal(steps)
+	if err != nil {
+		return nil
+	}
+	var pocs []ProofOfConcept
+	_ = json.Unmarshal(stepsBytes, &pocs)
+	return pocs
+}
+
 func (kg *KnowledgeGraph) ExtractIntelligence(ctx context.Context, model fantasy.LanguageModel, toolName, target string, payload map[string]any, resultData string) (string, string, error) {
 	if model == nil {
 		kg.structuralExtract(toolName, target, payload, resultData)
 		return "Structural extraction complete.", "{}", nil
 	}
 
-	truncatedResult := resultData
-	if len(truncatedResult) > 30000 {
-		truncatedResult = truncatedResult[:30000] + "... [TRUNCATED]"
-	}
+	truncatedResult := truncateToolResult(resultData)
 
 	// Read known findings without minting a target; suppresses re-reporting
 	// of already-recorded findings under new wording.
@@ -616,10 +620,7 @@ Output:
 	var parsedResult map[string]any
 	var pocs []ProofOfConcept
 	if err := json.Unmarshal([]byte(resultData), &parsedResult); err == nil {
-		if steps, ok := parsedResult["reproduction_steps"]; ok {
-			stepsBytes, _ := json.Marshal(steps)
-			json.Unmarshal(stepsBytes, &pocs)
-		}
+		pocs = extractPoCsFromMap(parsedResult)
 	}
 
 	allowedIPs, allowedURLs := kg.filterCandidatesByScope(extracted.DiscoveredIPs, extracted.DiscoveredURLs)
@@ -665,7 +666,6 @@ Output:
 	if kg.Memory != nil {
 		kg.Memory.Store(MemoryEntry{
 			Content:   fmt.Sprintf("Tool: %s | Target: %s | Summary: %s", toolName, target, summary),
-			Source:    toolName,
 			Timestamp: time.Now(),
 			Metadata: map[string]string{
 				"target":    target,
@@ -757,10 +757,7 @@ func (kg *KnowledgeGraph) structuralExtract(toolName, target string, payload map
 	var pocs []ProofOfConcept
 	if err := json.Unmarshal([]byte(resultData), &parsed); err == nil {
 		if parsedMap, ok := parsed.(map[string]any); ok {
-			if steps, ok := parsedMap["reproduction_steps"]; ok {
-				stepsBytes, _ := json.Marshal(steps)
-				json.Unmarshal(stepsBytes, &pocs)
-			}
+			pocs = extractPoCsFromMap(parsedMap)
 		}
 
 		var inspect func(any)
@@ -772,10 +769,7 @@ func (kg *KnowledgeGraph) structuralExtract(toolName, target string, payload map
 					if statusVal == "vulnerable" || statusVal == "informational" {
 						desc := describeStatusFinding(val, toolName, statusVal)
 						payloadBytes, _ := json.Marshal(payload)
-						truncatedResult := resultData
-						if len(truncatedResult) > 30000 {
-							truncatedResult = truncatedResult[:30000] + "... [TRUNCATED]"
-						}
+						truncatedResult := truncateToolResult(resultData)
 						tc := TestCase{
 							ToolName:    toolName,
 							Target:      target,
@@ -1426,12 +1420,7 @@ func (kg *KnowledgeGraph) AddURL(u string, baseCtx string) {
 	}
 
 	kg.mu.RLock()
-	var domains []string
-	if len(kg.TargetDomains) > 0 {
-		domains = append([]string(nil), kg.TargetDomains...)
-	} else if kg.BaseDomain != "" {
-		domains = []string{kg.BaseDomain}
-	}
+	domains := kg.scopeDomainsLocked()
 	kg.mu.RUnlock()
 
 	host := strings.ToLower(parsed.Hostname())

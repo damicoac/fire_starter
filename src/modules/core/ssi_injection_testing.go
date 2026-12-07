@@ -67,7 +67,6 @@ func (m *SsiInjectionTesting) Execute(ctx context.Context) ([]SsiInjectionTestin
 	}
 
 	stats, runErr := runMarkerInjection(ctx, m.Client, m.MaxThreads, parsedURL, markerInjectionSpec{
-		name:                "SSI injection testing",
 		payloads:            ssiPayloads,
 		isMarker:            ssiMarkerPresent,
 		baselineMarker:      ssiBaselineMarkerPresent,

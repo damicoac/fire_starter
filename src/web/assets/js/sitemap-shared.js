@@ -25,3 +25,13 @@ export function sortedChildren(node) {
   kids.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   return kids;
 }
+
+/** Count visible descendants of node under filter. */
+export function countDescendants(node, filter) {
+  let n = 0;
+  for (const [, child] of sortedChildren(node)) {
+    if (filterMatches(filter, child.status_code || 0)) continue;
+    n += 1 + countDescendants(child, filter);
+  }
+  return n;
+}

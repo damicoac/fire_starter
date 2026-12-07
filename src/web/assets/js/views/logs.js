@@ -1,11 +1,11 @@
 // views/logs.js — Logs tab: filter pills, grouped/expanded toggle, incremental
 // append-only rendering of renderLogEntry output, and pin-to-bottom autoscroll.
 
-import { getState, setState } from '/js/state.js';
+import { getState, setState, LOG_FILTERS } from '/js/state.js';
 import { renderLogEntry } from '/js/format.js';
 import { updateScrollPct } from '/js/dom.js';
 
-const FILTER_LABELS = [['', 'All'], ['tools', 'Tools'], ['chat', 'Chat'], ['errors', 'Errors']];
+const FILTER_LABELS = LOG_FILTERS.map((f) => [f, f ? f[0].toUpperCase() + f.slice(1) : 'All']);
 
 let refs = null;
 
@@ -135,7 +135,7 @@ function lineEl(entry, idx, collapse, expandedSet) {
 
 function updateBody(s) {
   const { allLogs, logFilter, collapseSummaries, expandedSummaries } = s;
-  const sig = `${logFilter}\u0000${collapseSummaries}\u0000${allLogs.length}\u0000${allLogs.length ? allLogs[0] : ''}`;
+  const sig = `${logFilter}\u0000${collapseSummaries}\u0000${allLogs.length}`;
 
   // Append-only fast path: unfiltered, same collapse mode, purely grown list
   // whose head reference is unchanged (no LOG_CAP trim happened) and whose

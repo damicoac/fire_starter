@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"fire_starter/src/matrix"
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/progress"
 	tea "github.com/charmbracelet/bubbletea"
@@ -16,13 +17,13 @@ import (
 // phaseOrder is the canonical engagement-phase sequence; it drives
 // phaseBreakdown and the inspector progress bar.
 var phaseOrder = []string{
-	"pre-engagement",
-	"reconnaissance",
-	"scanning-enumeration",
-	"vulnerability-analysis",
-	"exploitation",
-	"post-exploitation",
-	"reporting",
+	string(matrix.PhasePreEngagement),
+	string(matrix.PhaseReconnaissance),
+	string(matrix.PhaseScanning),
+	string(matrix.PhaseVulnerabilityAnalysis),
+	string(matrix.PhaseExploitation),
+	string(matrix.PhasePostExploitation),
+	string(matrix.PhaseReporting),
 }
 
 const noTargetsEmptyState = "No targets discovered yet."
@@ -126,9 +127,7 @@ func fitLines(s string, n int) string {
 // count-badge key on a second line, so the full legend survives the 45%-wide
 // pane at 100 columns (49 cells would not fit on one line).
 func targetsListHeader(width int) string {
-	title := paneTitleStyle.Render(" Targets")
-	legend := mutedStyle.Render(" P ports · V vulns · C creds · T tokens")
-	return truncateEllipsis(title, width) + "\n" + truncateEllipsis(legend, width)
+	return listHeader(" Targets", " P ports · V vulns · C creds · T tokens", width)
 }
 
 // wrapHangingIndent word-wraps s to width, indenting continuation lines by
@@ -157,10 +156,7 @@ func renderInspector(t KGTarget, revealSecrets bool, width int) string {
 			break
 		}
 	}
-	barColor := lipgloss.Color("214")
-	if c, ok := phaseColors[t.CurrentPhase]; ok {
-		barColor = c
-	}
+	barColor := phaseColor(t.CurrentPhase)
 
 	titleRow := lipgloss.JoinHorizontal(lipgloss.Top,
 		lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205")).Render(truncateEllipsis(t.Value, max(10, width-24))),
@@ -182,19 +178,19 @@ func renderInspector(t KGTarget, revealSecrets bool, width int) string {
 		for i, p := range t.OpenPorts {
 			ports[i] = strconv.Itoa(p)
 		}
-		b.WriteString(sectionTitleStyle.Foreground(lipgloss.Color("99")).Render("Open Ports") + "\n")
+		b.WriteString(paneTitleStyle.Foreground(lipgloss.Color("99")).Render("Open Ports") + "\n")
 		b.WriteString(wrapHangingIndent(strings.Join(ports, ", "), width, 0) + "\n\n")
 	}
 
 	if len(t.VulnerabilityDetails) > 0 {
-		b.WriteString(sectionTitleStyle.Foreground(lipgloss.Color("196")).Render("Vulnerabilities") + "\n")
+		b.WriteString(paneTitleStyle.Foreground(lipgloss.Color("196")).Render("Vulnerabilities") + "\n")
 		for _, v := range t.VulnerabilityDetails {
 			prefix := fmt.Sprintf("[%s %s] ", statusBadge(v.Status), severityBadge(v.Severity))
 			b.WriteString(wrapHangingIndent(prefix+v.Finding, width, 2) + "\n")
 		}
 		b.WriteString("\n")
 	} else if len(t.Vulnerabilities) > 0 {
-		b.WriteString(sectionTitleStyle.Foreground(lipgloss.Color("196")).Render("Vulnerabilities") + "\n")
+		b.WriteString(paneTitleStyle.Foreground(lipgloss.Color("196")).Render("Vulnerabilities") + "\n")
 		for _, v := range t.Vulnerabilities {
 			b.WriteString(wrapHangingIndent("[candidate] "+v, width, 2) + "\n")
 		}
@@ -202,7 +198,7 @@ func renderInspector(t KGTarget, revealSecrets bool, width int) string {
 	}
 
 	if len(t.Tokens) > 0 {
-		b.WriteString(sectionTitleStyle.Foreground(lipgloss.Color("220")).Render("Tokens / Cookies") + "\n")
+		b.WriteString(paneTitleStyle.Foreground(lipgloss.Color("220")).Render("Tokens / Cookies") + "\n")
 		for _, token := range t.Tokens {
 			b.WriteString("  • " + truncateEllipsis(token, 24) + "\n")
 		}
@@ -210,7 +206,7 @@ func renderInspector(t KGTarget, revealSecrets bool, width int) string {
 	}
 
 	if len(t.Credentials) > 0 {
-		b.WriteString(sectionTitleStyle.Foreground(lipgloss.Color("250")).Render("Credentials") + "\n")
+		b.WriteString(paneTitleStyle.Foreground(lipgloss.Color("250")).Render("Credentials") + "\n")
 		for _, cred := range t.Credentials {
 			line := cred.Username + ":••••••"
 			if revealSecrets {

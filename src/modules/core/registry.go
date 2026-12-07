@@ -189,6 +189,76 @@ func PayloadInt(payload map[string]any, key string, fallback int) int {
 	return fallback
 }
 
+// Credential is a username/password pair passed to credential-testing modules.
+type Credential struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// PayloadStrings extracts a slice of non-empty trimmed strings from payload[key],
+// accepting a single string (optionally comma-separated), []string, or []any.
+func PayloadStrings(payload map[string]any, key string) []string {
+	v, ok := payload[key]
+	if !ok || v == nil {
+		return nil
+	}
+	var out []string
+	switch raw := v.(type) {
+	case string:
+		for _, part := range strings.Split(raw, ",") {
+			if s := strings.TrimSpace(part); s != "" {
+				out = append(out, s)
+			}
+		}
+	case []string:
+		for _, item := range raw {
+			if s := strings.TrimSpace(item); s != "" {
+				out = append(out, s)
+			}
+		}
+	case []any:
+		for _, item := range raw {
+			if s := strings.TrimSpace(fmt.Sprint(item)); s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+// parseCredentialsPayload parses []Credential from payload["credentials"] (or
+// falls back to single top-level username/password keys when absent).
+func parseCredentialsPayload(payload map[string]any, requirePassword bool) []Credential {
+	var creds []Credential
+	add := func(u, p string) {
+		u = strings.TrimSpace(u)
+		if u == "" || (requirePassword && p == "") {
+			return
+		}
+		creds = append(creds, Credential{Username: u, Password: p})
+	}
+	switch raw := payload["credentials"].(type) {
+	case []Credential:
+		for _, c := range raw {
+			add(c.Username, c.Password)
+		}
+	case []any:
+		for _, item := range raw {
+			if m, ok := item.(map[string]any); ok {
+				add(PayloadString(m, "username", ""), PayloadString(m, "password", ""))
+			}
+		}
+	case []map[string]any:
+		for _, m := range raw {
+			add(PayloadString(m, "username", ""), PayloadString(m, "password", ""))
+		}
+	}
+	if len(creds) == 0 {
+		add(PayloadString(payload, "username", ""), PayloadString(payload, "password", ""))
+	}
+	return creds
+}
+
 // registerSimpleModule registers the common factory shape: read the
 // target from payload "url", log "Starting <display> on: <target>",
 // construct the module, and wrap its Execute. Factories needing
@@ -198,6 +268,9 @@ func registerSimpleModule[M interface {
 }, R any](technique, display string, ctor func(target string) M) {
 	RegisterModule(technique, func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
 		target := PayloadString(payload, "url", "")
+		if target == "" {
+			target = PayloadString(payload, "target", "")
+		}
 		onLog(fmt.Sprintf("Starting %s on: %s", display, target))
 		tester := ctor(target)
 		return ModuleWrapper{

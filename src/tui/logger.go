@@ -29,7 +29,6 @@ type LogEntry = api.LogEntry
 // text gets a quote border, tool summaries get a collapsible header plus a
 // bordered body.
 var (
-	timeStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
 	loopBadge       = lipgloss.NewStyle().Background(lipgloss.Color("205")).Foreground(lipgloss.Color("0")).Bold(true).Padding(0, 1)
 	toolBadge       = lipgloss.NewStyle().Background(lipgloss.Color("86")).Foreground(lipgloss.Color("0")).Bold(true).Padding(0, 1)
 	chatBadge       = lipgloss.NewStyle().Background(lipgloss.Color("111")).Foreground(lipgloss.Color("0")).Bold(true).Padding(0, 1)
@@ -51,7 +50,7 @@ func RenderLogEntry(entry api.LogEntry) string {
 	ts := ""
 	line := entry.Text
 	if len(entry.Text) > 9 && entry.Text[2] == ':' && entry.Text[5] == ':' && entry.Text[8] == ' ' {
-		ts = timeStyle.Render(entry.Text[:8]) + " "
+		ts = mutedStyle.Render(entry.Text[:8]) + " "
 		line = entry.Text[9:]
 	}
 	prefix := ts

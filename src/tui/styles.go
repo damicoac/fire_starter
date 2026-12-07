@@ -4,25 +4,22 @@ import (
 	"fmt"
 	"strings"
 
+	"fire_starter/src/matrix"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
 
 var (
-	statusStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("240"))
-
 	phaseColors = map[string]lipgloss.Color{
-		"pre-engagement":         lipgloss.Color("245"),
-		"reconnaissance":         lipgloss.Color("33"),
-		"scanning-enumeration":   lipgloss.Color("214"),
-		"vulnerability-analysis": lipgloss.Color("196"),
-		"exploitation":           lipgloss.Color("129"),
-		"post-exploitation":      lipgloss.Color("201"),
-		"reporting":              lipgloss.Color("46"),
+		string(matrix.PhasePreEngagement):         lipgloss.Color("245"),
+		string(matrix.PhaseReconnaissance):        lipgloss.Color("33"),
+		string(matrix.PhaseScanning):              lipgloss.Color("214"),
+		string(matrix.PhaseVulnerabilityAnalysis): lipgloss.Color("196"),
+		string(matrix.PhaseExploitation):          lipgloss.Color("129"),
+		string(matrix.PhasePostExploitation):      lipgloss.Color("201"),
+		string(matrix.PhaseReporting):             lipgloss.Color("46"),
 	}
 
-	sectionTitleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("86")).Bold(true)
 	mutedStyle          = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
 	warnStyle           = lipgloss.NewStyle().Foreground(lipgloss.Color("214")).Bold(true)
 	footerStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("248")).Padding(0, 1)
@@ -42,24 +39,35 @@ var (
 )
 
 func phaseShortName(phase string) string {
-	switch phase {
-	case "pre-engagement":
+	switch matrix.Phase(phase) {
+	case matrix.PhasePreEngagement:
 		return "Pre"
-	case "reconnaissance":
+	case matrix.PhaseReconnaissance:
 		return "Recon"
-	case "scanning-enumeration":
+	case matrix.PhaseScanning:
 		return "Scan"
-	case "vulnerability-analysis":
+	case matrix.PhaseVulnerabilityAnalysis:
 		return "Vuln"
-	case "exploitation":
+	case matrix.PhaseExploitation:
 		return "Exploit"
-	case "post-exploitation":
+	case matrix.PhasePostExploitation:
 		return "Post"
-	case "reporting":
+	case matrix.PhaseReporting:
 		return "Report"
 	default:
 		return phase
 	}
+}
+
+func phaseColor(phase string) lipgloss.Color {
+	if c, ok := phaseColors[phase]; ok {
+		return c
+	}
+	return lipgloss.Color("214")
+}
+
+func listHeader(title, legend string, width int) string {
+	return truncateEllipsis(paneTitleStyle.Render(title), width) + "\n" + truncateEllipsis(mutedStyle.Render(legend), width)
 }
 
 // badgeTextForeground picks a readable text color for a badge background:
@@ -74,10 +82,7 @@ func badgeTextForeground(bg lipgloss.Color) lipgloss.Color {
 }
 
 func phaseBadge(phase string) string {
-	color := lipgloss.Color("214")
-	if c, ok := phaseColors[phase]; ok {
-		color = c
-	}
+	color := phaseColor(phase)
 	return lipgloss.NewStyle().Foreground(badgeTextForeground(color)).Background(color).Bold(true).Padding(0, 1).Render(phaseShortName(phase))
 }
 

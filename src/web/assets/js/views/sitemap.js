@@ -3,8 +3,8 @@
 // filter state so toggling `v` preserves everything.
 
 import { getState, setState, getSortedTargets, getTargetVulns, SITEMAP_FILTERS } from '/js/state.js';
-import { escapeHTML, severityLabel, statusBand } from '/js/format.js';
-import { filterMatches, joinSitePath, sortedChildren } from '/js/sitemap-shared.js';
+import { escapeHTML, statusBand, statusBadgeHTML, severityBadgeHTML } from '/js/format.js';
+import { filterMatches, joinSitePath, sortedChildren, countDescendants } from '/js/sitemap-shared.js';
 import { mountNetworkMap } from '/js/netmap.js';
 
 const NO_DATA_EMPTY = 'No site map data discovered yet.';
@@ -12,7 +12,7 @@ const NO_FILTER_MATCH = 'No nodes match the current filter.';
 
 let netmap = null; // { update, fit, zoomBy, destroy }
 let prevSig = '';
-let prevGraphSig = '';
+let graphFitted = false;
 let prevTreeKg = null; // snapshot identity for the tree cheap-path signature
 
 // ── helpers (ports of src/tui/sitemap.go; tree utils shared via
@@ -231,10 +231,10 @@ export function render(root) {
   if (!body) return;
 
   if (!target || !siteMapOf(target)) {
-    destroyNetmap(body);
+    destroyNetmap();
     body.className = '';
     body.innerHTML = `<div class="empty-state">${NO_DATA_EMPTY}</div>`;
-    renderDetail(body, null);
+    renderDetail(body);
     return;
   }
 
@@ -243,7 +243,7 @@ export function render(root) {
   } else {
     renderTree(body, s, target);
   }
-  renderDetail(body, s);
+  renderDetail(body);
 }
 
 function renderHeader(root, s, targets, target, idx) {
@@ -317,7 +317,7 @@ function renderGraph(body, s, targets, target, idx) {
     selectedPath: s.selectedNodePath,
     layout: s.sitemapGraphLayout,
     kg: s.kg || null,
-    fitRequested: prevGraphSig === '',
+    fitRequested: !graphFitted,
   };
 
   if (!netmap) {
@@ -332,29 +332,23 @@ function renderGraph(body, s, targets, target, idx) {
       onControl: (name, value) => {
         if (name === 'layout') setState({ sitemapGraphLayout: value }, 'mapctl');
         else if (name === 'scope') setState({ sitemapGraphScope: value }, 'mapctl');
-        else if (name === 'fit') fitGraph();
-        else if (name === 'zoom' && netmap) netmap.zoomBy(value === 'in' ? 1.25 : 0.8);
+        else if (name === 'zoom') {
+          if (value === 'fit') fitGraph();
+          else if (netmap) netmap.zoomBy(value === 'in' ? 1.25 : 0.8);
+        }
       },
     });
   }
-  const sig = JSON.stringify([
-    s.kg && s.kg.v, s.sitemapGraphScope, idx, s.sitemapFilter, s.sitemapGraphLayout,
-    [...model.collapsed].sort(), s.selectedNodeHost, s.selectedNodePath,
-  ]);
-  if (sig !== prevGraphSig) {
-    netmap.update(model);
-    prevGraphSig = sig;
-  } else {
-    netmap.update(model); // cheap: selection-only changes re-highlight
-  }
+  netmap.update(model);
+  graphFitted = true;
 }
 
-function destroyNetmap(body) {
+function destroyNetmap() {
   if (netmap) {
     netmap.destroy();
     netmap = null;
   }
-  prevGraphSig = '';
+  graphFitted = false;
 }
 
 // ── tree mode ─────────────────────────────────────────────────────────────
@@ -365,7 +359,7 @@ function renderTree(body, s, target) {
   let pane = body.querySelector('#sitemap-tree');
   let detail = body.querySelector('.detail-pane');
   if (!pane || !pane.classList.contains('w60')) {
-    destroyNetmap(body);
+    destroyNetmap();
     body.className = 'split-h';
     body.innerHTML = '';
     pane = document.createElement('div');
@@ -405,7 +399,7 @@ function renderTree(body, s, target) {
     const params = row.node.parameters && row.node.parameters.length > 0
       ? ` <span class="param-tag">?${escapeHTML(row.node.parameters.join(','))}</span>` : '';
     const collapsedBadge = row.expandable && !row.expanded
-      ? ` <span class="counter-pill" style="background:var(--tab-inactive-bg);color:var(--fg-dim)">+${countVisible(row, s.sitemapFilter)}</span>` : '';
+      ? ` <span class="counter-pill" style="background:var(--tab-inactive-bg);color:var(--fg-dim)">+${countDescendants(row.node, s.sitemapFilter)}</span>` : '';
     return `<div class="tree-row${row.fullPath === s.selectedNodePath ? ' selected' : ''}" data-path="${escapeHTML(row.fullPath)}">` +
       indent + `<span class="caret">${marker}</span> ` +
       `<span class="${pathCls}">${escapeHTML(row.fullPath)}</span>` + method + status + params + collapsedBadge +
@@ -417,26 +411,13 @@ function renderTree(body, s, target) {
   if (sel) sel.scrollIntoView({ block: 'nearest' });
 }
 
-function countVisible(row, filter) {
-  let n = 0;
-  const walk = (node) => {
-    for (const [, child] of sortedChildren(node)) {
-      if (filterMatches(filter, child.status_code || 0)) continue;
-      n++;
-      walk(child);
-    }
-  };
-  walk(row.node);
-  return n;
-}
-
 function cssEscape(s) {
   return (window.CSS && CSS.escape) ? CSS.escape(s) : s.replace(/"/g, '\\"');
 }
 
 // ── node detail inspector (shared by graph & tree) ────────────────────────
 
-function renderDetail(body, s) {
+function renderDetail(body) {
   const detail = body.querySelector('.detail-pane');
   if (!detail) return;
   const st = getState();
@@ -483,25 +464,5 @@ function renderDetail(body, s) {
       ? `<div class="f-muted">None</div>`
       : `<ul>${vulns.map((v) => v.candidate
           ? `<li class="vuln-line"><span class="badge b-gray b-dark">candidate</span> ${escapeHTML(v.summary)}</li>`
-          : `<li class="vuln-line"><span class="badge ${statusBadgeClass(v.Status)}">${escapeHTML(statusLabel(v.Status))}</span> <span class="badge ${sevBadgeClass(v.Severity)}">${escapeHTML(severityLabel(v.Severity))}</span> ${escapeHTML(v.Finding)}</li>`).join('')}</ul>`);
-}
-
-function statusLabel(s) { return String(s || '').trim().toLowerCase() || '?'; }
-function statusBadgeClass(s) {
-  switch (statusLabel(s)) {
-    case 'confirmed': return 'b-green b-dark';
-    case 'candidate': return 'b-ybright b-dark';
-    case 'informational': return 'b-gray b-dark';
-    default: return 'b-gray b-dark';
-  }
-}
-function sevBadgeClass(s) {
-  switch (severityLabel(s)) {
-    case 'critical': return 'b-red';
-    case 'high': return 'b-odeep';
-    case 'medium': return 'b-ybright b-dark';
-    case 'low': return 'b-green b-dark';
-    case 'informational': return 'b-gray b-dark';
-    default: return 'b-gray b-dark';
-  }
+          : `<li class="vuln-line">${statusBadgeHTML(v.Status)} ${severityBadgeHTML(v.Severity)} ${escapeHTML(v.Finding)}</li>`).join('')}</ul>`);
 }

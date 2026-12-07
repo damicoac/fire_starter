@@ -320,3 +320,40 @@ func TestGetReportLifecycle(t *testing.T) {
 		t.Fatalf("missing report err = %v, want ErrNoReport", err)
 	}
 }
+
+func TestClientBearerTokenHeader(t *testing.T) {
+	var seenAuth []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = append(seenAuth, r.Header.Get("Authorization"))
+		if r.URL.Path == "/api/v1/scans" {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"scans":[]}`)
+			return
+		}
+		if r.URL.Path == "/api/v1/scans/s1/events" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "event: stopped\ndata: {}\n\n")
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+
+	c := &Client{BaseURL: ts.URL, Token: "my-secret-token"}
+	if _, err := c.ListScans(context.Background()); err != nil {
+		t.Fatalf("ListScans: %v", err)
+	}
+	ch := make(chan tea.Msg, 4)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	c.Stream(ctx, "s1", 1, ch)
+
+	if len(seenAuth) < 2 {
+		t.Fatalf("expected >= 2 requests, got %d", len(seenAuth))
+	}
+	for i, hdr := range seenAuth {
+		if hdr != "Bearer my-secret-token" {
+			t.Errorf("request %d Authorization = %q, want Bearer my-secret-token", i, hdr)
+		}
+	}
+}

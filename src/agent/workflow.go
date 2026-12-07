@@ -329,16 +329,7 @@ func restoreFoldLegacyTargetState(env *agentEnv, hostKey string, st matrix.Store
 				}
 			}
 		}
-		seenCreds := make(map[matrix.CredentialInfo]bool, len(t.Credentials)+len(st.Credentials))
-		for _, cred := range t.Credentials {
-			seenCreds[cred] = true
-		}
-		for _, cred := range st.Credentials {
-			if !seenCreds[cred] {
-				seenCreds[cred] = true
-				t.Credentials = append(t.Credentials, cred)
-			}
-		}
+		t.Credentials = unionSlices(t.Credentials, st.Credentials)
 		if haveSitemap {
 			if t.SiteMap == nil {
 				t.SiteMap = &sm
@@ -390,7 +381,7 @@ func buildAllowlist(env *agentEnv) map[string]bool {
 		// Non-IP entries are hostnames; resolve them the same way
 		// ConfigScopeGuard does so the run-mode allowlist and the scope
 		// guard agree on what the whitelist covers.
-		for _, resolved := range extractIPsFromTarget(trimmed) {
+		for _, resolved := range scope.ResolveIPs(trimmed) {
 			allowlist[resolved] = true
 			env.kg.AddAllowedIP(resolved)
 			env.kg.AddIP(resolved)
@@ -453,7 +444,7 @@ func configureTargetScope(env *agentEnv, scopeGuard *scope.Guard) {
 	kg.SetTargetScope(domains, base)
 
 	allowlist := buildAllowlist(env)
-	targetIPs := extractIPsFromTarget(target)
+	targetIPs := scope.ResolveIPs(target)
 	for _, ip := range targetIPs {
 		if len(allowlist) == 0 || allowlist[ip] {
 			kg.AddAllowedIP(ip)
@@ -471,13 +462,6 @@ func configureTargetScope(env *agentEnv, scopeGuard *scope.Guard) {
 	kg.SetContextValue("rules_of_engagement", cfg.RulesOfEngagement)
 	env.allowlist = allowlist
 	env.scopeGuard = scopeGuard
-}
-
-// extractIPsFromTarget resolves a target string (URL, IP literal, or host) to
-// its routable IP addresses, excluding unspecified addresses. Thin delegate
-// to the shared scope package.
-func extractIPsFromTarget(target string) []string {
-	return scope.ResolveIPs(target)
 }
 
 // deriveDefaultTargetDomains derives the scoped domain set from the initial
