@@ -22,8 +22,16 @@ func NewToolRegistry(decisions []Decision) *ToolRegistry {
 			Identifier:  decision.Identifier,
 			Technique:   decision.Technique,
 			Phase:       decisionPhase(decision.Phase),
+			// The schema must be a plain top-level object: OpenAI-family
+			// providers (OpenRouter included) reject oneOf/anyOf/allOf at
+			// the root of tool parameter schemas with invalid_function_
+			// parameters, which made every decision tool unusable there.
+			// The ip/url/payload exclusivity constraint is expressed in the
+			// description instead.
 			InputSchema: map[string]any{
 				"type": "object",
+				"description": "Execution context or target parameters for the technique. " +
+					"Provide exactly one of 'ip', 'url', or 'payload' at the top level.",
 				"properties": map[string]any{
 					"ip": map[string]any{
 						"type":        "string",
@@ -41,11 +49,6 @@ func NewToolRegistry(decisions []Decision) *ToolRegistry {
 						"type":        "object",
 						"description": "Execution context or target parameters for the selected module (e.g. url, target, etc.). Cookies/State are handled automatically.",
 					},
-				},
-				"anyOf": []map[string]any{
-					{"type": "object", "required": []string{"ip"}},
-					{"type": "object", "required": []string{"url"}},
-					{"type": "object", "required": []string{"payload"}},
 				},
 			},
 		}

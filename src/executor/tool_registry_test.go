@@ -1,6 +1,9 @@
 package executor
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestToolRegistry_SortsByIdentifier(t *testing.T) {
 	decisions := []Decision{
@@ -56,18 +59,35 @@ func TestToolNameFromDecision_TrimsUnderscoresAndSpecialChars(t *testing.T) {
 	}
 }
 
-func TestToolRegistry_InputSchemaAnyOfContract(t *testing.T) {
+func TestToolRegistry_InputSchemaStrictObjectContract(t *testing.T) {
 	registry := NewToolRegistry([]Decision{{Identifier: "001", Technique: "google_dorking", UseCase: "u", Function: "f", ProblemTheToolSolves: "p"}})
 	tools := registry.ListTools()
 	if len(tools) != 1 {
 		t.Fatalf("expected 1 tool, got %d", len(tools))
 	}
 
-	anyOf, ok := tools[0].InputSchema["anyOf"].([]map[string]any)
-	if !ok {
-		t.Fatalf("expected anyOf to be []map[string]any, got %T", tools[0].InputSchema["anyOf"])
+	// OpenAI-family providers reject oneOf/anyOf/allOf (and enum/const/not)
+	// at the ROOT of tool parameter schemas, so the schema must be a plain
+	// object with the exclusivity constraint carried in its description.
+	if _, bad := tools[0].InputSchema["anyOf"]; bad {
+		t.Fatalf("InputSchema must not carry a root-level anyOf (rejected as invalid_function_parameters)")
 	}
-	if len(anyOf) != 3 {
-		t.Fatalf("expected 3 anyOf alternatives, got %d", len(anyOf))
+	if tools[0].InputSchema["type"] != "object" {
+		t.Fatalf("InputSchema type = %v, want object", tools[0].InputSchema["type"])
+	}
+	desc, _ := tools[0].InputSchema["description"].(string)
+	for _, key := range []string{"ip", "url", "payload"} {
+		if !strings.Contains(desc, "'"+key+"'") {
+			t.Fatalf("schema description %q must mention exclusivity key %q", desc, key)
+		}
+	}
+	props, ok := tools[0].InputSchema["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected properties map, got %T", tools[0].InputSchema["properties"])
+	}
+	for _, key := range []string{"ip", "url", "payload"} {
+		if _, ok := props[key]; !ok {
+			t.Fatalf("properties missing %q", key)
+		}
 	}
 }
