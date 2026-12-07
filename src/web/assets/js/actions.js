@@ -91,7 +91,8 @@ export function followScan(id, fromTab = '') {
       if (g !== getState().streamGen) return;
       setState({ finishedReportLine: '■ scan stopped' }, 'sse');
     },
-    onTerminalError: (msg) => {
+    onTerminalError: (g, msg) => {
+      if (g !== getState().streamGen) return;
       setState({ finishedReportLine: '✖ ' + msg }, 'sse');
     },
   });

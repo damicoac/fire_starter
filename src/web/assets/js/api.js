@@ -155,7 +155,8 @@ export class ApiClient {
         }
         if (resp.status === 404) {
           if (resp.body) resp.body.cancel().catch(() => {});
-          if (handlers.onTerminalError) handlers.onTerminalError('scan not found (server restarted?)');
+          if (stopped || ctrl.signal.aborted) return;
+          if (handlers.onTerminalError) handlers.onTerminalError(gen, 'scan not found (server restarted?)');
           return;
         }
         if (!resp.ok || !resp.body) {

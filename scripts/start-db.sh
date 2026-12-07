@@ -24,14 +24,11 @@ DB_USER="${DB_USER:-postgres}"
 DB_PASS="${DB_PASS:-${FIRE_STARTER_PG_PASSWORD:-fire_starter}}"
 DB_PORT="${DB_PORT:-${FIRE_STARTER_PG_PORT:-5433}}"
 
-# Determine container CLI binary: Apple Container ('container'), Docker ('docker'), or Podman ('podman')
+# Determine container CLI binary: honor CONTAINER_BIN, else prefer docker, podman, container
+# (matching deploy-container.sh so standalone and combined invocations never split runtimes).
 find_container_cli() {
     if [ -n "${CONTAINER_BIN:-}" ] && command -v "$CONTAINER_BIN" >/dev/null 2>&1; then
         echo "$CONTAINER_BIN"
-        return 0
-    fi
-    if command -v container >/dev/null 2>&1; then
-        echo "container"
         return 0
     fi
     if command -v docker >/dev/null 2>&1; then
@@ -40,6 +37,10 @@ find_container_cli() {
     fi
     if command -v podman >/dev/null 2>&1; then
         echo "podman"
+        return 0
+    fi
+    if command -v container >/dev/null 2>&1; then
+        echo "container"
         return 0
     fi
     echo ""

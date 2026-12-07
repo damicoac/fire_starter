@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -146,6 +147,127 @@ func TestSeverityFromFindingStatus(t *testing.T) {
 	for status, want := range cases {
 		if got := SeverityFromFindingStatus(status); got != want {
 			t.Errorf("SeverityFromFindingStatus(%q) = %q, want %q", status, got, want)
+		}
+	}
+}
+
+func TestPayloadStrings(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload map[string]any
+		want    []string
+	}{
+		{
+			name:    "comma-separated string trims and drops empties",
+			payload: map[string]any{"k": " a , , b ,c "},
+			want:    []string{"a", "b", "c"},
+		},
+		{
+			name:    "string slice trims and drops empties",
+			payload: map[string]any{"k": []string{"  one ", "", "  ", "two"}},
+			want:    []string{"one", "two"},
+		},
+		{
+			name:    "any slice ignores nil and non-strings",
+			payload: map[string]any{"k": []any{nil, " alpha ", 123, true, map[string]any{"x": 1}, "", "beta"}},
+			want:    []string{"alpha", "beta"},
+		},
+		{
+			name:    "missing key returns nil",
+			payload: map[string]any{},
+			want:    nil,
+		},
+		{
+			name:    "nil value returns nil",
+			payload: map[string]any{"k": nil},
+			want:    nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := PayloadStrings(tc.payload, "k")
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("PayloadStrings = %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseCredentialsPayload(t *testing.T) {
+	// Preserves leading/trailing spaces in passwords consistently across all forms.
+	fromMaps := parseCredentialsPayload(map[string]any{
+		"credentials": []any{
+			map[string]any{"username": " alice ", "password": " secret "},
+			map[string]any{"username": "bob", "password": ""},
+			map[string]any{"username": " ", "password": "ignored"},
+		},
+	}, false)
+	wantMaps := []Credential{
+		{Username: "alice", Password: " secret "},
+		{Username: "bob", Password: ""},
+	}
+	if !reflect.DeepEqual(fromMaps, wantMaps) {
+		t.Fatalf("parseCredentialsPayload([]any, false) = %#v, want %#v", fromMaps, wantMaps)
+	}
+
+	// requirePassword=true drops empty password while keeping non-empty whitespace passwords.
+	reqPw := parseCredentialsPayload(map[string]any{
+		"credentials": []map[string]any{
+			{"username": "alice", "password": "   "},
+			{"username": "bob", "password": ""},
+		},
+	}, true)
+	wantReqPw := []Credential{{Username: "alice", Password: "   "}}
+	if !reflect.DeepEqual(reqPw, wantReqPw) {
+		t.Fatalf("parseCredentialsPayload([]map, true) = %#v, want %#v", reqPw, wantReqPw)
+	}
+
+	// []Credential input matches map parsing behavior.
+	fromSlice := parseCredentialsPayload(map[string]any{
+		"credentials": []Credential{{Username: " carol ", Password: " p w "}},
+	}, true)
+	if !reflect.DeepEqual(fromSlice, []Credential{{Username: "carol", Password: " p w "}}) {
+		t.Fatalf("parseCredentialsPayload([]Credential) = %#v", fromSlice)
+	}
+
+	// Fallback to top-level username/password.
+	fallback := parseCredentialsPayload(map[string]any{
+		"username": "root",
+		"password": " toor ",
+	}, true)
+	if !reflect.DeepEqual(fallback, []Credential{{Username: "root", Password: " toor "}}) {
+		t.Fatalf("parseCredentialsPayload fallback = %#v", fallback)
+	}
+}
+
+func TestSimpleModuleFactoriesTargetAndThreads(t *testing.T) {
+	for _, tech := range []string{
+		"crlf_injection_testing",
+		"cross_site_scripting_injection",
+		"http_parameter_pollution_hpp",
+		"path_traversal_attack",
+		"robustness_fuzzing",
+		"subdomain_analysis",
+	} {
+		factory, ok := GetModuleFactory(tech)
+		if !ok {
+			t.Fatalf("factory missing for %s", tech)
+		}
+		mod, err := factory(map[string]any{
+			"target":  "http://example.test",
+			"threads": 9,
+		}, func(string) {})
+		if err != nil {
+			t.Fatalf("factory(%s) error: %v", tech, err)
+		}
+		// Verify threads was applied directly by registerSimpleModule (without executor).
+		val := reflect.ValueOf(mod.GetUnderlying()).Elem()
+		base := val.FieldByName("BaseModule")
+		if !base.IsValid() {
+			t.Fatalf("%s underlying missing BaseModule", tech)
+		}
+		if got := int(base.FieldByName("MaxThreads").Int()); got != 9 {
+			t.Errorf("%s MaxThreads = %d, want 9", tech, got)
 		}
 	}
 }

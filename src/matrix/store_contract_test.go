@@ -2,6 +2,7 @@ package matrix
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -297,6 +298,9 @@ func TestParseSQLiteFilePathAndBackendOverride(t *testing.T) {
 		{"sqlite://fire_starter.db", "fire_starter.db", false},
 		{"sqlite:///data/fire_starter.db", "/data/fire_starter.db", false},
 		{"sqlite:///data/fs.db?mode=rwc", "/data/fs.db", false},
+		{"sqlite3://fire_starter.db", "fire_starter.db", false},
+		{"sqlite3:///data/fs.db?cache=shared", "/data/fs.db", false},
+		{"sqlite3://:memory:", ":memory:", true},
 		{"file:local.db?cache=shared", "local.db", false},
 		{"file:/tmp/abs.db?mode=rwc", "/tmp/abs.db", false},
 		{"file::memory:?cache=shared", "file::memory:?cache=shared", true},
@@ -313,5 +317,63 @@ func TestParseSQLiteFilePathAndBackendOverride(t *testing.T) {
 	t.Setenv("FIRE_STARTER_DB_BACKEND", "postgres")
 	if got := DetectBackend("/data/fire_starter.db"); got != "sqlite" {
 		t.Fatalf("DetectBackend(/data/fire_starter.db) under postgres env = %q, want sqlite", got)
+	}
+}
+
+func TestRetryExecBehavior(t *testing.T) {
+	// Nil error returns immediately even if isRetryable would have returned true.
+	calls := 0
+	if err := retryExec(3, time.Millisecond, 2*time.Millisecond, func(error) bool { return true }, func() error {
+		calls++
+		return nil
+	}); err != nil || calls != 1 {
+		t.Fatalf("nil error: got (%v, calls=%d), want (nil, 1)", err, calls)
+	}
+
+	// Non-retryable error returns immediately without retrying.
+	calls = 0
+	permErr := errors.New("permanent")
+	if err := retryExec(3, time.Millisecond, 2*time.Millisecond, func(error) bool { return false }, func() error {
+		calls++
+		return permErr
+	}); !errors.Is(err, permErr) || calls != 1 {
+		t.Fatalf("permanent error: got (%v, calls=%d), want (permErr, 1)", err, calls)
+	}
+
+	// Retryable error retries until succeeding.
+	calls = 0
+	transient := errors.New("busy")
+	if err := retryExec(4, time.Millisecond, 2*time.Millisecond, func(err error) bool { return errors.Is(err, transient) }, func() error {
+		calls++
+		if calls < 3 {
+			return transient
+		}
+		return nil
+	}); err != nil || calls != 3 {
+		t.Fatalf("eventual success: got (%v, calls=%d), want (nil, 3)", err, calls)
+	}
+
+	// Exhausting maxAttempts returns the last error.
+	calls = 0
+	if err := retryExec(3, time.Millisecond, 2*time.Millisecond, func(error) bool { return true }, func() error {
+		calls++
+		return transient
+	}); !errors.Is(err, transient) || calls != 3 {
+		t.Fatalf("exhausted retries: got (%v, calls=%d), want (transient, 3)", err, calls)
+	}
+}
+
+func TestResolveStoreDriverDefaultsAndErrors(t *testing.T) {
+	if _, dsn, err := resolveStoreDriver("sqlite", ""); err != nil || dsn != DefaultLocalSQLiteURI {
+		t.Fatalf("resolveStoreDriver(sqlite, '') = (%q, %v), want (%q, nil)", dsn, err, DefaultLocalSQLiteURI)
+	}
+	if _, dsn, err := resolveStoreDriver("memory", ""); err != nil || dsn != "memory://" {
+		t.Fatalf("resolveStoreDriver(memory, '') = (%q, %v), want (memory://, nil)", dsn, err)
+	}
+	if _, _, err := resolveStoreDriver("postgres", ""); !errors.Is(err, ErrDBNotInitialized) {
+		t.Fatalf("resolveStoreDriver(postgres, '') err = %v, want ErrDBNotInitialized", err)
+	}
+	if _, _, err := resolveStoreDriver("nonexistent", "foo://bar"); err == nil {
+		t.Fatal("expected error for unknown backend")
 	}
 }

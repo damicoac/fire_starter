@@ -294,7 +294,7 @@ function renderGraph(body, s, targets, target, idx) {
   let wrap = body.querySelector('.netmap-wrap');
   let detail = body.querySelector('.detail-pane');
   if (!wrap) {
-    destroyNetmap(body);
+    destroyNetmap();
     body.className = 'split-h';
     body.innerHTML = '';
     wrap = document.createElement('div');

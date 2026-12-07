@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -598,5 +599,107 @@ func TestGenerateOOBPayloadWithoutHost(t *testing.T) {
 	payload, id := m.GenerateOOBPayload()
 	if payload != "" || id != "" {
 		t.Errorf("expected empty payload/id when no OOB host is available, got %q/%q", payload, id)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestNilClientFallbacksUseDefaultTransport ensures nil-client fallbacks in
+// BaseModule.DiscoverReflection and CrossSiteScriptingInjection route through
+// getDefaultTransport() rather than raw &http.Client{} (which would bypass
+// ConfigureTransport's scope dial guard).
+func TestNilClientFallbacksUseDefaultTransport(t *testing.T) {
+	defer resetTransportForTest()
+
+	hits := 0
+	SetDefaultTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		hits++
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/html"}},
+			Body:       io.NopCloser(strings.NewReader("<html><body>ok</body></html>")),
+			Request:    r,
+		}, nil
+	}))
+
+	u, _ := url.Parse("http://guarded.example/?q=1")
+	vec := InputVector{Type: VectorQueryParam, Key: "q", Value: "1"}
+
+	b := &BaseModule{} // nil Client
+	if _, err := b.DiscoverReflection(context.Background(), u, vec); err != nil {
+		t.Fatalf("DiscoverReflection with nil Client: %v", err)
+	}
+	if hits != 1 {
+		t.Fatalf("DiscoverReflection transport hits = %d, want 1", hits)
+	}
+
+	xss := &CrossSiteScriptingInjection{Target: u.String()} // nil Client
+	xss.testContextPayload(context.Background(), u, vec, XSSPayload{Value: "<test>", Context: ContextHTML}, &XSSValidator{})
+	if hits != 2 {
+		t.Fatalf("XSS testContextPayload transport hits = %d, want 2", hits)
+	}
+}
+
+func TestSensitiveDataExposureRespectsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if err := r.Context().Err(); err != nil {
+				return nil, err
+			}
+			return nil, errors.New("expected canceled request context")
+		}),
+	}
+
+	mod := NewSensitiveDataExposureAnalysis("http://example.test", 1, nil, nil)
+	_, _, err := mod.fetchPage(ctx, client, "http://example.test/page", "")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("fetchPage with canceled ctx err = %v, want context.Canceled", err)
+	}
+}
+
+func TestCrossTargetCredentialTestingSkipsBlankTargets(t *testing.T) {
+	probed := 0
+	mod := NewCrossTargetCredentialTesting("http://origin.test", []string{"", "   ", "\t"}, []CrossTargetCredential{
+		{Username: "admin", Password: "secret"},
+	})
+	mod.Client = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			probed++
+			return nil, errors.New("should not probe blank target: " + r.URL.String())
+		}),
+	}
+	results, err := mod.Execute(context.Background())
+	if err != nil {
+		t.Fatalf("Execute error: %v", err)
+	}
+	if probed != 0 || len(results) != 0 {
+		t.Fatalf("expected 0 probes and 0 results for blank targets, got probed=%d results=%+v", probed, results)
+	}
+}
+
+func TestSSHCredentialReplaySharedMutexConcurrency(t *testing.T) {
+	mod := NewSSHCredentialReplay([]string{"127.0.0.1:22"}, nil)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func(idx int) {
+			defer wg.Done()
+			mod.addRow(fmt.Sprintf("127.0.0.%d:22", idx), "root", "inconclusive", "probe")
+		}(i)
+		go func() {
+			defer wg.Done()
+			mod.SetCookies("sid=1")
+			_ = mod.GetCookies()
+			_ = mod.GetPoCs()
+		}()
+	}
+	wg.Wait()
+	if len(mod.results) != 8 {
+		t.Fatalf("results len = %d, want 8", len(mod.results))
 	}
 }

@@ -140,7 +140,7 @@ func retryExec(maxAttempts int, initialBackoff, maxBackoff time.Duration, isRetr
 	var err error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		err = fn()
-		if !isRetryable(err) {
+		if err == nil || !isRetryable(err) {
 			return err
 		}
 		if attempt < maxAttempts {

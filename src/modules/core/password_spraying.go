@@ -24,12 +24,9 @@ type PasswordSpraying struct {
 
 // NewPasswordSpraying creates a new instance.
 func NewPasswordSpraying(target string) *PasswordSpraying {
-	client := NewHTTPClient(10 * time.Second)
 	// Do not follow redirects: login flows signal success/failure via 302
 	// Location, and following them would hide the redirect target.
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
+	client := NewHTTPClientNoRedirect(10 * time.Second)
 	return &PasswordSpraying{
 		BaseModule: BaseModule{
 			Client:     client,

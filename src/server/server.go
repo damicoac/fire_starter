@@ -1126,6 +1126,9 @@ func (s *Server) removeFromOrderLocked(id string) {
 }
 
 func validBearerToken(r *http.Request, token string) bool {
+	if token == "" {
+		return false
+	}
 	hdr := r.Header.Get("Authorization")
 	const prefix = "Bearer "
 	return strings.HasPrefix(hdr, prefix) && subtle.ConstantTimeCompare([]byte(hdr[len(prefix):]), []byte(token)) == 1

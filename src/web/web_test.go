@@ -4,9 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
+	"path"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -255,5 +260,210 @@ func parseJSValue(s string) (any, error) {
 			return nil, fmt.Errorf("unsupported literal %q", s)
 		}
 		return float64(n), nil
+	}
+}
+
+// TestEmbeddedJSModuleImportsResolve verifies every static ES module import in
+// assets/js/**/*.js points to an existing embedded file and every named symbol
+// imported from it is actually exported there. Runs purely in Go (no Node).
+func TestEmbeddedJSModuleImportsResolve(t *testing.T) {
+	assets := Assets()
+	exportsByPath := make(map[string]map[string]bool)
+	sourcesByPath := make(map[string]string)
+
+	exportDeclRe := regexp.MustCompile(`(?m)^\s*export\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
+	exportListRe := regexp.MustCompile(`export\s*\{([^}]+)\}`)
+
+	err := fs.WalkDir(assets, "js", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".js") {
+			return err
+		}
+		b, err := fs.ReadFile(assets, p)
+		if err != nil {
+			return err
+		}
+		src := string(b)
+		sourcesByPath[p] = src
+		exps := make(map[string]bool)
+		for _, m := range exportDeclRe.FindAllStringSubmatch(src, -1) {
+			exps[m[1]] = true
+		}
+		for _, m := range exportListRe.FindAllStringSubmatch(src, -1) {
+			for _, item := range strings.Split(m[1], ",") {
+				item = strings.TrimSpace(item)
+				if item == "" {
+					continue
+				}
+				if parts := strings.Split(item, " as "); len(parts) == 2 {
+					exps[strings.TrimSpace(parts[1])] = true
+				} else {
+					exps[item] = true
+				}
+			}
+		}
+		exportsByPath[p] = exps
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk js assets: %v", err)
+	}
+	if len(sourcesByPath) == 0 {
+		t.Fatal("no embedded JS modules found")
+	}
+
+	importRe := regexp.MustCompile(`(?s)import\s+(\*\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*|\{[^}]+\})\s+from\s+['"]([^'"]+)['"]`)
+	for p, src := range sourcesByPath {
+		for _, m := range importRe.FindAllStringSubmatch(src, -1) {
+			spec, rawTarget := strings.TrimSpace(m[1]), m[2]
+			var target string
+			if strings.HasPrefix(rawTarget, "/") {
+				target = strings.TrimPrefix(path.Clean(rawTarget), "/")
+			} else {
+				target = path.Clean(path.Join(path.Dir(p), rawTarget))
+			}
+			exps, ok := exportsByPath[target]
+			if !ok {
+				t.Errorf("%s imports missing module %q (resolved %q)", p, rawTarget, target)
+				continue
+			}
+			if strings.HasPrefix(spec, "{") {
+				inner := strings.TrimSuffix(strings.TrimPrefix(spec, "{"), "}")
+				for _, item := range strings.Split(inner, ",") {
+					item = strings.TrimSpace(item)
+					if item == "" {
+						continue
+					}
+					name := item
+					if parts := strings.Split(item, " as "); len(parts) == 2 {
+						name = strings.TrimSpace(parts[0])
+					}
+					if !exps[name] {
+						t.Errorf("%s imports %q from %q, but %q does not export it", p, name, rawTarget, target)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestWebJSRegressions runs targeted behavioral checks against the pure-JS
+// ES modules using Node when available, pinning the fixes from the code review
+// (scan status colors, dblclick tracker, descendant counting, SSE backoff &
+// abort race). Skips gracefully when node is not installed.
+func TestWebJSRegressions(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; skipping JS behavioral tests")
+	}
+	jsDir, err := filepath.Abs("assets/js")
+	if err != nil {
+		t.Fatalf("abs assets/js: %v", err)
+	}
+	script := `
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+
+const dir = process.env.FS_JS_DIR;
+const load = (rel) => import(pathToFileURL(path.join(dir, rel)).href);
+
+// Stub browser storage before importing api.js
+const store = () => {
+  const m = new Map();
+  return { getItem: (k) => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) };
+};
+globalThis.localStorage = store();
+globalThis.sessionStorage = store();
+
+const fmt = await load('format.js');
+const dom = await load('dom.js');
+const sm = await load('sitemap-shared.js');
+const { ApiClient } = await load('api.js');
+
+// 1. Scan status helpers (distinct from finding statusColorVar)
+assert.equal(fmt.scanGlyph('running'), '●');
+assert.equal(fmt.scanGlyph('finished'), '✔');
+assert.equal(fmt.scanGlyph('error'), '✖');
+assert.equal(fmt.scanGlyph('stopped'), '■');
+assert.equal(fmt.scanGlyph('other'), '·');
+assert.equal(fmt.scanStatusColorVar('running'), '--green');
+assert.equal(fmt.scanStatusColorVar('finished'), '--green-soft');
+assert.equal(fmt.scanStatusColorVar('error'), '--red');
+assert.equal(fmt.scanStatusColorVar('stopped'), '--fg-muted');
+assert.equal(fmt.scanStatusFgClass('finished'), 'f-gsoft');
+assert.ok(fmt.severitySummaryBadgesHTML({ critical: 2, low: 1 }).includes('Critical 2'));
+assert.ok(fmt.severitySummaryBadgesHTML({ critical: 2 }, { lowercase: true }).includes('critical 2'));
+assert.equal(fmt.severitySummaryBadgesHTML({}, { emptyHTML: 'EMPTY' }), 'EMPTY');
+
+// 2. Synthetic double-click tracker
+const dbl = dom.createDblClickTracker(500);
+assert.equal(dbl('a'), false);
+assert.equal(dbl('a'), true);
+assert.equal(dbl('a'), false); // latch reset after firing
+assert.equal(dbl('b'), false);
+
+// 3. Descendant counting with status filters
+const tree = {
+  children: {
+    ok: { status_code: 200, children: { redir: { status_code: 302, children: {} }, err: { status_code: 404, children: {} } } },
+  },
+};
+assert.equal(sm.countDescendants(tree, 'all'), 3);
+assert.equal(sm.countDescendants(tree, 'no3xx'), 2);
+assert.equal(sm.countDescendants(tree, 'no4xx'), 2);
+
+// 4. ApiClient.streamScan backoff doubles on 0-frame drops, resets after delivered frame,
+//    and never fires onTerminalError after stop().
+const sleeps = [];
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms) => {
+  sleeps.push(ms);
+  return realSetTimeout(fn, 0);
+};
+
+let attempt = 0;
+let terminalCalls = [];
+const encoder = new TextEncoder();
+const streamOf = (chunks) => new ReadableStream({
+  start(controller) {
+    for (const c of chunks) controller.enqueue(encoder.encode(c));
+    controller.close();
+  },
+});
+
+let stopFn = null;
+globalThis.fetch = async () => {
+  attempt++;
+  if (attempt === 1) return { ok: true, status: 200, body: streamOf([]) }; // 0 frames -> sleep 1000
+  if (attempt === 2) return { ok: true, status: 200, body: streamOf([]) }; // 0 frames -> sleep 2000
+  if (attempt === 3) return { ok: true, status: 200, body: streamOf(['event: log\ndata: {"category":"general","text":"hi"}\n\n']) }; // delivered -> resets to 1000
+  if (attempt === 4) {
+    stopFn(); // abort right before 404 returns -> onTerminalError must NOT fire
+    return { ok: false, status: 404, body: null };
+  }
+  return { ok: false, status: 500, body: null };
+};
+
+const client = new ApiClient();
+await new Promise((resolve) => {
+  stopFn = client.streamScan('scan-1', 7, {
+    onTerminalError: (g, msg) => terminalCalls.push([g, msg]),
+  });
+  const check = () => {
+    if (attempt >= 4) resolve();
+    else realSetTimeout(check, 5);
+  };
+  realSetTimeout(check, 5);
+});
+await new Promise((r) => realSetTimeout(r, 20));
+
+assert.deepEqual(sleeps.slice(0, 3), [1000, 2000, 1000], 'expected 1s -> 2s -> 1s backoff sequence');
+assert.equal(terminalCalls.length, 0, 'aborted stream must not fire onTerminalError');
+`
+	cmd := exec.Command(nodeBin, "--input-type=module", "-e", script)
+	cmd.Env = append(cmd.Environ(), "FS_JS_DIR="+jsDir)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node JS regression tests failed: %v\n%s", err, string(out))
 	}
 }

@@ -218,16 +218,26 @@ func PayloadStrings(payload map[string]any, key string) []string {
 		}
 	case []any:
 		for _, item := range raw {
-			if s := strings.TrimSpace(fmt.Sprint(item)); s != "" {
-				out = append(out, s)
+			if rawStr, ok := item.(string); ok {
+				if s := strings.TrimSpace(rawStr); s != "" {
+					out = append(out, s)
+				}
 			}
 		}
 	}
 	return out
 }
 
+func payloadRawString(m map[string]any, key string) string {
+	if s, ok := m[key].(string); ok {
+		return s
+	}
+	return ""
+}
+
 // parseCredentialsPayload parses []Credential from payload["credentials"] (or
 // falls back to single top-level username/password keys when absent).
+// Passwords are preserved verbatim without whitespace trimming across all input forms.
 func parseCredentialsPayload(payload map[string]any, requirePassword bool) []Credential {
 	var creds []Credential
 	add := func(u, p string) {
@@ -245,24 +255,24 @@ func parseCredentialsPayload(payload map[string]any, requirePassword bool) []Cre
 	case []any:
 		for _, item := range raw {
 			if m, ok := item.(map[string]any); ok {
-				add(PayloadString(m, "username", ""), PayloadString(m, "password", ""))
+				add(PayloadString(m, "username", ""), payloadRawString(m, "password"))
 			}
 		}
 	case []map[string]any:
 		for _, m := range raw {
-			add(PayloadString(m, "username", ""), PayloadString(m, "password", ""))
+			add(PayloadString(m, "username", ""), payloadRawString(m, "password"))
 		}
 	}
 	if len(creds) == 0 {
-		add(PayloadString(payload, "username", ""), PayloadString(payload, "password", ""))
+		add(PayloadString(payload, "username", ""), payloadRawString(payload, "password"))
 	}
 	return creds
 }
 
-// registerSimpleModule registers the common factory shape: read the
-// target from payload "url", log "Starting <display> on: <target>",
-// construct the module, and wrap its Execute. Factories needing
-// cookies, threads, or custom payload handling keep RegisterModule.
+// registerSimpleModule registers the common factory shape: read the target from
+// payload "url" (falling back to "target"), log "Starting <display> on: <target>",
+// construct the module, apply payload "threads" when positive and supported, and
+// wrap its Execute. Factories needing custom payload handling keep RegisterModule.
 func registerSimpleModule[M interface {
 	Execute(context.Context) (R, error)
 }, R any](technique, display string, ctor func(target string) M) {
@@ -273,6 +283,11 @@ func registerSimpleModule[M interface {
 		}
 		onLog(fmt.Sprintf("Starting %s on: %s", display, target))
 		tester := ctor(target)
+		if threads := PayloadInt(payload, "threads", 0); threads > 0 {
+			if tc, ok := any(tester).(ThreadConfigurable); ok {
+				tc.SetThreads(threads)
+			}
+		}
 		return ModuleWrapper{
 			Module:      tester,
 			ExecuteFunc: func(ctx context.Context) (any, error) { return tester.Execute(ctx) },

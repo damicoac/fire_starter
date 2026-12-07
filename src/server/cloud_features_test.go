@@ -475,3 +475,67 @@ func TestOOBBrokerEndToEndWithOOBManager(t *testing.T) {
 		t.Fatalf("GET /oob/%s after StopOOBReceiver = %d, want 404", id, rec.Code)
 	}
 }
+
+func TestValidBearerToken(t *testing.T) {
+	reqWith := func(hdr string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/scans", nil)
+		if hdr != "" {
+			r.Header.Set("Authorization", hdr)
+		}
+		return r
+	}
+	if !validBearerToken(reqWith("Bearer secret-123"), "secret-123") {
+		t.Fatal("expected matching Bearer token to pass")
+	}
+	if validBearerToken(reqWith("Bearer wrong"), "secret-123") {
+		t.Fatal("expected mismatched Bearer token to fail")
+	}
+	if validBearerToken(reqWith("Basic secret-123"), "secret-123") {
+		t.Fatal("expected non-Bearer scheme to fail")
+	}
+	if validBearerToken(reqWith(""), "secret-123") {
+		t.Fatal("expected missing Authorization header to fail")
+	}
+	if validBearerToken(reqWith("Bearer "), "") {
+		t.Fatal("expected empty server token never to match empty Bearer header")
+	}
+}
+
+func TestServeScanArtifactMessagesAndFallback(t *testing.T) {
+	st := matrix.NewMemoryStore()
+	srv, err := New(WithRunner(&fakeRunner{}), WithWebHandler(nil), WithStore(st), WithReportsDir(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+
+	// Seed a scan with no artifacts yet -> distinct 404 messages.
+	if err := st.CreateScan(matrix.StoredScan{ID: "s-empty", Target: "http://example.test", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/scans/s-empty/report", nil))
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "report not ready") {
+		t.Fatalf("GET report = (%d, %q), want 404 report not ready", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/scans/s-empty/findings.json", nil))
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "findings export not ready") {
+		t.Fatalf("GET findings.json = (%d, %q), want 404 findings export not ready", rec.Code, rec.Body.String())
+	}
+
+	// Populate artifacts in store -> served from store fallback with proper Content-Type.
+	if err := st.SaveScanArtifacts("s-empty", "# Stored Report", `{"findings":[]}`, `{"version":"2.1.0"}`); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/scans/s-empty/report", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "# Stored Report" || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/markdown") {
+		t.Fatalf("GET stored report = (%d, %q, %q)", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/scans/s-empty/findings.sarif", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != `{"version":"2.1.0"}` || rec.Header().Get("Content-Type") != "application/sarif+json" {
+		t.Fatalf("GET stored sarif = (%d, %q, %q)", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+}
