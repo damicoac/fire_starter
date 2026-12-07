@@ -8,8 +8,8 @@ The codebase has evolved from a streamable HTTP server concept into a CLI-first 
 
 - Entrypoint: `cmd/fire_starter/main.go`
 - Agent loop and model/provider integration: `src/agent/workflow.go`
-- Decision matrix and tool contract generation: `src/matrix/tool_registry.go`
-- Technique dispatch and module execution: `src/matrix/real_executor.go`
+- Decision matrix and tool contract generation: `src/executor/tool_registry.go`
+- Technique dispatch and module execution: `src/executor/real_executor.go`
 - Engagement memory and extraction: `src/matrix/knowledge_graph.go`
 
 ## Strengths observed
@@ -40,7 +40,7 @@ The codebase has evolved from a streamable HTTP server concept into a CLI-first 
    - Legacy references to `./src/http-server` were outdated.
 
 3. **Dispatcher maintenance cost (updated)**
-   - Technique dispatch is registry-driven (`GetModuleFactory` in `src/matrix/real_executor.go`); growth cost now sits in decisions.json/registry alignment rather than executor branches.
+   - Technique dispatch is registry-driven (`GetModuleFactory` in `src/executor/real_executor.go`); growth cost now sits in decisions.json/registry alignment rather than executor branches.
 
 4. **Technique naming strictness**
    - Dispatch relies on exact normalized technique strings; matrix changes can silently route to default behavior if not aligned. Misalignment no longer routes silently — startup catalog-drift validation fails fast (`src/agent/workflow.go`).

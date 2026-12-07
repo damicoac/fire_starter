@@ -14,9 +14,14 @@ Thanks for contributing.
 
 - `cmd/fire_starter`: CLI entrypoint
 - `src/agent`: orchestration, config loading, provider initialization, report generation
-- `src/matrix`: decision matrix, tool registry, execution routing, knowledge graph, PostgreSQL persistence
+- `src/server`: REST+SSE scan server, per-scan worker subprocesses, OOB callback broker
+- `src/api`: wire DTOs shared between the server and its clients
+- `src/executor`: tool registry, real executor, embedded `decisions.json`
+- `src/matrix`: knowledge graph; pluggable persistence (`Store`: sqlite/postgres/memory)
 - `src/modules/core`: built-in security testing modules and shared module helpers
+- `src/scope`: deny-by-default scope guard for payloads and dial attempts
 - `src/mcp`: MCP STDIO server exposing modules and engagement state to MCP clients
+- `src/web`: embedded Web UI served in `-serve` mode
 - `src/tui`: Bubble Tea terminal interface
 - `docs/`: user and developer documentation
 - `website/`: static project marketing site
@@ -24,7 +29,7 @@ Thanks for contributing.
 
 ## Adding or changing a module
 
-1. Add or update the technique entry in `src/matrix/decisions.json`.
+1. Add or update the technique entry in `src/executor/decisions.json`.
 2. Implement the module in `src/modules/core`.
 3. Register it with `RegisterModule(...)` in `init()`.
 4. Add a focused `_test.go` file or extend an existing one.
@@ -39,6 +44,10 @@ If behavior, flags, outputs, or module workflows change, update the matching doc
 - `docs/building_modules.md`
 - `docs/test.md`
 - `docs/agent_data_flow_diagram.md`
+- `docs/deployment.md`
+- `docs/notes.md`
+- `SECURITY.md`
+- Deployment surfaces — `.env.example`, `compose.yaml`, `Containerfile`, and `Makefile` — when deployment behavior changes
 - `website/index.html` when the public project description changes
 
 ## Pull requests

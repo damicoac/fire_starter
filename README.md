@@ -14,8 +14,8 @@ Fire Starter is a Go-based autonomous security assessment agent built for author
 
 ## Key features
 
-- Phase-aware autonomous workflow driven by `src/matrix/decisions.json`
-- Bubble Tea TUI with five tabs — live execution logs, target inspector, site map, findings table, and report viewer — plus log category filtering and summary collapsing
+- Phase-aware autonomous workflow driven by `src/executor/decisions.json` (embedded in the binary)
+- Bubble Tea TUI with six tabs — Scans, Logs, Targets, Sitemap, Findings, and Report — plus log category filtering and summary collapsing; the same workbench is served as the embedded Web UI in `-serve` mode
 - Session Cookie Jar tracking and bearer token management with auth retry throttling
 - Formal vulnerability lifecycle tracking (`candidate`, `confirmed`, `informational`, `disproven`) and separate severity scoring (`critical`, `high`, `medium`, `low`, `informational`, `unknown`)
 - Dedicated assessment confidence evaluation (`src/modules/core/assessment_confidence.go`) to prevent false positives
@@ -83,10 +83,11 @@ go build -o fire_starter ./cmd/fire_starter
 ### Replay stored findings
 
 ```bash
-./fire_starter -replay "postgres://postgres:fire_starter@127.0.0.1:5433/fire_starter?sslmode=disable"
+./fire_starter -replay fire_starter.db
+./fire_starter -replay "postgres://user:pass@host:5432/fire_starter?sslmode=disable"
 ```
 
-Re-issues stored proof-of-concept requests against live targets without a provider or model and writes `fire_starter_replay.md` with per-finding verdicts (`unchanged`, `changed`, `unreachable`, `no-evidence`). The flag value is the DSN of the findings Postgres database — the same connection string the app reads from `FIRE_STARTER_DB_URI` (then `DATABASE_URL`, then the built-in default above).
+Re-issues stored proof-of-concept requests against live targets without a provider or model and writes `fire_starter_replay.md` with per-finding verdicts (`unchanged`, `changed`, `unreachable`, `no-evidence`). The flag value is the database URI or SQLite file path of the database the scans wrote to — the same forms `-db-uri` accepts. The backend is auto-detected from the value and handed to `matrix.InitDB`. `-replay` is mutually exclusive with `-target`.
 
 ### Expose tools to an MCP client
 
@@ -94,7 +95,7 @@ Re-issues stored proof-of-concept requests against live targets without a provid
 ./fire_starter -mcp -config agent_config.json
 ```
 
-MCP clients launch the binary and speak JSON-RPC 2.0 over STDIO; scope is enforced per the `-mcp` flag description above.
+MCP clients launch the binary and speak JSON-RPC 2.0 over STDIO; target scope is loopback-only unless `-config` widens it (see [CLI flags](#cli-flags)).
 
 ## Database
 
@@ -116,29 +117,61 @@ The app reads its connection string from `FIRE_STARTER_DB_URI` and fails fast at
 | `FIRE_STARTER_PG_PASSWORD` | `fire_starter` | PostgreSQL superuser password |
 
 Lower-level knobs (`PG_CONTAINER_NAME`, `PG_IMAGE`, `DB_NAME`, `DB_USER`, `DB_PASS`, `CONTAINER_BIN`) are honored by `scripts/start-db.sh` as well. Schema migrations are applied by the binary itself when it opens the database; the script only creates it.
+See [docs/deployment.md](docs/deployment.md) for the complete environment-variable table, secrets via `*_FILE`, and all deployment topologies.
 
 ## CLI flags
 
-- `-config <path>`: load JSON configuration from disk
-- `-target <ip-or-url>`: target to assess
-- `-provider <openai|anthropic|gemini|local>`: select the language model provider (`ollama` aliases `local`, `google` aliases `gemini`)
-- `-model <model-id>`: provider model identifier
-- `-base-url <url>`: custom provider base URL, mainly for local or proxied OpenAI-compatible endpoints; for local/ollama endpoints a missing `/v1` suffix is appended automatically
-- `-max-iters <int>`: maximum control-loop iterations
-- `-verbose`: enable debug logging
-- `-efficiency=false`: disable aggressive target triage; efficiency mode defaults to enabled
-- `-insecure-tls`: skip TLS certificate verification (for self-signed lab endpoints only)
-- `-oob-host <host[:port]>`: public host of this scanner reachable by targets for out-of-band (OOB) callbacks. Defaults to loopback-safe behavior; required for blind SSRF/SSTI/XXE testing against remote targets, where the target must be able to reach the scanner's callback listener (e.g. via port forwarding or DNS pointing at the scanner). Can also be set via `oob_public_host` in the config file.
-- `-fresh`: start a clean assessment: clear the target's persisted engagement state (phase, executed tools, sitemap, findings) before running. Default behavior resumes the previous run.
-- `-replay <db-path>`: replay stored finding evidence against live targets and write `fire_starter_replay.md` (verdicts: unchanged/changed/unreachable/no-evidence). Requires no provider or model; mutually exclusive with `-target`.
-- `-mcp`: run as a Model Context Protocol (MCP) server over STDIO instead of the TUI, exposing the knowledge graph, sitemap, vulnerabilities, target state, and module execution as MCP tools (`tools/list`, `tools/call`; newline-delimited JSON-RPC 2.0). Without `-config` only loopback targets are accepted; with `-config` the allowed set is `ip_whitelist` plus the configured target's resolved IPs.
+| Flag | Description | Env |
+|---|---|---|
+| **Run modes** | | |
+| `-serve` | run the headless REST API + Web UI server (no TUI) | |
+| `-server <url>` | drive a remote fire_starter API server from the TUI, e.g. `http://127.0.0.1:8765` | |
+| `-mcp` | Run in Model Context Protocol (MCP) server mode via STDIO | |
+| `-replay <db>` | Database URI or local SQLite path to replay stored PoC requests from (no LLM required) | |
+| `-healthcheck` | probe the local `-serve` `/healthz` endpoint and exit 0 if healthy, 1 otherwise | |
+| `-scan-worker` | internal: run one scan as a worker subprocess (used by the API server) | |
+| **Scan configuration** | | |
+| `-config <path>` | Path to JSON config file | |
+| `-target <ip-or-url>` | Target IP or URL to test | |
+| `-provider <name>` | LLM provider (openai, anthropic, gemini, local) | |
+| `-model <model-id>` | Model ID to use | |
+| `-base-url <url>` | Custom base URL for the provider | |
+| `-max-iters <n>` | Maximum execution loop iterations | |
+| `-verbose` | Enable verbose logging | |
+| `-efficiency` | Enable efficiency mode to skip low value targets (default true, use `-efficiency=false` to disable) | |
+| `-fresh` | start a clean assessment: clear persisted engagement state (phase, tools, sitemap, findings) for the target before running | |
+| `-insecure-tls` | Skip TLS certificate verification (for self-signed lab endpoints only) | |
+| **Database** | | |
+| `-db-backend <name>` | Database backend (sqlite, postgres, memory) | `FIRE_STARTER_DB_BACKEND` |
+| `-db-uri <uri>` | Database connection URI or local SQLite path | `FIRE_STARTER_DB_URI` / `DATABASE_URL` |
+| **Server & auth** | | |
+| `-addr <host:port>` | listen address for `-serve` | `FIRE_STARTER_ADDR` / `PORT` |
+| `-api-token <token>` | API bearer token required for non-loopback binds | `FIRE_STARTER_API_TOKEN` / `FIRE_STARTER_API_TOKEN_FILE` |
+| `-allow-unauthenticated` | allow non-loopback `-serve` without an API token (use only behind an authenticating proxy/VPN) | `FIRE_STARTER_ALLOW_UNAUTHENTICATED` |
+| `-cors-origin <origin>` | Allow cross-origin API requests from this origin | `FIRE_STARTER_CORS_ORIGIN` |
+| `-max-scans <n>` | maximum concurrent API-driven scans | `FIRE_STARTER_MAX_SCANS` |
+| `-reports-dir <dir>` | optional directory to mirror scan reports on disk in `-serve` mode | `FIRE_STARTER_REPORTS_DIR` |
+| `-log-format <fmt>` | log format: text or json | `FIRE_STARTER_LOG_FORMAT` |
+| **Out-of-band** | | |
+| `-oob-host <host[:port]>` | Public host[:port] of this scanner reachable by targets for out-of-band (OOB) callbacks | `FIRE_STARTER_OOB_HOST` |
+| `-oob-addr <addr>` | Optional dedicated listen address for the multiplexed OOB callback listener in `-serve` mode | `FIRE_STARTER_OOB_ADDR` |
+
+### Run modes
+
+- **Embedded (default)**: `./fire_starter` starts an embedded REST+SSE API server on `127.0.0.1:0` and runs the Bubble Tea TUI as its HTTP/SSE client; `-target` (or the configured target) auto-starts one scan through the same API path.
+- **`-serve`**: headless REST API + embedded Web UI on `-addr` (default `127.0.0.1:8765`), fronted by the built-in Web UI at `/`.
+- **`-server <url>`**: drive a remote fire_starter API server from the TUI; set `FIRE_STARTER_API_TOKEN` if the server requires a bearer token.
+- **`-replay` / `-mcp` / `-healthcheck`**: offline replay of stored PoC evidence, MCP-over-STDIO server mode, and the container health probe (see the table above).
+
+The database DSN defaults to `sqlite://fire_starter.db` in both embedded and `-serve` modes unless `-db-backend` / `-db-uri` or `FIRE_STARTER_DB_BACKEND` / `FIRE_STARTER_DB_URI` say otherwise; container images bake in `FIRE_STARTER_DB_BACKEND=postgres`, and a `postgres` backend without a connection URI fails fast. `-max-scans` (default `2`) caps concurrent API-driven scans. MCP target scope: without `-config` only loopback targets are accepted; with `-config` the allowed set is `ip_whitelist` plus the configured target's resolved IPs.
 
 ## TUI navigation
 
-The workbench has five full-screen tabs — **Logs | Targets | Sitemap | Findings | Report** — with a persistent top bar (elapsed time, target and severity counters, phase badges) and one consistent keymap. The mouse wheel scrolls the focused pane and clicking the tab bar switches tabs.
+The workbench has six full-screen tabs — **Scans | Logs | Targets | Sitemap | Findings | Report** — with a persistent top bar (elapsed time, target and severity counters, phase badges) and one consistent keymap. The mouse wheel scrolls the focused pane and clicking the tab bar switches tabs.
 
-- `1`–`5` or `Tab` / `Shift+Tab`: switch tabs
+- `1`–`6` or `Tab` / `Shift+Tab`: switch tabs
 - `Up` / `Down` or `k` / `j`: scroll the focused pane or move the selection
+- Scans: `n` opens the new-scan form, `x` stops the selected running scan, `d` deletes the selected finished scan, `r` refreshes the scan list, `/` filters the scan list, `Enter` opens the selected scan
 - `?`: toggle the full help overlay (any key dismisses it)
 - Logs: `f` cycles log category filters (`All`, `Tools`, `Chat`, `Errors`); `g` toggles collapsing tool execution summaries
 - Targets: `m` reveals masked secrets in the inspector; `/` filters the target list
@@ -186,16 +219,18 @@ Notes:
 - CLI flags override config values.
 - `max_iterations` is still accepted as a legacy alias for `max_iters` when loading JSON.
 - If `ip_whitelist` is empty, discovery is not IP-restricted.
-- `db_uri`, `tls_skip_verify`, `oob_public_host`, and `fresh_run` are the config-file counterparts of the run behaviors above; explicit flags override config values. Empty `db_uri` resolves via `FIRE_STARTER_DB_URI`, then `DATABASE_URL`, then the built-in default.
+- `db_uri`, `tls_skip_verify`, `oob_public_host`, and `fresh_run` are the config-file counterparts of the run behaviors above; explicit flags override config values. Empty `db_uri` resolves via `FIRE_STARTER_DB_URI`, then `DATABASE_URL`, then the default DSN (`sqlite://fire_starter.db`).
 
 ## Runtime outputs
 
 When an engagement runs successfully, Fire Starter writes:
 
 - `fire_starter_report.md`: final markdown report — confirmed vulnerabilities, a separate informational findings section, and a redacted knowledge graph dump
-- vulnerability lifecycle records, execution logs, per-target engagement state (phase, executed tools, credentials, port/service banners, site map), and executed-payload dedupe are persisted in the configured Postgres database (schema v1 baseline; the SQLite `fire_starter.db` is no longer used and is left untouched)
+- vulnerability lifecycle records, execution logs, per-target engagement state (phase, executed tools, credentials, port/service banners, site map), and executed-payload dedupe are persisted in the configured database — SQLite (`fire_starter.db`) by default for the native binary, PostgreSQL in container deployments (schema v2, including the `scans` registry table)
 - `fire_starter_findings.json` and `fire_starter_findings.sarif`: machine-readable exports written when at least one confirmed or informational finding exists; the JSON includes full unredacted PoC evidence, the SARIF maps critical/high → `error`, medium/low → `warning`, else `note`
 - `fire_starter_replay.md`: replay-mode verdict report (only with `-replay`)
+
+Server-driven scans store the report markdown and JSON/SARIF exports in the scan record (served at `/api/v1/scans/{id}/report`, `/findings.json`, and `/findings.sarif`) and can additionally mirror them to disk via `-reports-dir` (default `reports` in TUI mode, stateless in `-serve`, `none` disables).
 
 All run artifacts are written with 0600 permissions.
 
@@ -203,20 +238,23 @@ Confirmed module-level proof-of-concept data is carried into vulnerability loggi
 
 ## Architecture at a glance
 
-1. `cmd/fire_starter/main.go` parses flags, loads config, and starts the TUI.
-2. `src/agent/workflow.go` initializes the provider, orchestrates targets, manages session cookie state, restores persisted target state at startup (cleared by `-fresh`), and spawns helper sub-agents for candidate verification.
-3. `src/matrix/tool_registry.go` exposes tools from the decision matrix.
-4. `src/matrix/real_executor.go` maps techniques to registered module factories in `src/modules/core`.
-5. `src/matrix/knowledge_graph.go` aggregates execution results, extracted intelligence, session credentials, and vulnerability evidence.
-6. `src/matrix/db.go` provides PostgreSQL backend persistence for vulnerability lifecycle states and execution logs.
-7. `src/agent/replay.go` re-executes stored PoC evidence in replay mode.
-8. `src/mcp/mcp_server.go` exposes modules and engagement state to MCP clients over STDIO JSON-RPC.
+1. `cmd/fire_starter/main.go` parses flags, loads config, opens the store, and starts the API server — embedded on `127.0.0.1:0` by default, or headless via `-serve`; the TUI runs as the server's HTTP/SSE client, and `-target`/config targets auto-start one scan through the API.
+2. `src/server` hosts the scan registry, REST + SSE endpoints, per-scan worker subprocesses (`-scan-worker`), and the OOB callback broker.
+3. `src/api` defines the wire DTOs shared between the server and its clients (TUI, Web UI).
+4. `src/agent/workflow.go` initializes the provider, orchestrates targets, manages session cookie state, restores persisted target state at startup (cleared by `-fresh`), and spawns helper sub-agents for candidate verification.
+5. `src/executor` exposes the tool registry and real executor, driven by the embedded `decisions.json`.
+6. `src/modules/core` provides the self-registering module factories mapped to techniques.
+7. `src/matrix` aggregates execution results, extracted intelligence, session credentials, and vulnerability evidence into the shared knowledge graph, and defines the `Store` interface with sqlite/postgres/memory backends (schema v2, including the `scans` registry table).
+8. `src/scope` enforces the deny-by-default payload/dial guard with a cloud-metadata denylist.
+9. `src/web` serves the embedded zero-dependency Web UI at `/` in `-serve` mode.
+10. `src/tui` is the Bubble Tea terminal client of the API server.
+11. `src/agent/replay.go` re-executes stored PoC evidence in replay mode; `src/mcp/mcp_server.go` exposes modules and engagement state to MCP clients over STDIO JSON-RPC.
 
 ## Module development
 
 To add a new built-in technique:
 
-1. Add the technique metadata to `src/matrix/decisions.json`.
+1. Add the technique metadata to `src/executor/decisions.json`.
 2. Implement a module factory in `src/modules/core`.
 3. Register it with `RegisterModule(...)` in an `init()` function.
 4. Add targeted `_test.go` coverage for the new behavior.

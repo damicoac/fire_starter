@@ -4,11 +4,11 @@ This guide covers how to add a new built-in Fire Starter module.
 
 ## Module architecture
 
-Fire Starter loads executable techniques through the module registry in `src/modules/core/registry.go`. The runtime executor in `src/matrix/real_executor.go` looks up a technique by name, builds the module with its factory, executes it, and captures any proof-of-concept evidence recorded through the shared base module.
+Fire Starter loads executable techniques through the module registry in `src/modules/core/registry.go`. The runtime executor in `src/executor/real_executor.go` looks up a technique by name, builds the module with its factory, executes it, and captures any proof-of-concept evidence recorded through the shared base module.
 
 ## Step-by-step workflow
 
-1. Add a technique definition to `src/matrix/decisions.json`.
+1. Add a technique definition to `src/executor/decisions.json`.
 2. Create a Go implementation in `src/modules/core/`.
 3. Register the technique with `RegisterModule(...)`.
 4. Accept payload input through helpers such as `PayloadString` and `PayloadInt`.

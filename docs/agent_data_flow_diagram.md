@@ -1,16 +1,18 @@
 # Agent Data Flow and Architecture
 
-Fire Starter uses a CLI-first orchestration model centered around a shared knowledge graph plus PostgreSQL-backed persistence. The entrypoint in `cmd/fire_starter/main.go` launches the Bubble Tea interface, initializes the agent workflow, and streams execution state into the UI while the orchestration layer evaluates targets.
+Fire Starter uses a CLI-first orchestration model centered around a shared knowledge graph plus pluggable persistence (SQLite by default for the native binary, PostgreSQL in container deployments). The entrypoint in `cmd/fire_starter/main.go` opens the store and starts an embedded REST+SSE API server; the Bubble Tea TUI runs as that server's HTTP/SSE client, and every scan executes in its own worker subprocess while the orchestration layer evaluates targets.
 
 ## High-level data flow
 
 ```mermaid
 flowchart TD
     CLI[CLI Entrypoint]
+    Server[server.Server\nREST + SSE]
     TUI[Bubble Tea TUI]
+    Worker[Scan Worker\nSubprocess]
     Orchestrator[RunAgent Orchestrator]
     KnowledgeGraph[(Knowledge Graph\nIn-Memory State)]
-    Postgres[(PostgreSQL DB\nfire_starter)]
+    Store[(Store\nSQLite / PostgreSQL / memory)]
     Report[Markdown Report\nfire_starter_report.md]
     Replay[Replay Mode\nfire_starter_replay.md]
     MCP[MCP STDIO Server]
@@ -22,27 +24,29 @@ flowchart TD
         Helper[Helper Sub-Agent]
     end
 
-    CLI --> TUI
-    CLI --> Orchestrator
+    CLI --> Server
+    Server --> Worker
+    Worker --> Orchestrator
+    TUI -. REST .-> Server
+    Server -. SSE .-> TUI
     CLI --> Replay
     CLI --> MCP
     MCP --> Tools
     MCP --> KnowledgeGraph
-    Replay --> Postgres
+    Replay --> Store
     Orchestrator --> KnowledgeGraph
-    Orchestrator --> Postgres
+    Orchestrator --> Store
     Orchestrator --> TargetLoop
     KnowledgeGraph -. snapshot .-> Prompt
     Prompt --> LLM
     LLM --> Tools
     Tools --> KnowledgeGraph
-    Tools --> Postgres
+    Tools --> Store
     LLM --> Helper
     Helper --> KnowledgeGraph
-    Helper --> Postgres
+    Helper --> Store
     Orchestrator --> Report
-    KnowledgeGraph --> TUI
-    Orchestrator --> TUI
+    Server --> Store
 ```
 
 ## 1. Entrypoint and config loading
@@ -52,27 +56,21 @@ flowchart TD
 - creates the default config
 - loads a JSON config file when `-config` is provided
 - applies CLI flag overrides
-- validates that a target exists
-- starts the Bubble Tea program
-- launches `agent.RunAgent(...)` in a goroutine
+- opens the persistence store (SQLite `fire_starter.db` by default for the native binary, PostgreSQL in containers, or in-memory)
+- constructs `server.Server` and starts the REST+SSE API server — embedded on a random loopback port (`127.0.0.1:0`) in the default mode, bound to `-addr` in `-serve` mode
+- when `-target` or the config file names a target, auto-starts one scan through the same API path (`srv.StartScan(...)`) the TUI uses
+- in the default mode, starts the Bubble Tea program, which drives that server as an HTTP/SSE client
 
-The current user-facing flags are:
+Each scan runs in its own worker subprocess (`-scan-worker`, spawned by the server), so a crashing scan cannot take down the server or the TUI. All modes share this config loading; the complete flag list lives in [README § CLI flags](../README.md#cli-flags):
 
-- `-config`
-- `-target`
-- `-provider`
-- `-model`
-- `-base-url`
-- `-max-iters`
-- `-verbose`
-- `-efficiency`
-- `-insecure-tls`
-- `-oob-host`
-- `-fresh`
-- `-replay`
-- `-mcp`
-
-Three run modes share this config loading: the default TUI engagement, replay mode (`-replay`, no LLM), and MCP server mode (`-mcp`, STDIO JSON-RPC 2.0).
+| Mode | Flag | Behavior |
+| --- | --- | --- |
+| Embedded TUI (default) | — | API server on `127.0.0.1:0` plus the TUI as its HTTP/SSE client; a configured target auto-starts one scan |
+| Headless server | `-serve` | REST API + embedded Web UI on `-addr` (default `127.0.0.1:8765`), no TUI |
+| Remote TUI client | `-server <url>` | The TUI drives a remote fire_starter API server |
+| Replay | `-replay <db>` | Replays stored PoC requests against live targets (no LLM), writes `fire_starter_replay.md` |
+| MCP server | `-mcp` | Model Context Protocol server over STDIO (JSON-RPC 2.0) |
+| Healthcheck | `-healthcheck` | Probes the local `-serve` `/healthz` endpoint and exits 0/1 |
 
 ## 2. Orchestration layer
 
@@ -96,9 +94,9 @@ Efficiency mode is enabled by default. When left on, the target agent is allowed
 
 ## 3. Tool exposure and execution
 
-`src/matrix/tool_registry.go` converts decision definitions into model-callable tools.
+`src/executor/tool_registry.go` converts decision definitions from the embedded `src/executor/decisions.json` into model-callable tools.
 
-`src/matrix/real_executor.go` then:
+`src/executor/real_executor.go` then:
 
 - resolves a tool back to its technique
 - normalizes payload fields such as `ip` and `url`
@@ -116,10 +114,11 @@ Efficiency mode is enabled by default. When left on, the target agent is allowed
 - vulnerability summaries and status details
 - target phase transitions
 
-`src/matrix/db.go` persists state to the configured PostgreSQL database (schema version 1, migrated automatically):
+Durable state persists through the pluggable `matrix.Store` interface (`src/matrix/store*.go`; SQLite, PostgreSQL, or in-memory backends, schema version 2, migrated automatically). PostgreSQL migrations run under a transaction-scoped advisory lock so concurrent processes never race the schema; the SQLite backend enables WAL journal mode for multi-process access (server + scan workers). Tables:
 
-- `vuln`: vulnerability lifecycle records with evidence and CVSS severity
-- `execution_log`: execution log entries (`date_time`, `target_domain`, `json_output`)
+- `scans`: per-scan registry — target, status, config snapshot, timestamps, and the stored report/findings exports; scan history survives server restarts
+- `vuln`: vulnerability lifecycle records with evidence and CVSS severity, attributed to their scan (`scan_id`)
+- `execution_log`: execution log entries (`date_time`, `target_domain`, `json_output`, `scan_id`)
 - `target_state`: per-target engagement state — phase, score, open ports, tokens, credentials, executed tools, port/service banners, and site map
 - `executed_payloads`: payload-hash dedupe for executed requests
 
@@ -158,9 +157,6 @@ At the end of a run, the workflow:
 
 ## 7. TUI data flow
 
-The TUI in `src/tui` receives two message streams:
+The TUI in `src/tui` is an HTTP/SSE client of the API server. `tui.Client` lists, creates, stops, and deletes scans (`ListScans`, `CreateScan`, `StopScan`, `DeleteScan`), fetches the finished report (`GetReport`), and subscribes to the per-scan SSE stream (`Stream`). The stream translates server events into TUI messages — log entries, knowledge-graph updates, scan completion, and errors — and reconnects with exponential backoff; the server replays missed events, so reconnects are lossless. A periodic registry poll refreshes the scan list.
 
-- execution logs written through the program writer
-- knowledge graph updates serialized to JSON
-
-The UI provides a 5-tab layout (Logs, Targets, Sitemap, Findings, Report) with log category filtering (`All`, `Tools`, `Chat`, `Errors`), summary collapsing, and interactive target inspection. Replay and MCP modes run without a TUI.
+The UI provides a 6-tab layout (Scans, Logs, Targets, Sitemap, Findings, Report) with log category filtering (`All`, `Tools`, `Chat`, `Errors`), summary collapsing, and interactive target inspection. Replay, MCP, and `-serve` modes run without a TUI.

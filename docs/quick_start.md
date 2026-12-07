@@ -27,6 +27,8 @@ go build -o fire_starter ./cmd/fire_starter
 ./fire_starter -target http://127.0.0.1
 ```
 
+Alternatively, point the TUI at an existing server instead of starting one locally: `./fire_starter -server http://127.0.0.1:8765` (set `FIRE_STARTER_API_TOKEN` when the server requires a bearer token).
+
 Example with explicit provider settings:
 
 ```bash
@@ -93,20 +95,19 @@ Notes:
 - `-max-iters`: maximum control-loop iterations
 - `-verbose`: debug logging
 - `-efficiency=false`: force deeper target completion rules instead of aggressive triage
-- `-insecure-tls`: skip TLS certificate verification (for self-signed lab endpoints only)
-- `-oob-host <host[:port]>`: public host of this scanner reachable by targets for out-of-band (OOB) callbacks. Defaults to loopback-safe behavior; required for blind SSRF/SSTI/XXE testing against remote targets. Can also be set via `oob_public_host` in the config file.
 - `-fresh`: start a clean assessment: clear the target's persisted engagement state (phase, executed tools, sitemap, findings) before running. Default behavior resumes the previous run.
-- `-replay <db-path>`: replay stored finding evidence against live targets and write `fire_starter_replay.md` (verdicts: unchanged/changed/unreachable/no-evidence). Requires no provider or model; mutually exclusive with `-target`.
-- `-mcp`: run as a Model Context Protocol (MCP) server over STDIO instead of the TUI, exposing the knowledge graph, sitemap, vulnerabilities, target state, and module execution as MCP tools (`tools/list`, `tools/call`; newline-delimited JSON-RPC 2.0). Without `-config` only loopback targets are accepted; with `-config` the allowed set is `ip_whitelist` plus the configured target's resolved IPs.
+
+Full flag reference: [README § CLI flags](../README.md#cli-flags).
 
 ## 6. TUI controls
 
-The workbench has five tabs — Logs, Targets, Sitemap, Findings, Report — switched with `1`–`5` or `Tab` / `Shift+Tab`. The mouse wheel scrolls the focused pane and clicking the tab bar switches tabs.
+The workbench has six tabs — Scans, Logs, Targets, Sitemap, Findings, Report — switched with `1`–`6` or `Tab` / `Shift+Tab`. The mouse wheel scrolls the focused pane and clicking the tab bar switches tabs.
 
 - `Up` / `Down` or `k` / `j`: scroll the focused pane or move the selection
 - `?`: show the full help overlay (any key or mouse event dismisses it)
 - `f`: cycle log category filters (`All`, `Tools`, `Chat`, `Errors`)
 - `g`: toggle collapsing tool execution summaries
+- Scans: `n` starts a new scan, `Enter` follows it, `x` stops a scan, `d` deletes a scan, `r` refreshes the list, `/` filters the scan list
 - Targets: `m` reveals masked credentials in the inspector; `/` filters the target list (`Esc` clears the filter or quits)
 - Sitemap: `Space` / `l` / `Enter` expands, `h` collapses or jumps to the parent, `x` cycles status filters (`All`, `No 3xx`, `No 4xx+`), `t` cycles targets
 - Findings: `s` cycles finding status filters (`all`, `confirmed`, `candidate`, `informational`, `disproven`)
@@ -117,8 +118,8 @@ The workbench has five tabs — Logs, Targets, Sitemap, Findings, Report — swi
 A completed run produces:
 
 - `fire_starter_report.md`: final markdown report with confirmed vulnerability findings, informational section, and a knowledge graph dump
-- findings, execution logs, and vulnerability lifecycle records (`candidate`, `confirmed`, `informational`, `disproven`) go to the configured PostgreSQL database, not a local file — start it with `scripts/start-db.sh start`
-- `fire_starter_findings.json` and `fire_starter_findings.sarif`: machine-readable exports written when at least one resolved finding exists
+- findings, execution logs, and vulnerability lifecycle records (`candidate`, `confirmed`, `informational`, `disproven`) persist in the configured database — native runs use `./fire_starter.db` (SQLite, zero setup); container runs use PostgreSQL. `scripts/start-db.sh` is an optional helper for running the native binary against a local Postgres, not a requirement
+- `fire_starter_findings.json` and `fire_starter_findings.sarif`: machine-readable exports written when at least one confirmed or informational finding exists
 - `fire_starter_replay.md`: replay verdict report written by `-replay`
 
 ## 8. Troubleshooting

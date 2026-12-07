@@ -149,7 +149,7 @@
                         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
                     </div>
                     <h3>Know what ran—and what it found.</h3>
-                    <p>Follow the investigation in a five-tab terminal workbench — execution logs, targets, site map, findings, and the final report. A completed assessment also leaves machine-readable exports and a local evidence database, giving your team both the summary and the details behind it.</p>
+                    <p>Follow the investigation in a six-tab terminal workbench — scan management, execution logs, targets, site map, findings, and the final report. A completed assessment also leaves machine-readable exports and a local evidence database, giving your team both the summary and the details behind it.</p>
                 </div>
             </div>
         </section>
@@ -200,7 +200,7 @@
                     </div>
                     <div class="timeline-step">
                         <h4>5. Give your team a reviewable handoff</h4>
-                        <p>Summarize confirmed findings and informational observations in Markdown. Preserve execution logs and technical finding records in PostgreSQL for deeper review.</p>
+                        <p>Summarize confirmed findings and informational observations in Markdown. Preserve execution logs and technical finding records in SQLite or PostgreSQL for deeper review.</p>
                     </div>
                 </div>
 
@@ -254,7 +254,7 @@
                                 <div class="graph-item-title">Persisted vulnerability records</div>
                                 <div class="graph-item-pills">
                                     <span class="graph-item-pill danger">[confirmed/high] BOLA</span>
-                                    <span class="graph-item-pill danger">[confirmed/med] Mass Assignment</span>
+                                    <span class="graph-item-pill danger">[confirmed/medium] Mass Assignment</span>
                                     <span class="graph-item-pill" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.3);">[informational] Security Headers</span>
                                 </div>
                             </div>
@@ -338,7 +338,7 @@
             <div class="section-header">
                 <span class="section-tag">What you take back to the team</span>
                 <h2 class="section-title">A report to share. Evidence to investigate.</h2>
-                <p class="section-subtitle">Share the Markdown summary to explain the findings. Use the PostgreSQL records to inspect execution history and technical evidence. You do not have to reconstruct the investigation from terminal scrollback. Machine-readable <code>fire_starter_findings.json</code> and <code>fire_starter_findings.sarif</code> exports slot into existing tooling, and <code>-replay</code> re-checks stored evidence against a live target without a model.</p>
+                <p class="section-subtitle">Share the Markdown summary to explain the findings. Use the SQLite or PostgreSQL records to inspect execution history and technical evidence. You do not have to reconstruct the investigation from terminal scrollback. Machine-readable <code>fire_starter_findings.json</code> and <code>fire_starter_findings.sarif</code> exports slot into existing tooling, and <code>-replay</code> re-checks stored evidence against a live target without a model.</p>
                 <p class="product-note">Illustrative output below; simplified sample data, not a captured assessment.</p>
             </div>
 
@@ -370,7 +370,7 @@
                 <div class="report-card db-card">
                     <div class="report-card-title">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path></svg>
-                        <span>fire_starter (PostgreSQL Backend)</span>
+                        <span>fire_starter (SQLite / PostgreSQL Backend)</span>
                     </div>
                     <div class="report-markdown">
 <pre style="background: transparent; border: none; padding: 0; color: #f8fafc;"><code style="color: #61afef;"><span style="color: #7f848e;">-- Vulnerabilities Table Schema & Records</span>
@@ -416,7 +416,7 @@
             <div class="tech-architecture" style="grid-template-columns: 1fr;">
                 <div class="tech-details">
                     <h3>Architecture overview</h3>
-                    <p>Flags and config are loaded in <code>cmd/fire_starter/main.go</code>. The agent workflow in <code>src/agent/workflow.go</code> initializes the provider, scores tools, manages target progression, and drives helper sub-agents. The executor in <code>src/matrix/real_executor.go</code> resolves techniques to registered module factories under <code>src/modules/core</code>, while <code>src/matrix/knowledge_graph.go</code> and <code>src/matrix/db.go</code> retain evidence and manage vulnerability lifecycles in PostgreSQL. The Bubble Tea workbench lives in <code>src/tui</code>; <code>src/mcp</code> optionally exposes the same modules and engagement state to MCP clients over STDIO.</p>
+                    <p>Flags and config are loaded in <code>cmd/fire_starter/main.go</code>. The agent workflow in <code>src/agent/workflow.go</code> initializes the provider, scores tools, manages target progression, and drives helper sub-agents. The executor in <code>src/executor/real_executor.go</code> resolves techniques to registered module factories under <code>src/modules/core</code>, while <code>src/matrix/knowledge_graph.go</code> and the pluggable store layer (<code>src/matrix/store*.go</code>) retain evidence and manage vulnerability lifecycles in SQLite or PostgreSQL. The Bubble Tea workbench lives in <code>src/tui</code>; <code>src/mcp</code> optionally exposes the same modules and engagement state to MCP clients over STDIO. For self-hosting, <code>docker compose up</code> brings up the full stack — app, PostgreSQL, and optional TLS or local-LLM profiles — in one command.</p>
                     
                     <h4 class="tech-steps-title">Adding a new built-in check</h4>
                     <p class="tech-steps-intro">Current runtime support is centered on the built-in registry in <code>src/modules/core</code>.</p>
@@ -426,7 +426,7 @@
                             <div class="step-badge">1</div>
                             <div class="step-body">
                                 <span class="step-title">Define the technique</span>
-                                <span class="step-desc">Add metadata in <code class="code-highlight">src/matrix/decisions.json</code>.</span>
+                                <span class="step-desc">Add metadata in <code class="code-highlight">src/executor/decisions.json</code>.</span>
                             </div>
                         </div>
                         <div class="workflow-step">

@@ -36,7 +36,7 @@ Tests cover behavior such as:
 - Submission and target-completion guardrails
 - Efficiency-mode early-exit behavior
 
-### Matrix execution (`src/matrix/real_executor.go`)
+### Matrix execution (`src/executor/real_executor.go`)
 
 Tests cover behavior such as:
 
@@ -47,7 +47,7 @@ Tests cover behavior such as:
 - Module execution and result shaping
 - Proof-of-concept propagation into `reproduction_steps`
 
-### Knowledge graph and database (`src/matrix/knowledge_graph.go`, `src/matrix/db.go`)
+### Knowledge graph and database (`src/matrix/knowledge_graph.go`, `src/matrix/store*.go`)
 
 Tests cover behavior such as:
 
