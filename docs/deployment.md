@@ -92,7 +92,7 @@ cp .env.example .env
 # Set FIRE_STARTER_DOMAIN=scanner.example.com
 # Set FIRE_STARTER_OOB_HOST=scanner.example.com
 # Set FIRE_STARTER_API_TOKEN=$(openssl rand -hex 32)
-# Set POSTGRES_PASSWORD and your LLM provider key
+# Set POSTGRES_PASSWORD and OPENROUTER_API_KEY
 
 docker compose --profile tls up -d
 ```

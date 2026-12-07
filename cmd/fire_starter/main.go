@@ -31,7 +31,7 @@ import (
 var (
 	configPath   = flag.String("config", "", "Path to JSON config file")
 	target       = flag.String("target", "", "Target IP or URL to test")
-	provider     = flag.String("provider", "", "LLM provider (openai, anthropic, gemini, local)")
+	provider     = flag.String("provider", "", "LLM provider (openrouter, local)")
 	modelName    = flag.String("model", "", "Model ID to use")
 	baseURL      = flag.String("base-url", "", "Custom base URL for the provider")
 	maxIters     = flag.Int("max-iters", 0, "Maximum execution loop iterations")

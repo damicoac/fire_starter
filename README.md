@@ -24,7 +24,7 @@ Fire Starter is a Go-based autonomous security assessment agent built for author
 - Pluggable persistence (`matrix.Store`): local pure-Go SQLite (`fire_starter.db`) by default when running the native Go binary + TUI, and PostgreSQL by default when running containerized Server (`-serve`) + Web UI (with easy extension for other backends)
 - Embedded zero-dependency Web UI served at `/` in `-serve` mode alongside REST/SSE endpoints
 - Markdown report output plus machine-readable JSON and SARIF exports stored in the database and optionally mirrored on disk
-- Configurable provider support for OpenAI, Anthropic, Gemini, and local OpenAI-compatible endpoints (ollama and google are accepted as aliases for local and gemini)
+- Configurable provider support for OpenRouter and local OpenAI-compatible endpoints (`ollama` is accepted as an alias for `local`)
 - Optional efficiency mode for aggressively triaging low-value targets
 
 ## Safety and scope
@@ -38,9 +38,7 @@ The agent performs active security testing and should be run only within approve
 
 - Go `1.26.2` or newer
 - Provider credentials for the selected backend:
-  - `OPENAI_API_KEY` for `-provider openai`
-  - `ANTHROPIC_API_KEY` for `-provider anthropic`
-  - `GEMINI_API_KEY` for `-provider gemini`
+  - `OPENROUTER_API_KEY` for `-provider openrouter`
 - No cloud credential is required when using a local OpenAI-compatible endpoint via `-provider local`
 
 ### Build
@@ -65,8 +63,8 @@ go build -o fire_starter ./cmd/fire_starter
 ```bash
 ./fire_starter \
   -target http://127.0.0.1 \
-  -provider openai \
-  -model gpt-4o \
+  -provider openrouter \
+  -model openai/gpt-4o \
   -max-iters 15 \
   -verbose
 ```
@@ -140,7 +138,7 @@ See [docs/deployment.md](docs/deployment.md) for the complete environment-variab
 | **Scan configuration** | | |
 | `-config <path>` | Path to JSON config file | |
 | `-target <ip-or-url>` | Target IP or URL to test | |
-| `-provider <name>` | LLM provider (openai, anthropic, gemini, local) | |
+| `-provider <name>` | LLM provider (openrouter, local) | |
 | `-model <model-id>` | Model ID to use | |
 | `-base-url <url>` | Custom base URL for the provider | |
 | `-max-iters <n>` | Maximum execution loop iterations | |
@@ -197,8 +195,8 @@ Example config:
     "app.example.internal",
     "api.example.internal"
   ],
-  "provider": "openai",
-  "model": "gpt-4o",
+  "provider": "openrouter",
+  "model": "openai/gpt-4o",
   "base_url": "",
   "max_iters": 50,
   "verbose": false,

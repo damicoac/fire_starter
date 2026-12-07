@@ -237,7 +237,7 @@ func TestScanListCreateWire(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/scans", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"scans":[{"id":"s2","target":"http://x","provider":"openai","model":"gpt-4o","status":"running","created_at":"2026-12-05T10:00:00Z","report_ready":false}]}`)
+		fmt.Fprint(w, `{"scans":[{"id":"s2","target":"http://x","provider":"openrouter","model":"openai/gpt-4o","status":"running","created_at":"2026-12-05T10:00:00Z","report_ready":false}]}`)
 	})
 	mux.HandleFunc("POST /api/v1/scans", func(w http.ResponseWriter, r *http.Request) {
 		var cfg api.ScanConfig

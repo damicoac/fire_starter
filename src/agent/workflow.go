@@ -7,14 +7,13 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"charm.land/fantasy"
-	"charm.land/fantasy/providers/anthropic"
-	"charm.land/fantasy/providers/google"
 	"charm.land/fantasy/providers/openai"
 	"github.com/charmbracelet/log"
 
@@ -29,18 +28,25 @@ func initializeModel(ctx context.Context, cfg Config) (fantasy.LanguageModel, er
 	var err error
 
 	switch strings.ToLower(cfg.Provider) {
-	case "openai", "local", "ollama":
-		var opts []openai.Option
-		if cfg.BaseURL != "" {
-			opts = append(opts, openai.WithBaseURL(normalizeBaseURL(cfg.Provider, cfg.BaseURL)))
+	case "openrouter":
+		apiKey := strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY"))
+		if apiKey == "" {
+			return nil, fmt.Errorf("provider openrouter requires OPENROUTER_API_KEY to be set")
 		}
-		provider, err = openai.New(opts...)
-	case "anthropic":
-		provider, err = anthropic.New()
-	case "gemini", "google":
-		provider, err = google.New()
+		provider, err = openai.New(
+			openai.WithBaseURL(normalizeBaseURL(cfg.Provider, cfg.BaseURL)),
+			openai.WithAPIKey(apiKey),
+			openai.WithHeaders(map[string]string{
+				"HTTP-Referer": "https://github.com/damicoac/fire_starter",
+				"X-Title":      "fire_starter",
+			}),
+		)
+	case "local", "ollama":
+		provider, err = openai.New(
+			openai.WithBaseURL(normalizeBaseURL(cfg.Provider, cfg.BaseURL)),
+		)
 	default:
-		return nil, fmt.Errorf("unsupported provider: %s", cfg.Provider)
+		return nil, fmt.Errorf("unsupported provider: %s (supported: openrouter, local)", cfg.Provider)
 	}
 
 	if err != nil {
@@ -119,20 +125,32 @@ func generateWithRetry(ctx context.Context, model fantasy.LanguageModel, call fa
 	return nil, err
 }
 
+// normalizeBaseURL resolves the effective API base URL for a provider:
+// a built-in default when the config sets none, else the caller's URL
+// normalized onto the provider's canonical path layout.
 func normalizeBaseURL(provider string, baseURL string) string {
+	p := strings.ToLower(provider)
 	if baseURL == "" {
-		return ""
+		if p == "openrouter" {
+			return "https://openrouter.ai/api/v1"
+		}
+		return "http://127.0.0.1:11434/v1" // local/ollama default
 	}
-
 	trimmed := strings.TrimRight(baseURL, "/")
-	switch strings.ToLower(provider) {
+	switch p {
 	case "local", "ollama":
 		if strings.HasSuffix(trimmed, "/v1") {
 			return trimmed
 		}
 		return trimmed + "/v1"
-	default:
-		return baseURL
+	default: // openrouter: map bare hosts onto the /api/v1 path
+		if strings.HasSuffix(trimmed, "/api/v1") {
+			return trimmed
+		}
+		if strings.HasSuffix(trimmed, "/api") {
+			return trimmed + "/v1"
+		}
+		return trimmed + "/api/v1"
 	}
 }
 

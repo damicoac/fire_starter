@@ -50,8 +50,8 @@ type Config struct {
 
 func DefaultConfig() Config {
 	return Config{
-		Provider:       "openai",
-		Model:          "gpt-4o",
+		Provider:       "openrouter",
+		Model:          "openai/gpt-4o",
 		MaxIters:       50,
 		EfficiencyMode: true,
 		ReportPath:     "fire_starter_report.md",
@@ -80,10 +80,10 @@ func NormalizeConfig(cfg Config) Config {
 		cfg.Credentials = make([]Credential, 0)
 	}
 	if cfg.Provider == "" {
-		cfg.Provider = "openai"
+		cfg.Provider = "openrouter"
 	}
 	if cfg.Model == "" {
-		cfg.Model = "gpt-4o"
+		cfg.Model = "openai/gpt-4o"
 	}
 	if cfg.ReportPath == "" {
 		cfg.ReportPath = "fire_starter_report.md"

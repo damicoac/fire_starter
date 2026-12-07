@@ -109,7 +109,7 @@ func TestWorkerEventJSONShape(t *testing.T) {
 }
 
 func TestScanSummaryJSONOmitRules(t *testing.T) {
-	s := ScanSummary{ID: "s1", Target: "http://x", Provider: "openai", Model: "gpt-4o", Status: StatusRunning, ReportReady: false}
+	s := ScanSummary{ID: "s1", Target: "http://x", Provider: "openrouter", Model: "openai/gpt-4o", Status: StatusRunning, ReportReady: false}
 	b, err := json.Marshal(s)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)

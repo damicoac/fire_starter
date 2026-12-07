@@ -228,7 +228,7 @@ func readN(t *testing.T, url string, n int) []eventRec {
 func TestCreateScanAppliesDefaultsAndOverridesReportPath(t *testing.T) {
 	_, fr, ts := newTestServer(t)
 
-	resp := postScan(t, ts, `{"target":"http://127.0.0.1","provider":"openai"}`)
+	resp := postScan(t, ts, `{"target":"http://127.0.0.1","provider":"openrouter"}`)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("status = %d, want 201", resp.StatusCode)
 	}
@@ -246,7 +246,7 @@ func TestCreateScanAppliesDefaultsAndOverridesReportPath(t *testing.T) {
 	if cfg.ReportPath != "reports/s1/report.md" {
 		t.Fatalf("report_path = %q, want reports/s1/report.md", cfg.ReportPath)
 	}
-	if cfg.Provider != "openai" || cfg.Model != "gpt-4o" || cfg.MaxIters != 50 {
+	if cfg.Provider != "openrouter" || cfg.Model != "openai/gpt-4o" || cfg.MaxIters != 50 {
 		t.Fatalf("defaults not applied: %+v", cfg)
 	}
 	if !cfg.EfficiencyMode {

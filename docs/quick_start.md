@@ -7,9 +7,7 @@ Fire Starter runs as a terminal-based autonomous security assessment agent. This
 - Go `1.26.2` or newer
 - Access to an authorized target
 - Credentials for the provider you plan to use:
-  - `OPENAI_API_KEY`
-  - `ANTHROPIC_API_KEY`
-  - `GEMINI_API_KEY`
+  - `OPENROUTER_API_KEY`
 - Or a local OpenAI-compatible endpoint when using `-provider local`
 
 ## 2. Build
@@ -49,8 +47,8 @@ Example with explicit provider settings:
 ```bash
 ./fire_starter \
   -target http://127.0.0.1 \
-  -provider openai \
-  -model gpt-4o \
+  -provider openrouter \
+  -model openai/gpt-4o \
   -max-iters 10 \
   -verbose
 ```
@@ -73,8 +71,8 @@ Create a JSON file and pass it with `-config`:
 {
   "target": "http://192.168.1.100",
   "target_domains": ["app.example.internal"],
-  "provider": "openai",
-  "model": "gpt-4o",
+  "provider": "openrouter",
+  "model": "openai/gpt-4o",
   "base_url": "",
   "max_iters": 25,
   "verbose": false,
@@ -104,7 +102,7 @@ Notes:
 
 - `-target`: target IP or URL
 - `-config`: path to JSON config
-- `-provider`: `openai`, `anthropic`, `gemini`, or `local` (`ollama` aliases `local`)
+- `-provider`: `openrouter` or `local` (`ollama` aliases `local`)
 - `-model`: model identifier
 - `-base-url`: provider base URL for local or proxy deployments
 - `-max-iters`: maximum control-loop iterations
@@ -142,7 +140,7 @@ A completed run produces:
 - **`go.mod requires go >= 1.26.2`**
   - Upgrade your Go toolchain to 1.26.2 or newer.
 - **Unsupported provider**
-  - Use one of `openai`, `anthropic`, `gemini`, `local`, or `ollama`-compatible local routing through `local`.
+  - Use `openrouter` or `local`; `ollama`-compatible endpoints route through `local`.
 - **Target required errors**
   - Ensure either `-target` or `target` in the config file is set.
 - **Unexpected early target completion**

@@ -35,7 +35,7 @@ func setScanFormValue(f *scanForm, key, val string) bool {
 
 func TestScanFormPrefillsDefaultsAndMapsConfig(t *testing.T) {
 	f := newScanForm(api.DefaultScanConfig())
-	if scanFormValue(f, "target") != "" || scanFormValue(f, "provider") != "openai" || scanFormValue(f, "model") != "gpt-4o" {
+	if scanFormValue(f, "target") != "" || scanFormValue(f, "provider") != "openrouter" || scanFormValue(f, "model") != "openai/gpt-4o" {
 		t.Fatalf("form prefill wrong: provider=%q model=%q", scanFormValue(f, "provider"), scanFormValue(f, "model"))
 	}
 	if scanFormValue(f, "max_iters") != "50" || scanFormValue(f, "efficiency_mode") != "true" || scanFormValue(f, "db_uri") != "" {

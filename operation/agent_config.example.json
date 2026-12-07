@@ -1,7 +1,7 @@
 {
   "target": "http://192.168.1.100",
-  "provider": "openai",
-  "model": "gpt-4o",
+  "provider": "openrouter",
+  "model": "openai/gpt-4o",
   "base_url": "",
   "max_iters": 50,
   "verbose": false,

@@ -29,7 +29,7 @@ const FIELDS = [
   { key: 'credentials', label: 'Credentials', type: 'text', placeholder: 'user:pass, user:pass' },
 ];
 
-const PROVIDERS = ['openai', 'anthropic', 'gemini', 'local'];
+const PROVIDERS = ['openrouter', 'local'];
 
 let mounted = false;
 let lastOpen = false;

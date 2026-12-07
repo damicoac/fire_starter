@@ -1552,3 +1552,59 @@ func TestRunTargetAgentAnswersDuplicateSubmitCalls(t *testing.T) {
 		t.Fatalf("final submit result = %q, want the blocked-completion message", byID["submit-3"])
 	}
 }
+
+func TestNormalizeBaseURL(t *testing.T) {
+	tests := []struct {
+		name     string
+		provider string
+		baseURL  string
+		want     string
+	}{
+		{"openrouter default", "openrouter", "", "https://openrouter.ai/api/v1"},
+		{"openrouter bare host", "openrouter", "https://openrouter.ai", "https://openrouter.ai/api/v1"},
+		{"openrouter api suffix", "openrouter", "https://openrouter.ai/api", "https://openrouter.ai/api/v1"},
+		{"openrouter full with trailing slash", "openrouter", "https://openrouter.ai/api/v1/", "https://openrouter.ai/api/v1"},
+		{"local default", "local", "", "http://127.0.0.1:11434/v1"},
+		{"local host gets v1", "local", "http://host:11434", "http://host:11434/v1"},
+		{"local keeps v1", "local", "http://host:11434/v1", "http://host:11434/v1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := normalizeBaseURL(tt.provider, tt.baseURL); got != tt.want {
+				t.Fatalf("normalizeBaseURL(%q, %q) = %q, want %q", tt.provider, tt.baseURL, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestInitializeModelProviders(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("openrouter with key succeeds", func(t *testing.T) {
+		t.Setenv("OPENROUTER_API_KEY", "sk-or-v1-test")
+		m, err := initializeModel(ctx, Config{Provider: "openrouter", Model: "openai/gpt-4o"})
+		if err != nil {
+			t.Fatalf("initializeModel openrouter: %v", err)
+		}
+		if m == nil {
+			t.Fatalf("initializeModel openrouter returned nil model")
+		}
+	})
+
+	t.Run("openrouter without key errors", func(t *testing.T) {
+		t.Setenv("OPENROUTER_API_KEY", "")
+		_, err := initializeModel(ctx, Config{Provider: "openrouter"})
+		if err == nil || !strings.Contains(err.Error(), "OPENROUTER_API_KEY") {
+			t.Fatalf("want OPENROUTER_API_KEY error, got %v", err)
+		}
+	})
+
+	for _, p := range []string{"openai", "anthropic"} {
+		t.Run("unsupported provider "+p, func(t *testing.T) {
+			_, err := initializeModel(ctx, Config{Provider: p})
+			if err == nil || !strings.Contains(err.Error(), "unsupported provider") {
+				t.Fatalf("want unsupported provider error, got %v", err)
+			}
+		})
+	}
+}

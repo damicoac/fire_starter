@@ -9,8 +9,8 @@ import { severityRankOf } from './format.js';
 export const DEFAULT_SCAN_CONFIG = {
   target: "",
   target_domains: [],
-  provider: "openai",
-  model: "gpt-4o",
+  provider: "openrouter",
+  model: "openai/gpt-4o",
   base_url: "",
   max_iters: 50,
   verbose: false,

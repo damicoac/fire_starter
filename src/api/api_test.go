@@ -16,8 +16,8 @@ func fullyPopulatedConfig() agent.Config {
 	return agent.Config{
 		Target:            "http://target.example",
 		TargetDomains:     []string{"target.example", "api.target.example"},
-		Provider:          "openai",
-		Model:             "gpt-4o",
+		Provider:          "openrouter",
+		Model:             "openai/gpt-4o",
 		BaseURL:           "https://llm.example/v1",
 		MaxIters:          42,
 		Verbose:           true,
