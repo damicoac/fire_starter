@@ -23,6 +23,7 @@ const maxRaceCandidates = 3
 var raceKeywordRe = regexp.MustCompile(`(?i)coupon|vote|transfer|withdraw|like|redeem`)
 
 type RaceConditionTestingResult = ProbeResult
+
 // RaceConditionTesting executes the race_condition_testing security technique.
 type RaceConditionTesting struct {
 	BaseModule
