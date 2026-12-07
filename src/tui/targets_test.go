@@ -65,10 +65,10 @@ func TestTargetItemAndDelegate(t *testing.T) {
 		t.Fatalf("FilterValue = %q, want target value", item.FilterValue())
 	}
 
-	l := list.New([]list.Item{item, targetItem{target: KGTarget{Value: "other.example.com"}}}, targetItemDelegate{}, 60, 10)
+	l := list.New([]list.Item{item, targetItem{target: KGTarget{Value: "other.example.com"}}}, rowItemDelegate{row: targetListRow}, 60, 10)
 	l.Select(0)
 
-	delegate := targetItemDelegate{}
+	delegate := rowItemDelegate{row: targetListRow}
 	if delegate.Height() != 1 || delegate.Spacing() != 0 {
 		t.Fatalf("delegate Height/Spacing = %d/%d, want 1/0", delegate.Height(), delegate.Spacing())
 	}

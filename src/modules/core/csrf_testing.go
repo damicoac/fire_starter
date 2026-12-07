@@ -12,12 +12,7 @@ import (
 	"time"
 )
 
-// CSRFTestingResult holds the result of the CSRFTesting module execution.
-type CSRFTestingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type CSRFTestingResult = ProbeResult
 
 // CSRFTesting executes the csrf_testing security technique.
 // Probing is restricted to POST forms discovered on the target page; the
@@ -39,12 +34,6 @@ func NewCSRFTesting(target string) *CSRFTesting {
 		},
 		Target: EnsureHTTPPrefix(target),
 	}
-}
-
-// SetCookies implements SessionAware so the executor can deliver session
-// cookies for authenticated CSRF assessments.
-func (m *CSRFTesting) SetCookies(cookies string) {
-	m.BaseModule.SetCookies(cookies)
 }
 
 type csrfForm struct {
@@ -131,15 +120,7 @@ func csrfParseForms(pageHTML string, base *url.URL) []csrfForm {
 // 3xx status, Location, and Set-Cookie headers of the first POST response hop
 // remain visible for judging.
 func (m *CSRFTesting) csrfNoRedirectClient() *http.Client {
-	base := m.Client
-	if base == nil {
-		base = &http.Client{Timeout: 10 * time.Second}
-	}
-	c := *base
-	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-	return &c
+	return NewHTTPClientNoRedirect(10 * time.Second)
 }
 
 // doRequest performs an HTTP request with session cookies attached.
@@ -451,18 +432,5 @@ func (m *CSRFTesting) testForm(ctx context.Context, form csrfForm, getBody strin
 }
 
 func init() {
-	RegisterModule("csrf_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting CSRFTesting on: %s", target))
-
-		tester := NewCSRFTesting(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("csrf_testing", "CSRFTesting", NewCSRFTesting)
 }

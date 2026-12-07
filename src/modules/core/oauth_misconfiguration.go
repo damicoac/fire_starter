@@ -7,16 +7,10 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 )
 
-type OAuthMisconfigurationResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
-
+type OAuthMisconfigurationResult = ProbeResult
 type OAuthMisconfiguration struct {
 	BaseModule
 	Target  string
@@ -25,6 +19,10 @@ type OAuthMisconfiguration struct {
 	probeSuccesses int
 	probeFailures  int
 	lastProbeErr   error
+
+	// noRedirectClient returns the redirect response itself so probes can
+	// catch the Location header; built once instead of per probe.
+	noRedirectClient *http.Client
 }
 
 func NewOAuthMisconfiguration(target string) *OAuthMisconfiguration {
@@ -33,7 +31,8 @@ func NewOAuthMisconfiguration(target string) *OAuthMisconfiguration {
 			Client:     NewHTTPClient(10 * time.Second),
 			MaxThreads: 5,
 		},
-		Target: EnsureHTTPPrefix(target),
+		Target:           EnsureHTTPPrefix(target),
+		noRedirectClient: NewHTTPClientNoRedirect(10 * time.Second),
 	}
 }
 
@@ -67,32 +66,14 @@ func (m *OAuthMisconfiguration) Execute(ctx context.Context) ([]OAuthMisconfigur
 		{"?response_type=code&client_id=test&redirect_uri=\"><script>alert(1)</script>", true, "\"><script>alert(1)</script>"},
 	}
 
-	var wg sync.WaitGroup
-	jobs := make(chan string, len(endpoints))
-	for _, ep := range endpoints {
-		jobs <- ep
+	if err := runPool(ctx, m.MaxThreads, endpoints, func(ep string) {
+		for _, p := range payloads {
+			m.testOAuth(ctx, ep, p.qs, p.isXSS, p.match)
+		}
+		m.testOAuthState(ctx, ep)
+	}); err != nil {
+		return m.results, err
 	}
-	close(jobs)
-
-	for range m.MaxThreads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for ep := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					for _, p := range payloads {
-						m.testOAuth(ctx, ep, p.qs, p.isXSS, p.match)
-					}
-					m.testOAuthState(ctx, ep)
-				}
-			}
-		}()
-	}
-
-	wg.Wait()
 
 	m.Mu.Lock()
 	successes, failures, lastErr := m.probeSuccesses, m.probeFailures, m.lastProbeErr
@@ -116,6 +97,14 @@ func oauthHostMatchesTarget(host string, match string) bool {
 	return host == match || strings.HasSuffix(host, "."+match)
 }
 
+// Compiled once at package init: the probe helpers run per response body.
+var (
+	oauthMetaRe = regexp.MustCompile(`(?is)<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]*>`)
+	oauthJsRe   = regexp.MustCompile(`(?is)(window\.location(?:\.href)?|location\.href|location\.replace)\s*[(=]?\s*["']([^"']*)["']`)
+	oauthQsRe   = regexp.MustCompile(`(?is)[?&](url|redirect|redirect_uri|next|continue|return|returnurl|target|dest|destination)=([^&"'\s<]*)`)
+	oauthHrefRe = regexp.MustCompile(`(?is)<a[^>]+href\s*=\s*["']([^"']*)["']`)
+)
+
 // oauthRedirectConstructContainsURL checks whether the evil URL is inside an
 // automatic redirect construct on the page (meta refresh, JS location
 // assignment, or a query-string redirect parameter) — not merely reflected in
@@ -127,16 +116,14 @@ func oauthRedirectConstructContainsURL(body string, rawURL string) bool {
 	needle := strings.ToLower(rawURL)
 
 	// meta refresh: <meta http-equiv="refresh" content="0; url=...evil.com...">
-	metaRe := regexp.MustCompile(`(?is)<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]*>`)
-	for _, tag := range metaRe.FindAllString(body, -1) {
+	for _, tag := range oauthMetaRe.FindAllString(body, -1) {
 		if strings.Contains(strings.ToLower(tag), needle) {
 			return true
 		}
 	}
 
 	// JS location assignment: window.location / location.href / location.replace
-	jsRe := regexp.MustCompile(`(?is)(window\.location(?:\.href)?|location\.href|location\.replace)\s*[(=]?\s*["']([^"']*)["']`)
-	for _, m := range jsRe.FindAllStringSubmatch(body, -1) {
+	for _, m := range oauthJsRe.FindAllStringSubmatch(body, -1) {
 		if strings.Contains(strings.ToLower(m[2]), needle) {
 			return true
 		}
@@ -144,8 +131,7 @@ func oauthRedirectConstructContainsURL(body string, rawURL string) bool {
 
 	// Query-string redirect targets: ?url=... / ?redirect=... / ?next=...
 	// Only count when the evil URL appears as (part of) the parameter value.
-	qsRe := regexp.MustCompile(`(?is)[?&](url|redirect|redirect_uri|next|continue|return|returnurl|target|dest|destination)=([^&"'\s<]*)`)
-	for _, m := range qsRe.FindAllStringSubmatch(body, -1) {
+	for _, m := range oauthQsRe.FindAllStringSubmatch(body, -1) {
 		value := m[2]
 		if decoded, err := url.QueryUnescape(value); err == nil {
 			value = decoded
@@ -167,8 +153,7 @@ func oauthAnchorHrefContainsURL(body string, rawURL string) bool {
 		return false
 	}
 	needle := strings.ToLower(rawURL)
-	hrefRe := regexp.MustCompile(`(?is)<a[^>]+href\s*=\s*["']([^"']*)["']`)
-	for _, m := range hrefRe.FindAllStringSubmatch(body, -1) {
+	for _, m := range oauthHrefRe.FindAllStringSubmatch(body, -1) {
 		if strings.Contains(strings.ToLower(m[1]), needle) {
 			return true
 		}
@@ -186,15 +171,7 @@ func (m *OAuthMisconfiguration) testOAuth(ctx context.Context, endpoint, payload
 	}
 
 	// We don't want to follow redirects automatically if we want to catch the Location header
-	client := &http.Client{
-		Timeout:   10 * time.Second,
-		Transport: getDefaultTransport(),
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-
-	resp, err := client.Do(req)
+	resp, err := m.noRedirectClient.Do(req)
 	if err != nil {
 		m.recordProbeFailure(err)
 		return
@@ -374,15 +351,7 @@ func (m *OAuthMisconfiguration) testOAuthState(ctx context.Context, endpoint str
 		return
 	}
 
-	client := &http.Client{
-		Timeout:   10 * time.Second,
-		Transport: getDefaultTransport(),
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-
-	resp, err := client.Do(req)
+	resp, err := m.noRedirectClient.Do(req)
 	if err != nil {
 		m.recordProbeFailure(err)
 		return
@@ -446,15 +415,5 @@ func (m *OAuthMisconfiguration) testOAuthState(ctx context.Context, endpoint str
 }
 
 func init() {
-	RegisterModule("oauth_misconfiguration_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting OAuthMisconfiguration on: %s", target))
-		tester := NewOAuthMisconfiguration(target)
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("oauth_misconfiguration_testing", "OAuthMisconfiguration", NewOAuthMisconfiguration)
 }

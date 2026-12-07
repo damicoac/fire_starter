@@ -98,11 +98,6 @@ func NewCommandInjectionPrivesc(target string) *CommandInjectionPrivesc {
 	}
 }
 
-// SetCookies satisfies SessionAware so the real executor can feed it cookies.
-func (m *CommandInjectionPrivesc) SetCookies(cookies string) {
-	m.BaseModule.SetCookies(cookies)
-}
-
 // privescVectorFromName maps the payload's vector name onto the shared
 // InputVector types, defaulting to the query parameter vector (the most
 // common injection surface and what os_command_injection tests first).
@@ -364,7 +359,7 @@ func init() {
 		param := PayloadString(injection, "param", "")
 		template := PayloadString(injection, "payload_template", "")
 
-		target := PayloadString(payload, "url", PayloadString(payload, "target", injURL))
+		target := PayloadString(payload, "url", injURL)
 		onLog(fmt.Sprintf("Starting CommandInjectionPrivesc on: %s", target))
 
 		tester := NewCommandInjectionPrivesc(target)
@@ -373,9 +368,6 @@ func init() {
 		tester.PayloadTemplate = template
 		tester.Method = strings.ToUpper(strings.TrimSpace(PayloadString(injection, "method", "")))
 		tester.VectorName = PayloadString(injection, "vector", "")
-		if cookies := PayloadString(payload, "cookies", ""); cookies != "" {
-			tester.SetCookies(cookies)
-		}
 
 		return ModuleWrapper{
 			Module: tester,

@@ -6,16 +6,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
 
-// CrlfInjectionTestingResult holds the result of the CrlfInjectionTesting module execution.
-type CrlfInjectionTestingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type CrlfInjectionTestingResult = ProbeResult
 
 // CrlfInjectionTesting executes the crlf_injection_testing security technique.
 type CrlfInjectionTesting struct {
@@ -28,10 +22,7 @@ type CrlfInjectionTesting struct {
 // NewCrlfInjectionTesting creates a new instance of CrlfInjectionTesting.
 func NewCrlfInjectionTesting(target string) *CrlfInjectionTesting {
 	// We want to test redirect/header injection without following redirects automatically
-	client := NewHTTPClient(10 * time.Second)
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		return http.ErrUseLastResponse // Don't follow redirects
-	}
+	client := NewHTTPClientNoRedirect(10 * time.Second)
 
 	return &CrlfInjectionTesting{
 		BaseModule: BaseModule{
@@ -64,59 +55,22 @@ func (m *CrlfInjectionTesting) Execute(ctx context.Context) ([]CrlfInjectionTest
 		return m.results, err
 	}
 
-	jobs := make(chan string, len(crlfPayloads))
-	for _, p := range crlfPayloads {
-		jobs <- p
-	}
-	close(jobs)
-
-	var wg sync.WaitGroup
-
-	for i := 0; i < m.MaxThreads; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for payload := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testPayload(ctx, parsedURL, payload)
-				}
-			}
-		}()
+	if err := runPool(ctx, m.MaxThreads, crlfPayloads, func(payload string) {
+		m.testPayload(ctx, parsedURL, payload)
+	}); err != nil {
+		return m.results, err
 	}
 
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		m.Mu.Lock()
-		if len(m.results) == 0 && len(m.probeErrs) > 0 {
-			m.results = append(m.results, CrlfInjectionTestingResult{
-				Target: m.Target,
-				Status: statusFromEvidence(EvidenceWeak, false),
-				Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("All probes failed; first error: %s", m.probeErrs[0])),
-			})
-		}
-		m.Mu.Unlock()
-		return m.results, nil
-	case <-ctx.Done():
-		<-done
-		return m.results, ctx.Err()
-	}
-}
-
-func (m *CrlfInjectionTesting) recordProbeError(err error) {
 	m.Mu.Lock()
-	defer m.Mu.Unlock()
-	if len(m.probeErrs) < 8 {
-		m.probeErrs = append(m.probeErrs, err.Error())
+	if len(m.results) == 0 && len(m.probeErrs) > 0 {
+		m.results = append(m.results, CrlfInjectionTestingResult{
+			Target: m.Target,
+			Status: statusFromEvidence(EvidenceWeak, false),
+			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("All probes failed; first error: %s", m.probeErrs[0])),
+		})
 	}
+	m.Mu.Unlock()
+	return m.results, nil
 }
 
 func (m *CrlfInjectionTesting) testPayload(ctx context.Context, u *url.URL, payload string) {
@@ -134,13 +88,13 @@ func (m *CrlfInjectionTesting) testPayload(ctx context.Context, u *url.URL, payl
 
 	resp, err := m.Client.Do(req)
 	if err != nil {
-		m.recordProbeError(fmt.Errorf("CRLF probe with path payload: %w", err))
+		recordProbeError(&m.Mu, &m.probeErrs, fmt.Sprintf("CRLF probe with path payload: %v", err))
 		return
 	}
 	defer resp.Body.Close()
 
 	if _, _, readErr := ReadBoundedBodyWithTruncation(resp.Body, MaxResponseBodyBytes); readErr != nil {
-		m.recordProbeError(fmt.Errorf("failed to read CRLF probe response: %w", readErr))
+		recordProbeError(&m.Mu, &m.probeErrs, fmt.Sprintf("failed to read CRLF probe response: %v", readErr))
 		return
 	}
 

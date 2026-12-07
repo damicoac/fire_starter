@@ -7,16 +7,10 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
-	"sync"
 	"time"
 )
 
-type UnrestrictedFileUploadResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
-
+type UnrestrictedFileUploadResult = ProbeResult
 type UnrestrictedFileUpload struct {
 	BaseModule
 	Target  string
@@ -54,31 +48,14 @@ func (m *UnrestrictedFileUpload) Execute(ctx context.Context) ([]UnrestrictedFil
 		{"test.html", []byte("<script>alert(1)</script>"), "text/html"},
 	}
 
-	var wg sync.WaitGroup
-	jobs := make(chan string, len(endpoints))
-	for _, ep := range endpoints {
-		jobs <- ep
-	}
-	close(jobs)
-
-	for i := 0; i < m.MaxThreads; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for ep := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					for _, p := range payloads {
-						m.testUpload(ctx, ep, p.filename, p.content, p.mime)
-					}
-				}
-			}
-		}()
+	if err := runPool(ctx, m.MaxThreads, endpoints, func(ep string) {
+		for _, p := range payloads {
+			m.testUpload(ctx, ep, p.filename, p.content, p.mime)
+		}
+	}); err != nil {
+		return m.results, err
 	}
 
-	wg.Wait()
 	if len(m.results) == 0 {
 		m.Mu.Lock()
 		m.results = append(m.results, UnrestrictedFileUploadResult{
@@ -195,15 +172,5 @@ func (m *UnrestrictedFileUpload) storageVerified(ctx context.Context, endpoint, 
 }
 
 func init() {
-	RegisterModule("unrestricted_file_upload_analysis", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting UnrestrictedFileUploadAnalysis on: %s", target))
-		tester := NewUnrestrictedFileUpload(target)
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("unrestricted_file_upload_analysis", "UnrestrictedFileUploadAnalysis", NewUnrestrictedFileUpload)
 }

@@ -1,6 +1,6 @@
 # Agent Data Flow and Architecture
 
-Fire Starter uses a CLI-first orchestration model centered around a shared knowledge graph plus SQLite-backed persistence. The entrypoint in `cmd/fire_starter/main.go` launches the Bubble Tea interface, initializes the agent workflow, and streams execution state into the UI while the orchestration layer evaluates targets.
+Fire Starter uses a CLI-first orchestration model centered around a shared knowledge graph plus PostgreSQL-backed persistence. The entrypoint in `cmd/fire_starter/main.go` launches the Bubble Tea interface, initializes the agent workflow, and streams execution state into the UI while the orchestration layer evaluates targets.
 
 ## High-level data flow
 
@@ -10,7 +10,7 @@ flowchart TD
     TUI[Bubble Tea TUI]
     Orchestrator[RunAgent Orchestrator]
     KnowledgeGraph[(Knowledge Graph\nIn-Memory State)]
-    SQLite[(SQLite DB\nfire_starter.db)]
+    Postgres[(PostgreSQL DB\nfire_starter)]
     Report[Markdown Report\nfire_starter_report.md]
     Replay[Replay Mode\nfire_starter_replay.md]
     MCP[MCP STDIO Server]
@@ -28,18 +28,18 @@ flowchart TD
     CLI --> MCP
     MCP --> Tools
     MCP --> KnowledgeGraph
-    Replay --> SQLite
+    Replay --> Postgres
     Orchestrator --> KnowledgeGraph
-    Orchestrator --> SQLite
+    Orchestrator --> Postgres
     Orchestrator --> TargetLoop
     KnowledgeGraph -. snapshot .-> Prompt
     Prompt --> LLM
     LLM --> Tools
     Tools --> KnowledgeGraph
-    Tools --> SQLite
+    Tools --> Postgres
     LLM --> Helper
     Helper --> KnowledgeGraph
-    Helper --> SQLite
+    Helper --> Postgres
     Orchestrator --> Report
     KnowledgeGraph --> TUI
     Orchestrator --> TUI
@@ -116,7 +116,7 @@ Efficiency mode is enabled by default. When left on, the target agent is allowed
 - vulnerability summaries and status details
 - target phase transitions
 
-`src/matrix/db.go` persists state to `fire_starter.db` (schema version 8, migrated automatically):
+`src/matrix/db.go` persists state to the configured PostgreSQL database (schema version 1, migrated automatically):
 
 - `vuln`: vulnerability lifecycle records with evidence and CVSS severity
 - `execution_log`: execution log entries (`date_time`, `target_domain`, `json_output`)

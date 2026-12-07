@@ -6,17 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 )
 
-// XMLExternalEntityInjectionXxeResult holds the result of the XMLExternalEntityInjectionXxe module execution.
-type XMLExternalEntityInjectionXxeResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type XMLExternalEntityInjectionXxeResult = ProbeResult
 
 // XMLExternalEntityInjectionXxe executes the xml_external_entity_injection_xxe security technique.
 type XMLExternalEntityInjectionXxe struct {
@@ -75,60 +69,33 @@ func (m *XMLExternalEntityInjectionXxe) Execute(ctx context.Context) ([]XMLExter
 	atomic.StoreInt64(&m.attemptedProbes, 0)
 	atomic.StoreInt64(&m.failedProbes, 0)
 
-	jobs := make(chan string, len(xxePayloads)+1)
-	for _, p := range xxePayloads {
-		jobs <- p
-	}
-	jobs <- xxeOOBPayloadTemplate
-	close(jobs)
+	jobs := make([]string, 0, len(xxePayloads)+1)
+	jobs = append(jobs, xxePayloads...)
+	jobs = append(jobs, xxeOOBPayloadTemplate)
 
-	var wg sync.WaitGroup
-
-	for range m.MaxThreads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for payloadTemplate := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					if strings.Contains(payloadTemplate, "%%OOB_URL%%") {
-						if m.OOB == nil {
-							continue
-						}
-						oobURL, oobID := m.OOB.GenerateOOBPayload()
-						if oobURL == "" || oobID == "" {
-							continue
-						}
-						if !strings.HasPrefix(oobURL, "http://") && !strings.HasPrefix(oobURL, "https://") {
-							oobURL = "http://" + oobURL
-						}
-						payload := strings.ReplaceAll(payloadTemplate, "%%OOB_URL%%", oobURL)
-						m.testPayload(ctx, payload, oobID)
-					} else {
-						m.testPayload(ctx, payloadTemplate, "")
-					}
-				}
+	err := runPool(ctx, m.MaxThreads, jobs, func(payloadTemplate string) {
+		if strings.Contains(payloadTemplate, "%%OOB_URL%%") {
+			if m.OOB == nil {
+				return
 			}
-		}()
+			oobURL, oobID := m.OOB.GenerateOOBPayload()
+			if oobURL == "" || oobID == "" {
+				return
+			}
+			if !strings.HasPrefix(oobURL, "http://") && !strings.HasPrefix(oobURL, "https://") {
+				oobURL = "http://" + oobURL
+			}
+			payload := strings.ReplaceAll(payloadTemplate, "%%OOB_URL%%", oobURL)
+			m.testPayload(ctx, payload, oobID)
+		} else {
+			m.testPayload(ctx, payloadTemplate, "")
+		}
+	})
+	m.appendInconclusiveIfAllProbesFailed()
+	if err != nil {
+		return m.results, err
 	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		m.appendInconclusiveIfAllProbesFailed()
-		return m.results, nil
-	case <-ctx.Done():
-		<-done
-		m.appendInconclusiveIfAllProbesFailed()
-		return m.results, ctx.Err()
-	}
+	return m.results, nil
 }
 
 // appendInconclusiveIfAllProbesFailed emits an inconclusive summary row when
@@ -140,14 +107,9 @@ func (m *XMLExternalEntityInjectionXxe) appendInconclusiveIfAllProbesFailed() {
 	if len(m.results) > 0 {
 		return
 	}
-	attempted := atomic.LoadInt64(&m.attemptedProbes)
-	if attempted > 0 && atomic.LoadInt64(&m.failedProbes) >= attempted {
-		m.results = append(m.results, XMLExternalEntityInjectionXxeResult{
-			Target: m.Target,
-			Status: statusFromEvidence(EvidenceWeak, false),
-			Detail: formatEvidenceDetail(EvidenceWeak, "All XXE payload requests failed with transport errors or HTTP error responses; target reachability could not be established."),
-		})
-	}
+	appendAllProbesFailedRow(&m.results, m.Target,
+		formatEvidenceDetail(EvidenceWeak, "All XXE payload requests failed with transport errors or HTTP error responses; target reachability could not be established."),
+		atomic.LoadInt64(&m.attemptedProbes), atomic.LoadInt64(&m.failedProbes))
 }
 
 func (m *XMLExternalEntityInjectionXxe) testPayload(ctx context.Context, payload string, oobID string) {
@@ -258,13 +220,9 @@ func init() {
 		return ModuleWrapper{
 			Module: tester,
 			ExecuteFunc: func(ctx context.Context) (any, error) {
-				oob := &OOBManager{PublicHost: PayloadString(payload, "oob_host", "127.0.0.1")}
-				if err := oob.StartOOBReceiver("127.0.0.1:0"); err == nil {
-					onLog(fmt.Sprintf("OOB Receiver started on %s", oob.Listener.Addr().String()))
+				if oob := startModuleOOB(payload, onLog, "Proceeding with in-band only."); oob != nil {
 					tester.OOB = oob
 					defer oob.StopOOBReceiver()
-				} else {
-					onLog(fmt.Sprintf("Warning: Failed to start OOB Receiver: %v. Proceeding with in-band only.", err))
 				}
 				return tester.Execute(ctx)
 			},

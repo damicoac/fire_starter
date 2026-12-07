@@ -9,10 +9,11 @@ import {
 } from '/js/state.js';
 import {
   escapeHTML, formatDuration, PHASE_ORDER, PHASE_SHORT,
-  severityColorVar, phaseColorVar,
+  severityColorVar, phaseColorVar, badgeHTML,
 } from '/js/format.js';
 import { normalizeBaseURL } from '/js/api.js';
 import { getApi, testConnect } from '/js/actions.js';
+import { scanElapsedText } from './scans.js';
 
 const TAB_LABELS = {
   scans: 'Scans',
@@ -54,32 +55,6 @@ const SCAN_STATUS_FG = {
   '--red': 'f-red',
   '--fg-muted': 'f-muted',
 };
-
-// CSS badge classes keyed by CSS custom-property name (styles.css:101-116).
-const VAR_TO_BADGE = {
-  '--pink': 'b-pink',
-  '--cyan': 'b-cyan',
-  '--blue': 'b-blue',
-  '--chat-blue': 'b-chat',
-  '--purple': 'b-purple',
-  '--green': 'b-green',
-  '--green-soft': 'b-gsoft',
-  '--green-dark': 'b-gdark',
-  '--yellow': 'b-yellow',
-  '--yellow-bright': 'b-ybright',
-  '--orange': 'b-orange',
-  '--orange-deep': 'b-odeep',
-  '--red': 'b-red',
-  '--magenta': 'b-magenta',
-  '--magenta-bright': 'b-mbright',
-  '--gray-light': 'b-gray',
-};
-
-// badgeTextForeground (src/tui/styles.go:55-63): bright fills get dark text.
-const BRIGHT_VARS = new Set([
-  '--green', '--orange', '--yellow', '--yellow-bright',
-  '--gray-light', '--cyan', '--chat-blue', '--pink',
-]);
 
 const SEVERITY_BADGES = [
   ['critical', 'Critical'],
@@ -136,16 +111,8 @@ export function tickChrome() {
 
 // ── Small HTML helpers ─────────────────────────────────────────────────────
 
-function badgeHTML(text, cssVar) {
-  const cls = VAR_TO_BADGE[cssVar] || 'b-gray';
-  const dark = BRIGHT_VARS.has(cssVar) ? ' b-dark' : '';
-  return `<span class="badge ${cls}${dark}">${escapeHTML(text)}</span>`;
-}
-
 function serverButtonHTML(st) {
-  let extra = '';
-  if (st.authRequired) extra += ' <span class="warn-dot">●</span>';
-  return `<button class="top-server-btn" type="button">⚙ Server${extra}</button>`;
+  return `<button class="top-server-btn" type="button">⚙ Server</button>`;
 }
 
 // ── Top bar line 1 (mirror of Model.topBarView, src/tui/model.go:918-956) ──
@@ -154,17 +121,6 @@ function selectedScan(st) {
   const id = st.selectedScanId || st.followedScanId;
   if (!id) return null;
   return (st.scans || []).find((s) => s.id === id) || null;
-}
-
-function scanElapsedText(s) {
-  const created = Date.parse(s.created_at || '');
-  if (Number.isNaN(created)) return '';
-  if (s.status === 'running') return formatDuration(Math.max(0, Date.now() - created));
-  if (s.finished_at) {
-    const fin = Date.parse(s.finished_at);
-    if (!Number.isNaN(fin)) return formatDuration(Math.max(0, fin - created));
-  }
-  return '';
 }
 
 function scanStatusHTML(sel) {
@@ -185,7 +141,7 @@ function severityBadgesHTML(kg) {
   for (const [sev, label] of SEVERITY_BADGES) {
     const n = counts[sev] || 0;
     total += n;
-    if (n > 0) out.push(badgeHTML(`${label} ${n}`, severityColorVar(sev)));
+    if (n > 0) out.push(badgeHTML(severityColorVar(sev), `${label} ${n}`));
   }
   if (total === 0) return '<span class="top-muted">Vulns 0</span>';
   return out.join(' ');
@@ -226,7 +182,7 @@ function topLine2HTML(st) {
   for (const phase of PHASE_ORDER) {
     const n = counts[phase] || 0;
     if (n > 0) {
-      parts.push(`${badgeHTML(PHASE_SHORT[phase] || phase, phaseColorVar(phase))} ${n}`);
+      parts.push(`${badgeHTML(phaseColorVar(phase), PHASE_SHORT[phase] || phase)} ${n}`);
     }
   }
   if (parts.length === 0) return '<span class="top-muted">No active phases yet</span>';

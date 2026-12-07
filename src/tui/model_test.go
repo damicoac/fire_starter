@@ -74,7 +74,7 @@ func TestParseKGIncludesVulnerabilityStatuses(t *testing.T) {
 
 func seededModel(t *testing.T) Model {
 	t.Helper()
-	m := InitialModel()
+	m := NewAppModel(nil)
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = updated.(Model)
 
@@ -197,7 +197,7 @@ func TestTopBarShowsCounters(t *testing.T) {
 		}
 	}
 
-	empty := InitialModel()
+	empty := NewAppModel(nil)
 	updated, _ := empty.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	empty = updated.(Model)
 	if view := empty.topBarView(); !strings.Contains(view, "Targets 0") || !strings.Contains(view, "Vulns 0") {
@@ -252,7 +252,7 @@ func TestViewPerTabSeededContent(t *testing.T) {
 }
 
 func TestViewPerTabEmptyStates(t *testing.T) {
-	m := InitialModel()
+	m := NewAppModel(nil)
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = updated.(Model)
 
@@ -410,7 +410,7 @@ func TestShortHelpShowsLogHints(t *testing.T) {
 // LogMsg only stashes into allLogs (no per-entry wrapping, no viewport
 // churn), and pollTickMsg ends the replay with a single refresh.
 func TestReplayBatchesLogUpdates(t *testing.T) {
-	m := resizeModel(t, InitialModel(), 100, 30)
+	m := resizeModel(t, NewAppModel(nil), 100, 30)
 
 	// Follow the Logs tab so the replay ends on a visible pane.
 	updated, _ := m.Update(keyMsg("2"))

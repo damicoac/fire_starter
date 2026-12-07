@@ -117,7 +117,7 @@ The workbench has five tabs — Logs, Targets, Sitemap, Findings, Report — swi
 A completed run produces:
 
 - `fire_starter_report.md`: final markdown report with confirmed vulnerability findings, informational section, and a knowledge graph dump
-- `fire_starter.db`: SQLite database storing execution logs and vulnerability lifecycle records (`candidate`, `confirmed`, `informational`, `disproven`)
+- findings, execution logs, and vulnerability lifecycle records (`candidate`, `confirmed`, `informational`, `disproven`) go to the configured PostgreSQL database, not a local file — start it with `scripts/start-db.sh start`
 - `fire_starter_findings.json` and `fire_starter_findings.sarif`: machine-readable exports written when at least one resolved finding exists
 - `fire_starter_replay.md`: replay verdict report written by `-replay`
 

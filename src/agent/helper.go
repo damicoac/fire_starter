@@ -19,9 +19,13 @@ func collectHelperVulnQueue(currentTarget string, kg *matrix.KnowledgeGraph) []m
 	seen := make(map[string]bool)
 	normalizedTarget := normalizeTarget(currentTarget)
 
+	// One full-table fetch serves both passes below (the resolved-findings
+	// scan and the candidate scan); each pass previously re-queried the DB.
+	dbVulns, dbErr := matrix.GetVulnerabilities()
+
 	resolvedFindings := make(map[string]bool)
-	if vulns, err := matrix.GetVulnerabilities(); err == nil {
-		for _, v := range vulns {
+	if dbErr == nil {
+		for _, v := range dbVulns {
 			if normalizeTarget(v.TargetDomain) == normalizedTarget {
 				if v.Status == matrix.VulnerabilityStatusConfirmed || v.Status == matrix.VulnerabilityStatusInformational || v.Status == matrix.VulnerabilityStatusDisproven {
 					resolvedFindings[strings.TrimSpace(v.Finding)] = true
@@ -44,8 +48,8 @@ func collectHelperVulnQueue(currentTarget string, kg *matrix.KnowledgeGraph) []m
 		}
 	}
 
-	if vulns, err := matrix.GetVulnerabilities(); err == nil {
-		for _, v := range vulns {
+	if dbErr == nil {
+		for _, v := range dbVulns {
 			if normalizeTarget(v.TargetDomain) != normalizedTarget {
 				continue
 			}

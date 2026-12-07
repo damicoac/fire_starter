@@ -88,13 +88,6 @@ func (em *EpisodicMemory) Query(queryStr string, topK int) []MemoryQueryResult {
 	return results
 }
 
-// Count returns the total stored entries
-func (em *EpisodicMemory) Count() int {
-	em.mu.RLock()
-	defer em.mu.RUnlock()
-	return len(em.entries)
-}
-
 // copyMemoryEntry returns a deep copy of entry so callers of Query cannot
 // mutate the shared Metadata map backing the stored entry.
 func copyMemoryEntry(entry MemoryEntry) MemoryEntry {

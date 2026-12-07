@@ -6,16 +6,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
 
-// HttpParameterPollutionHppResult holds the result of the HttpParameterPollutionHpp module execution.
-type HttpParameterPollutionHppResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type HttpParameterPollutionHppResult = ProbeResult
 
 // HttpParameterPollutionHpp executes the http_parameter_pollution_hpp security technique.
 type HttpParameterPollutionHpp struct {
@@ -58,97 +52,54 @@ func (m *HttpParameterPollutionHpp) Execute(ctx context.Context) ([]HttpParamete
 		query.Add("id", "1")
 	}
 
-	jobs := make(chan string, len(query))
+	params := make([]string, 0, len(query))
 	for key := range query {
-		jobs <- key
-	}
-	close(jobs)
-
-	var wg sync.WaitGroup
-
-	for i := 0; i < m.MaxThreads; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for param := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testParameter(ctx, parsedURL, query, param)
-				}
-			}
-		}()
+		params = append(params, key)
 	}
 
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		m.Mu.Lock()
-		if len(m.results) == 0 && len(m.probeErrs) > 0 {
-			m.results = append(m.results, HttpParameterPollutionHppResult{
-				Target: m.Target,
-				Status: statusFromEvidence(EvidenceWeak, false),
-				Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("All probes failed; first error: %s", m.probeErrs[0])),
-			})
-		}
-		m.Mu.Unlock()
-		return m.results, nil
-	case <-ctx.Done():
-		<-done
-		return m.results, ctx.Err()
+	// The baseline GET is identical for every parameter: fetch it once and
+	// share the status across the per-parameter probes (mirrors the
+	// marker-injection baseline handling). When it fails, no probes run —
+	// the differential judgment is impossible — and the all-probes-failed
+	// summary below keeps its shape.
+	rawBaseline := query.Encode()
+	baselineStatus, _, baselineErr := m.hppFetch(ctx, parsedURL, rawBaseline)
+	if baselineErr != nil {
+		recordProbeError(&m.Mu, &m.probeErrs, baselineErr.Error())
+	} else if err := runPool(ctx, m.MaxThreads, params, func(param string) {
+		m.testParameter(ctx, parsedURL, query, param, baselineStatus)
+	}); err != nil {
+		return m.results, err
 	}
-}
 
-func (m *HttpParameterPollutionHpp) recordProbeError(err error) {
 	m.Mu.Lock()
-	defer m.Mu.Unlock()
-	if len(m.probeErrs) < 8 {
-		m.probeErrs = append(m.probeErrs, err.Error())
+	if len(m.results) == 0 && len(m.probeErrs) > 0 {
+		m.results = append(m.results, HttpParameterPollutionHppResult{
+			Target: m.Target,
+			Status: statusFromEvidence(EvidenceWeak, false),
+			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("All probes failed; first error: %s", m.probeErrs[0])),
+		})
 	}
+	m.Mu.Unlock()
+	return m.results, nil
 }
 
 // hppFetch executes a GET with the given query and returns status/body.
+// It runs on the shared session-aware GetBody helper; failures surface as
+// errors so the caller's probe-error accounting and the all-probes-failed
+// summary keep their shape.
 func (m *HttpParameterPollutionHpp) hppFetch(ctx context.Context, u *url.URL, rawQuery string) (int, string, error) {
 	testURL := *u
 	testURL.RawQuery = rawQuery
 
-	req, err := http.NewRequestWithContext(ctx, "GET", testURL.String(), nil)
-	if err != nil {
-		return 0, "", fmt.Errorf("failed to build HPP request: %w", err)
+	status, body, ok := m.GetBody(ctx, testURL.String())
+	if !ok {
+		return 0, "", fmt.Errorf("HPP probe request failed (transport or read error)")
 	}
-
-	if cookies := m.BaseModule.GetCookies(); cookies != "" {
-		req.Header.Set("Cookie", cookies)
-	}
-
-	resp, err := m.Client.Do(req)
-	if err != nil {
-		return 0, "", fmt.Errorf("HPP probe request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, _, readErr := ReadBoundedBodyWithTruncation(resp.Body, MaxResponseBodyBytes)
-	if readErr != nil {
-		return resp.StatusCode, "", fmt.Errorf("failed to read HPP response body: %w", readErr)
-	}
-
-	return resp.StatusCode, string(bodyBytes), nil
+	return status, string(body), nil
 }
 
-func (m *HttpParameterPollutionHpp) testParameter(ctx context.Context, u *url.URL, originalQuery url.Values, paramToPollute string) {
-	// Original query (baseline): keep the parameter exactly as discovered.
-	qBaseline := url.Values{}
-	for k, v := range originalQuery {
-		qBaseline[k] = v
-	}
-	rawBaseline := qBaseline.Encode()
-
+func (m *HttpParameterPollutionHpp) testParameter(ctx context.Context, u *url.URL, originalQuery url.Values, paramToPollute string, baselineStatus int) {
 	// Control: the target parameter alone set to a benign value; other params
 	// kept. Distinguishes "server chokes on garbage input" from true HPP.
 	qControl := url.Values{}
@@ -178,19 +129,14 @@ func (m *HttpParameterPollutionHpp) testParameter(ctx context.Context, u *url.UR
 	}
 	rawPolluted := qPolluted.Encode()
 
-	baselineStatus, _, err := m.hppFetch(ctx, u, rawBaseline)
-	if err != nil {
-		m.recordProbeError(err)
-		return
-	}
 	controlStatus, controlBody, err := m.hppFetch(ctx, u, rawControl)
 	if err != nil {
-		m.recordProbeError(err)
+		recordProbeError(&m.Mu, &m.probeErrs, err.Error())
 		return
 	}
 	pollutedStatus, pollutedBody, err := m.hppFetch(ctx, u, rawPolluted)
 	if err != nil {
-		m.recordProbeError(err)
+		recordProbeError(&m.Mu, &m.probeErrs, err.Error())
 		return
 	}
 

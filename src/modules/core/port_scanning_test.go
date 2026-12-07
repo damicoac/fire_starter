@@ -209,7 +209,7 @@ func TestPortScanner_Scan(t *testing.T) {
 		t.Fatalf("Scan failed: %v", err)
 	}
 
-	results := scanner.getPartialResults()
+	results := scanner.sortAndReturnResults()
 
 	found := false
 	for _, res := range results {

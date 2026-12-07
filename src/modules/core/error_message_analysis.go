@@ -2,21 +2,14 @@ package core
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 )
 
-// ErrorMessageAnalysisResult holds the result of the ErrorMessageAnalysis module execution.
-type ErrorMessageAnalysisResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type ErrorMessageAnalysisResult = ProbeResult
 
 // ErrorMessageAnalysis executes the error_message_analysis security technique.
 type ErrorMessageAnalysis struct {
@@ -55,13 +48,14 @@ func (m *ErrorMessageAnalysis) Execute(ctx context.Context) ([]ErrorMessageAnaly
 
 	// Baseline fetch: signatures already present on the normal page are not
 	// attributable to the error probes.
-	baselineStatus, baselineBody, baselineErr := m.fetch(ctx, m.Target)
-	if baselineErr != nil {
+	baselineStatus, baselineBodyBytes, baselineOK := m.GetBody(ctx, m.Target)
+	baselineBody := string(baselineBodyBytes)
+	if !baselineOK {
 		m.Mu.Lock()
 		m.results = append(m.results, ErrorMessageAnalysisResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
-			Detail: formatEvidenceDetail(EvidenceWeak, "Baseline request failed: "+baselineErr.Error()),
+			Detail: formatEvidenceDetail(EvidenceWeak, "Baseline request failed (transport or read error)"),
 		})
 		m.Mu.Unlock()
 		return m.results, nil
@@ -94,17 +88,22 @@ func (m *ErrorMessageAnalysis) Execute(ctx context.Context) ([]ErrorMessageAnaly
 					return
 				default:
 					targetURL := strings.TrimRight(m.Target, "/") + payload
-					status, bodyStr, err := m.fetch(ctx, targetURL)
-					if err != nil {
-						// Request-build failures (e.g. malformed payloads like
-						// %00) are skipped; only transport failures count.
-						if !isRequestBuildError(err) {
-							failuresMu.Lock()
-							probeFailures++
-							failuresMu.Unlock()
-						}
+					// Request-build failures (e.g. malformed payloads like
+					// %00 that fail URL parsing) are skipped; only transport
+					// failures count toward the inconclusive summary.
+					if _, parseErr := url.Parse(targetURL); parseErr != nil {
 						continue
 					}
+					status, bodyBytes, ok := m.GetBody(ctx, targetURL)
+					if !ok {
+						// Build/send/read failure: count it so an all-failed run
+						// renders inconclusive instead of clean.
+						failuresMu.Lock()
+						probeFailures++
+						failuresMu.Unlock()
+						continue
+					}
+					bodyStr := string(bodyBytes)
 
 					m.Mu.Lock()
 					for sigName, sigText := range errorSignatures {
@@ -160,38 +159,6 @@ func (m *ErrorMessageAnalysis) Execute(ctx context.Context) ([]ErrorMessageAnaly
 	}
 }
 
-// isRequestBuildError reports whether err stems from request construction
-// (e.g. a malformed payload URL) rather than a transport failure.
-func isRequestBuildError(err error) bool {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return urlErr.Op == "parse"
-	}
-	return false
-}
-
-// fetch performs a GET and returns (status, body, error).
-func (m *ErrorMessageAnalysis) fetch(ctx context.Context, url string) (int, string, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return 0, "", err
-	}
-	if cookies := m.BaseModule.GetCookies(); cookies != "" {
-		req.Header.Set("Cookie", cookies)
-	}
-	resp, err := m.Client.Do(req)
-	if err != nil {
-		return 0, "", err
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
-	if err != nil {
-		return resp.StatusCode, "", err
-	}
-	return resp.StatusCode, string(bodyBytes), nil
-}
-
 // noteInconclusive appends a deduplicated inconclusive row. Callers must hold m.Mu.
 func (m *ErrorMessageAnalysis) noteInconclusive(detail string) {
 	wrapped := formatEvidenceDetail(EvidenceWeak, detail)
@@ -208,18 +175,5 @@ func (m *ErrorMessageAnalysis) noteInconclusive(detail string) {
 }
 
 func init() {
-	RegisterModule("error_message_analysis", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting ErrorMessageAnalysis on: %s", target))
-
-		tester := NewErrorMessageAnalysis(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("error_message_analysis", "ErrorMessageAnalysis", NewErrorMessageAnalysis)
 }

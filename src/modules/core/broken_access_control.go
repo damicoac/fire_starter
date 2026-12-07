@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -274,63 +273,11 @@ func hasIDShapedQueryKey(u *url.URL) bool {
 	return false
 }
 
-// runParamMode ports the former IDOR technique:
-// mutate ID-shaped query parameters, gate the response, and require the normalized-body
-// differential to reproduce with a different mutated value. It appends any
-// findings to m.results and returns a summary note when nothing confirmed.
-func (m *BrokenAccessControl) runParamMode(ctx context.Context, u *url.URL) (string, error) {
-	m.testedCount, m.successCount, m.probeErrors = 0, 0, 0
-
-	baselineBody, err := m.getBaselineBody(ctx, u)
-	if err != nil {
-		return fmt.Sprintf("param mode: unable to establish response-length baseline: %v", err), nil
-	}
-	baselineLen := len(baselineBody)
-	baselineNorm := normalizedCompactLower(baselineBody)
-	if baselineLen <= 0 {
-		// A zero-length baseline makes any non-empty 200 look like a
-		// differential; skip judging entirely rather than risk a false
-		// positive.
-		return "param mode: baseline response body is empty; length-differential judging is unreliable", nil
-	}
-
-	jobs := make(chan string, len(idorIds))
-	for _, p := range idorIds {
-		jobs <- p
-	}
-	close(jobs)
-
-	var wg sync.WaitGroup
-	for range m.MaxThreads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for payload := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testParamPayload(ctx, u, payload, baselineNorm)
-				}
-			}
-		}()
-	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		return fmt.Sprintf("param mode: %d probes, %d returned HTTP 200, %d transport errors; no out-of-bounds object access was confirmed", m.testedCount, m.successCount, m.probeErrors), nil
-	case <-ctx.Done():
-		<-done
-		return "", ctx.Err()
-	}
-}
-
+// getBaselineBody performs the cookie-free baseline GET: the length /
+// normalized-body differential judges probe responses against this baseline,
+// and the probes themselves send no cookies, so the baseline must not be
+// session-aware either (an authenticated baseline would skew every
+// differential against the anonymous probes).
 func (m *BrokenAccessControl) getBaselineBody(ctx context.Context, u *url.URL) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {
@@ -346,6 +293,34 @@ func (m *BrokenAccessControl) getBaselineBody(ctx context.Context, u *url.URL) (
 		return "", err
 	}
 	return string(body), nil
+}
+
+// runParamMode ports the former IDOR technique:
+// mutate ID-shaped query parameters, gate the response, and require the normalized-body
+// differential to reproduce with a different mutated value. It appends any
+// findings to m.results and returns a summary note when nothing confirmed.
+func (m *BrokenAccessControl) runParamMode(ctx context.Context, u *url.URL) (string, error) {
+	m.testedCount, m.successCount, m.probeErrors = 0, 0, 0
+
+	baselineBody, err := m.getBaselineBody(ctx, u)
+	if err != nil {
+		return "param mode: unable to establish response-length baseline: " + err.Error(), nil
+	}
+	baselineLen := len(baselineBody)
+	baselineNorm := normalizedCompactLower(baselineBody)
+	if baselineLen <= 0 {
+		// A zero-length baseline makes any non-empty 200 look like a
+		// differential; skip judging entirely rather than risk a false
+		// positive.
+		return "param mode: baseline response body is empty; length-differential judging is unreliable", nil
+	}
+
+	if err := runPool(ctx, m.MaxThreads, idorIds, func(payload string) {
+		m.testParamPayload(ctx, u, payload, baselineNorm)
+	}); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("param mode: %d probes, %d returned HTTP 200, %d transport errors; no out-of-bounds object access was confirmed", m.testedCount, m.successCount, m.probeErrors), nil
 }
 
 func (m *BrokenAccessControl) testParamPayload(ctx context.Context, u *url.URL, payload string, baselineNorm string) {
@@ -516,41 +491,12 @@ func (m *BrokenAccessControl) runFunctionMode(ctx context.Context) (string, erro
 		return fmt.Sprintf("function mode: baseline response body is large (%d bytes); length-differential judging is unreliable", baselineLen), nil
 	}
 
-	jobs := make(chan string, len(adminPaths))
-	for _, p := range adminPaths {
-		jobs <- p
+	if err := runPool(ctx, m.MaxThreads, adminPaths, func(path string) {
+		m.testFunctionPath(ctx, path, baselineLen)
+	}); err != nil {
+		return "", err
 	}
-	close(jobs)
-
-	var wg sync.WaitGroup
-	for range m.MaxThreads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for path := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testFunctionPath(ctx, path, baselineLen)
-				}
-			}
-		}()
-	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		return fmt.Sprintf("function mode: %d paths probed, %d returned HTTP 200, %d transport errors; no exposed administrative function was confirmed", m.testedCount, m.successCount, m.probeErrors), nil
-	case <-ctx.Done():
-		<-done
-		return "", ctx.Err()
-	}
+	return fmt.Sprintf("function mode: %d paths probed, %d returned HTTP 200, %d transport errors; no exposed administrative function was confirmed", m.testedCount, m.successCount, m.probeErrors), nil
 }
 
 func (m *BrokenAccessControl) getFunctionBaselineLength(ctx context.Context) (int, error) {
@@ -721,41 +667,12 @@ func (m *BrokenAccessControl) runPathMode(ctx context.Context) (string, error) {
 		return "path mode: baseline response body is empty; length-differential judging is unreliable", nil
 	}
 
-	jobs := make(chan string, len(ids))
-	for _, id := range ids {
-		jobs <- id
+	if err := runPool(ctx, m.MaxThreads, ids, func(id string) {
+		m.testPathID(ctx, probeURLFor, confirmIDFor, id, baselineLen)
+	}); err != nil {
+		return "", err
 	}
-	close(jobs)
-
-	var wg sync.WaitGroup
-	for range m.MaxThreads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for id := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testPathID(ctx, probeURLFor, confirmIDFor, id, baselineLen)
-				}
-			}
-		}()
-	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		return fmt.Sprintf("path mode: %d IDs probed, %d returned HTTP 200, %d transport errors; no usable object access was confirmed", m.testedCount, m.successCount, m.probeErrors), nil
-	case <-ctx.Done():
-		<-done
-		return "", ctx.Err()
-	}
+	return fmt.Sprintf("path mode: %d IDs probed, %d returned HTTP 200, %d transport errors; no usable object access was confirmed", m.testedCount, m.successCount, m.probeErrors), nil
 }
 
 // splitTrailingIDSegment splits a trailing purely-numeric path segment off
@@ -933,18 +850,5 @@ func (m *BrokenAccessControl) pathDifferentialReproduced(ctx context.Context, pr
 }
 
 func init() {
-	RegisterModule("broken_access_control", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting BrokenAccessControl on: %s", target))
-
-		tester := NewBrokenAccessControl(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("broken_access_control", "BrokenAccessControl", NewBrokenAccessControl)
 }

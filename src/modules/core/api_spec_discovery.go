@@ -46,8 +46,6 @@ const (
 	maxAPISpecEndpoints = 200
 	// maxAPISpecCandidates caps probed URLs (fixed paths + crawled links).
 	maxAPISpecCandidates = 32
-	// maxAPISpecBodyBytes bounds how much of a response is read/analyzed.
-	maxAPISpecBodyBytes = 2 * 1024 * 1024
 )
 
 // apiSpecFixedPaths are the well-known specification locations probed first.
@@ -127,7 +125,7 @@ func (m *APISpecDiscovery) Execute(ctx context.Context) ([]APISpecResult, error)
 			hadTransportFailure = true
 			continue
 		}
-		body, _, err := ReadBoundedBodyWithTruncation(resp.Body, maxAPISpecBodyBytes)
+		body, _, err := ReadBoundedBodyWithTruncation(resp.Body, MaxResponseBodyBytes)
 		resp.Body.Close()
 		if err != nil || resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 			continue
@@ -168,7 +166,7 @@ func (m *APISpecDiscovery) collectLinksFromRoot(ctx context.Context, add func(st
 	if err != nil {
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAPISpecBodyBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBodyBytes))
 	resp.Body.Close()
 	if err != nil || resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return
@@ -381,15 +379,12 @@ func (m *APISpecDiscovery) addRow(path, status, detail string) {
 
 func init() {
 	RegisterModule("api_spec_discovery", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-		target := PayloadString(payload, "url", PayloadString(payload, "target", ""))
+		target := PayloadString(payload, "url", "")
 		if target == "" {
 			return nil, fmt.Errorf("api_spec_discovery: target url is required")
 		}
 
 		module := NewAPISpecDiscovery(target)
-		if cookies := PayloadString(payload, "cookies", ""); cookies != "" {
-			module.SetCookies(cookies)
-		}
 
 		onLog(fmt.Sprintf("Starting api_spec_discovery on: %s (%d fixed paths + root-page link scan)", target, len(apiSpecFixedPaths)))
 

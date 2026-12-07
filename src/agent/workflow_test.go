@@ -1217,7 +1217,7 @@ func TestNewAgentEnvInitDBFailureIsFatal(t *testing.T) {
 	t.Cleanup(matrix.ResetDBForTest)
 	matrix.ResetDBForTest()
 
-	env, err := newAgentEnv("app.example.com", Config{DBURI: "postgres://127.0.0.1:1/fire_starter_env_probe?sslmode=disable"}, nil)
+	env, err := newAgentEnv("app.example.com", Config{DBURI: "postgres://127.0.0.1:1/fire_starter_env_probe?sslmode=disable"}, nil, ConfigScopeGuard(Config{DBURI: "postgres://127.0.0.1:1/fire_starter_env_probe?sslmode=disable"}))
 	if err == nil {
 		if env != nil {
 			env.kg.Close()
@@ -1233,7 +1233,7 @@ func TestNewAgentEnvInitDBFailureIsFatal(t *testing.T) {
 }
 
 // TestGenerateFinalReportSurfacesPersistErrors pins the B2 report line: the
-// returned report string must disclose the count of failed SQLite writes on
+// returned report string must disclose the count of failed database writes on
 // both the LLM narrative path (model nil → fallback summary here) and any
 // other final-assembly path, since they converge on one return.
 func TestGenerateFinalReportSurfacesPersistErrors(t *testing.T) {

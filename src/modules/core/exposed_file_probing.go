@@ -237,30 +237,12 @@ func (b *ExposedFileProbing) buildGet(ctx context.Context, pageURL string) (*htt
 	return req, nil
 }
 
-// fetchGet performs one GET and returns the bounded body and status.
-func (b *ExposedFileProbing) fetchGet(ctx context.Context, pageURL string) (string, int, error) {
-	req, err := b.buildGet(ctx, pageURL)
-	if err != nil {
-		return "", 0, err
-	}
-	resp, err := b.Client.Do(req)
-	if err != nil {
-		return "", 0, err
-	}
-	defer resp.Body.Close()
-	body, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
-	if err != nil {
-		return "", 0, err
-	}
-	return string(body), resp.StatusCode, nil
-}
-
 // exposedProbe is one candidate's fetched response.
 type exposedProbe struct {
 	path   string
 	body   string
 	status int
-	err    error
+	ok     bool
 }
 
 // Execute probes the fixed candidate list plus robots/sitemap-derived extras
@@ -274,28 +256,23 @@ func (m *ExposedFileProbing) Execute(ctx context.Context) ([]exposedFileResult, 
 		return nil, fmt.Errorf("exposed_file_probing: invalid target url %q", m.TargetURL)
 	}
 
-	client := m.Client
-	if client == nil {
-		client = NewHTTPClient(10 * time.Second)
-	}
-
 	// Soft-404 baseline: a random-token path that cannot exist. Its status
 	// plus normalized-body fingerprint is the gate every candidate must
 	// diverge from to count as a hit.
 	baselinePath := "/" + randomProbeToken()
 	baselineURL := *base
 	baselineURL.Path = strings.TrimSuffix(base.Path, "/") + baselinePath
-	baselineBody, baselineStatus, err := m.fetchGet(ctx, baselineURL.String())
-	if err != nil {
+	baselineStatus, baselineBody, baselineOK := m.GetBody(ctx, baselineURL.String())
+	if !baselineOK {
 		return []exposedFileResult{{
 			URL:     base.String(),
 			Path:    baselinePath,
 			Status:  statusFromEvidence(EvidenceWeak, false),
 			Finding: "Soft-404 baseline probe failed",
-			Detail:  formatEvidenceDetail(EvidenceWeak, "The nonexistent-path baseline request failed ("+err.Error()+"); exposed-file verdicts cannot be gated against soft-404 responses."),
+			Detail:  formatEvidenceDetail(EvidenceWeak, "The nonexistent-path baseline request failed (transport or read error); exposed-file verdicts cannot be gated against soft-404 responses."),
 		}}, nil
 	}
-	baseline := soft404FingerprintOf(baselineStatus, baselineBody, baselinePath)
+	baseline := soft404FingerprintOf(baselineStatus, string(baselineBody), baselinePath)
 
 	// Candidate list: fixed paths first, then robots.txt/sitemap.xml-derived
 	// extras (filled in after their responses come back).
@@ -334,8 +311,8 @@ func (m *ExposedFileProbing) Execute(ctx context.Context) ([]exposedFileResult, 
 				}
 				probeURL := *base
 				probeURL.Path = strings.TrimSuffix(base.Path, "/") + path
-				body, status, err := m.fetchGet(ctx, probeURL.String())
-				probes[i] = exposedProbe{path: path, body: body, status: status, err: err}
+				status, body, ok := m.GetBody(ctx, probeURL.String())
+				probes[i] = exposedProbe{path: path, body: string(body), status: status, ok: ok}
 			}(i, path)
 		}
 		done := make(chan struct{})
@@ -365,7 +342,7 @@ func (m *ExposedFileProbing) Execute(ctx context.Context) ([]exposedFileResult, 
 		return true
 	}
 	for _, probe := range fixedProbes {
-		if probe.err != nil || len(probe.body) == 0 {
+		if !probe.ok || len(probe.body) == 0 {
 			continue
 		}
 		if soft404FingerprintOf(probe.status, probe.body, probe.path) == baseline {
@@ -443,7 +420,7 @@ func (m *ExposedFileProbing) Execute(ctx context.Context) ([]exposedFileResult, 
 
 	transportFailures := 0
 	for _, probe := range fixedProbes {
-		if probe.err != nil {
+		if !probe.ok {
 			transportFailures++
 			continue
 		}
@@ -456,7 +433,7 @@ func (m *ExposedFileProbing) Execute(ctx context.Context) ([]exposedFileResult, 
 		appendVerdict(probe)
 	}
 	for _, probe := range extraProbes {
-		if probe.err != nil {
+		if !probe.ok {
 			transportFailures++
 			continue
 		}
@@ -499,9 +476,6 @@ func init() {
 
 		module := NewExposedFileProbing(target)
 		module.SetThreads(PayloadInt(payload, "max_threads", maxExposedFileProbingThreads))
-		if cookies := PayloadString(payload, "cookies", ""); cookies != "" {
-			module.SetCookies(cookies)
-		}
 
 		onLog(fmt.Sprintf("Starting exposed_file_probing on: %s (%d fixed paths, soft-404 gated)", target, len(exposedFixedPaths)))
 

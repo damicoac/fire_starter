@@ -95,9 +95,6 @@ func userEnumLengthBucket(n int) string {
 	}
 }
 
-// userEnumDivergences lists the oracle dimensions in reporting priority order.
-var userEnumDivergences = []string{"status_code", "normalized_body", "length_bucket"}
-
 // userEnumControlUsername derives a deterministic, certainly-invalid control
 // username for the target, so repeated runs compare against the same control.
 func userEnumControlUsername(target string) string {
@@ -396,7 +393,7 @@ func (m *UserEnumeration) userEnumTargetDomain() string {
 
 func init() {
 	RegisterModule("user_enumeration", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-		target := PayloadString(payload, "url", PayloadString(payload, "target", PayloadString(payload, "ip", "")))
+		target := PayloadString(payload, "url", "")
 		onLog(fmt.Sprintf("Starting UserEnumeration on: %s", target))
 		module := NewUserEnumeration(target)
 		if user := payload["usernames"]; user != nil {

@@ -8,10 +8,6 @@ import { getState, setState, appendLogs } from './state.js';
 let api = new ApiClient();
 let stopStream = null; // abort fn of the live SSE stream
 
-api.onAuthError = () => {
-  setState({ authRequired: true, activeModal: 'connect' }, 'auth');
-};
-
 export function getApi() {
   return api;
 }
@@ -90,9 +86,6 @@ export function followScan(id, fromTab = '') {
       if (g !== getState().streamGen) return;
       setState({ finishedReportLine: '■ scan stopped' }, 'sse');
     },
-    onAuthError: () => {
-      setState({ authRequired: true, activeModal: 'connect' }, 'auth');
-    },
     onTerminalError: (msg) => {
       setState({ streamError: msg }, 'sse');
     },
@@ -120,9 +113,8 @@ export async function loadReport(id) {
     if (getState().followedScanId !== id) return;
     setState({ reportLoading: false, reportMD: r.ready ? r.markdown : '', reportMissed: !r.ready }, 'report');
   } catch (e) {
-    // 401/403 already flipped the auth prompt via onAuthError; 0 = transport.
-    // Never leave reportLoading stuck, and never reject: callers are
-    // fire-and-forget (SSE finished, report-tab activation).
+    // 0 = transport failure. Never leave reportLoading stuck, and never
+    // reject: callers are fire-and-forget (SSE finished, report-tab activation).
     if (getState().followedScanId === id) setState({ reportLoading: false, reportMissed: true }, 'report');
   }
 }
@@ -174,7 +166,7 @@ export async function testConnect() {
     toast(e.message || String(e), true);
     throw e;
   }
-  setState({ connDown: false, authRequired: false, activeModal: null }, 'connect');
+  setState({ connDown: false, activeModal: null }, 'connect');
   toast('Connected');
   await refreshScans();
   return true;

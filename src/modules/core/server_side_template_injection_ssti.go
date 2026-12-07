@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -40,12 +39,7 @@ func (v *SSTIValidator) IsVulnerable(body string, payload SSTIPayload, oobHits [
 	return false
 }
 
-// ServerSideTemplateInjectionSstiResult holds the result of the ServerSideTemplateInjectionSsti module execution.
-type ServerSideTemplateInjectionSstiResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type ServerSideTemplateInjectionSstiResult = ProbeResult
 
 // ServerSideTemplateInjectionSsti executes the server_side_template_injection_ssti security technique.
 type ServerSideTemplateInjectionSsti struct {
@@ -134,47 +128,23 @@ func (m *ServerSideTemplateInjectionSsti) Execute(ctx context.Context) ([]Server
 		payload SSTIPayload
 	}
 
-	jobChan := make(chan job, len(vectors)*len(payloads))
+	jobs := make([]job, 0, len(vectors)*len(payloads))
 	for _, v := range vectors {
 		for _, p := range payloads {
-			jobChan <- job{vector: v, payload: p}
+			jobs = append(jobs, job{vector: v, payload: p})
 		}
 	}
-	close(jobChan)
 
-	var wg sync.WaitGroup
 	validator := &SSTIValidator{}
 
-	for i := 0; i < m.MaxThreads; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for j := range jobChan {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testVector(ctx, parsedURL, j.vector, j.payload, validator)
-				}
-			}
-		}()
+	err = runPool(ctx, m.MaxThreads, jobs, func(j job) {
+		m.testVector(ctx, parsedURL, j.vector, j.payload, validator)
+	})
+	m.appendInconclusiveIfAllProbesFailed()
+	if err != nil {
+		return m.results, err
 	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		m.appendInconclusiveIfAllProbesFailed()
-		return m.results, nil
-	case <-ctx.Done():
-		<-done
-		m.appendInconclusiveIfAllProbesFailed()
-		return m.results, ctx.Err()
-	}
+	return m.results, nil
 }
 
 // appendInconclusiveIfAllProbesFailed emits an inconclusive summary row when
@@ -186,14 +156,9 @@ func (m *ServerSideTemplateInjectionSsti) appendInconclusiveIfAllProbesFailed() 
 	if m.results == nil || len(m.results) > 0 {
 		return
 	}
-	attempted := atomic.LoadInt64(&m.attemptedProbes)
-	if attempted > 0 && atomic.LoadInt64(&m.failedProbes) >= attempted {
-		m.results = append(m.results, ServerSideTemplateInjectionSstiResult{
-			Target: m.Target,
-			Status: statusFromEvidence(EvidenceWeak, false),
-			Detail: formatEvidenceDetail(EvidenceWeak, "All SSTI probes failed with transport errors or HTTP error responses; target reachability could not be established."),
-		})
-	}
+	appendAllProbesFailedRow(&m.results, m.Target,
+		formatEvidenceDetail(EvidenceWeak, "All SSTI probes failed with transport errors or HTTP error responses; target reachability could not be established."),
+		atomic.LoadInt64(&m.attemptedProbes), atomic.LoadInt64(&m.failedProbes))
 }
 
 func (m *ServerSideTemplateInjectionSsti) testVector(ctx context.Context, u *url.URL, vector InputVector, payload SSTIPayload, validator *SSTIValidator) {
@@ -326,13 +291,9 @@ func init() {
 		return ModuleWrapper{
 			Module: tester,
 			ExecuteFunc: func(ctx context.Context) (any, error) {
-				oob := &OOBManager{PublicHost: PayloadString(payload, "oob_host", "127.0.0.1")}
-				if err := oob.StartOOBReceiver("127.0.0.1:0"); err == nil {
-					onLog(fmt.Sprintf("OOB Receiver started on %s", oob.Listener.Addr().String()))
+				if oob := startModuleOOB(payload, onLog, "Proceeding with in-band only."); oob != nil {
 					tester.OOB = oob
 					defer oob.StopOOBReceiver()
-				} else {
-					onLog(fmt.Sprintf("Warning: Failed to start OOB Receiver: %v. Proceeding with in-band only.", err))
 				}
 				return tester.Execute(ctx)
 			},

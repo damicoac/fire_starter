@@ -65,8 +65,6 @@ const (
 	// maxHHIFormScanPages bounds how many crawled pages are re-fetched to
 	// look for email-typed forms.
 	maxHHIFormScanPages = 30
-	// hhiMaxPageBytes caps the body read during the form-scan pass.
-	hhiMaxPageBytes = 512 * 1024
 	// hhiDefaultThreads is the probe worker-pool size.
 	hhiDefaultThreads = 4
 )
@@ -95,29 +93,6 @@ func hhiRandomMarker() string {
 	return "attacker-" + hex.EncodeToString(buf) + ".example.com"
 }
 
-// hhiFetchPage GETs pageURL with the session cookies attached and returns the
-// bounded body. ok is false when the request could not be completed or the
-// server did not answer 200.
-func hhiFetchPage(ctx context.Context, client *http.Client, pageURL, cookies string) (string, int, bool) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
-	if err != nil {
-		return "", 0, false
-	}
-	if cookies != "" {
-		req.Header.Set("Cookie", cookies)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", 0, false
-	}
-	defer resp.Body.Close()
-	body, err := ReadBoundedBody(resp.Body, hhiMaxPageBytes)
-	if err != nil {
-		return "", resp.StatusCode, false
-	}
-	return string(body), resp.StatusCode, resp.StatusCode == http.StatusOK
-}
-
 // hhiFormBody renders a discovered form's fields into a POST body: hidden
 // fields keep their values, email-shaped visible fields get a plausible
 // address, everything else gets a benign filler.
@@ -140,10 +115,10 @@ func hhiFormBody(form csrfForm) string {
 // candidates: every crawled path matching the candidate regex becomes a GET
 // candidate, and every crawled page is scanned once for POST forms carrying
 // an email-typed input, which become POST candidates for their action URL.
-func discoverHostHeaderCandidates(ctx context.Context, target string, client *http.Client, cookies string) ([]hhiCandidate, error) {
-	crawler := NewWebCrawler(target, nil, 2)
+func (m *HostHeaderInjection) discoverHostHeaderCandidates(ctx context.Context, client *http.Client) ([]hhiCandidate, error) {
+	crawler := NewWebCrawler(m.Target, nil, 2)
 	crawler.Client = client
-	if cookies != "" {
+	if cookies := m.GetCookies(); cookies != "" {
 		crawler.SetCookies(cookies)
 	}
 	crawled, err := crawler.Crawl(ctx)
@@ -179,8 +154,8 @@ func discoverHostHeaderCandidates(ctx context.Context, target string, client *ht
 		if formScans >= maxHHIFormScanPages || len(candidates) >= maxHHICandidates {
 			break
 		}
-		body, _, ok := hhiFetchPage(ctx, client, pageURL, cookies)
-		if !ok {
+		status, body, ok := m.GetBody(ctx, pageURL)
+		if !ok || status != http.StatusOK {
 			continue
 		}
 		formScans++
@@ -188,7 +163,7 @@ func discoverHostHeaderCandidates(ctx context.Context, target string, client *ht
 		if err != nil {
 			continue
 		}
-		for _, fm := range csrfFormRe.FindAllStringSubmatch(body, -1) {
+		for _, fm := range csrfFormRe.FindAllStringSubmatch(string(body), -1) {
 			if !hhiEmailInputRe.MatchString(fm[2]) {
 				continue
 			}
@@ -234,16 +209,10 @@ func hhiVerdict(body, location, marker string) (EvidenceTier, bool) {
 	return EvidenceWeak, true
 }
 
-// hhiNoRedirectClient clones the module client without redirect following so
-// the first response's Location header stays visible for judging.
+// hhiNoRedirectClient returns a client that does not follow redirects so the
+// first response's Location header stays visible for judging.
 func (m *HostHeaderInjection) hhiNoRedirectClient() *http.Client {
-	client := m.Client
-	if client == nil {
-		client = NewHTTPClient(10 * time.Second)
-	}
-	c := *client
-	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &c
+	return NewHTTPClientNoRedirect(10 * time.Second)
 }
 
 // probe issues one candidate request under the given vector style and returns
@@ -285,7 +254,7 @@ func (m *HostHeaderInjection) probe(ctx context.Context, client *http.Client, ca
 func (m *HostHeaderInjection) Execute(ctx context.Context) ([]HostHeaderInjectionResult, error) {
 	// Reachability gate: the crawler swallows per-URL transport errors, so an
 	// unreachable target would otherwise be reported as "no candidates".
-	if _, _, ok := hhiFetchPage(ctx, m.clientOrDefault(), EnsureHTTPPrefix(m.Target), m.GetCookies()); !ok {
+	if _, _, ok := m.GetBody(ctx, EnsureHTTPPrefix(m.Target)); !ok {
 		return []HostHeaderInjectionResult{{
 			Status:  "inconclusive",
 			Finding: "Target unreachable; host-header candidates could not be discovered",
@@ -298,7 +267,7 @@ func (m *HostHeaderInjection) Execute(ctx context.Context) ([]HostHeaderInjectio
 		marker = hhiRandomMarker()
 	}
 
-	candidates, err := discoverHostHeaderCandidates(ctx, m.Target, m.clientOrDefault(), m.GetCookies())
+	candidates, err := m.discoverHostHeaderCandidates(ctx, m.clientOrDefault())
 	if err != nil {
 		return []HostHeaderInjectionResult{{
 			Status:  "inconclusive",
@@ -434,9 +403,6 @@ func init() {
 		module := NewHostHeaderInjection(target)
 		module.OOBHost = strings.TrimSpace(PayloadString(payload, "oob_host", ""))
 		module.SetThreads(PayloadInt(payload, "max_threads", hhiDefaultThreads))
-		if cookies := PayloadString(payload, "cookies", ""); cookies != "" {
-			module.SetCookies(cookies)
-		}
 
 		onLog(fmt.Sprintf("Starting host_header_injection on: %s", target))
 

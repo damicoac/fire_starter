@@ -12,7 +12,7 @@ import (
 )
 
 func TestResizeTinyTerminal(t *testing.T) {
-	m := InitialModel()
+	m := NewAppModel(nil)
 	for _, size := range []tea.WindowSizeMsg{
 		{Width: 30, Height: 8},
 		{Width: 20, Height: 6},
@@ -94,7 +94,7 @@ func TestKGUpdateShrinkingTargetsClampsSelections(t *testing.T) {
 			"b.example.com": {"value": "b.example.com", "type": "url", "score": 1, "current_phase": "reporting"}
 		}
 	}`)
-	m := InitialModel()
+	m := NewAppModel(nil)
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = updated.(Model)
 	updated, _ = m.Update(KGUpdateMsg{Data: twoTargets})
@@ -203,7 +203,7 @@ func TestTopBarNeverExceedsTerminalWidth(t *testing.T) {
 			},
 		}
 	}
-	m := InitialModel()
+	m := NewAppModel(nil)
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = updated.(Model)
 	updated, _ = m.Update(KGUpdateMsg{Data: kgJSONFor(targets)})
@@ -310,7 +310,7 @@ func TestTargetsPaneClosesWithManyTargets(t *testing.T) {
 			CurrentPhase: phaseOrder[i%len(phaseOrder)],
 		}
 	}
-	m := InitialModel()
+	m := NewAppModel(nil)
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = updated.(Model)
 	updated, _ = m.Update(KGUpdateMsg{Data: kgJSONFor(targets)})

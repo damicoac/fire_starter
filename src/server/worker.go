@@ -59,9 +59,12 @@ func RunScanWorker(configPath string, out io.Writer) error {
 		if err != nil {
 			return
 		}
-		// Stamp the protocol version via the shared DTO. Resilience over
-		// correctness: if parse or re-marshal fails, emit the raw bytes —
-		// a degraded snapshot beats no snapshot.
+		// Project onto the shared DTO (drops base_domain/session_cookies/
+		// context from the wire) and stamp the protocol version. Resilience
+		// over correctness: if parse or re-marshal fails, emit the raw
+		// bytes — a degraded snapshot beats no snapshot. (The raw bytes are
+		// v-stamped at the source since the KGWrapper "v" field; the DTO
+		// stamping remains the safety net for legacy shapes.)
 		if snap, perr := api.ParseKGSnapshot(b); perr != nil {
 			log.Warnf("kg snapshot parse failed; emitting raw bytes: %v", perr)
 		} else if mb, merr := snap.Marshal(); merr != nil {

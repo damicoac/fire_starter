@@ -35,10 +35,9 @@ export const SITEMAP_FILTERS = ['all', 'no3xx', 'no4xx'];
 export const FINDINGS_STATUS_CYCLE = ['', 'confirmed', 'candidate', 'informational', 'disproven'];
 
 const initialState = {
-  // Connection / auth
+  // Connection
   baseURL: '',            // '' = same-origin
   connDown: false,        // last registry poll failed
-  authRequired: false,    // a 401/403 was seen at least once
   statusBanner: '',       // transient global message ("" hides)
 
   // Scans
@@ -181,13 +180,18 @@ export function getAllFindings(kg, statusFilter = '') {
   return rows.filter((r) => String(r.status).trim().toLowerCase() === statusFilter);
 }
 
-/** Severity → count over normalized severities. */
+/** Severity → count over normalized severities. Memoized on the current KG
+ * snapshot reference: hit every render + 1s tick, so the flatten+sort runs
+ * only when a new KG snapshot lands. */
+let sevCountsCache = { kg: undefined, counts: {} };
 export function getSeverityCounts(kg) {
+  if (sevCountsCache.kg === kg) return sevCountsCache.counts;
   const counts = {};
   for (const f of getAllFindings(kg, '')) {
     const sev = String(f.severity || '').trim().toLowerCase();
     counts[sev] = (counts[sev] || 0) + 1;
   }
+  sevCountsCache = { kg, counts };
   return counts;
 }
 

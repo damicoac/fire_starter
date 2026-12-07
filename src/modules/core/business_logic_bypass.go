@@ -8,16 +8,10 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
-type BusinessLogicBypassResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
-
+type BusinessLogicBypassResult = ProbeResult
 type BusinessLogicBypass struct {
 	BaseModule
 	Target  string
@@ -37,13 +31,6 @@ func NewBusinessLogicBypass(target string) *BusinessLogicBypass {
 		},
 		Target: EnsureHTTPPrefix(target),
 	}
-}
-
-// SetCookies implements SessionAware so the executor can deliver session
-// cookies: checkout/order endpoints are typically behind an authenticated
-// session and the crawl must see the same pages the user sees.
-func (m *BusinessLogicBypass) SetCookies(cookies string) {
-	m.BaseModule.SetCookies(cookies)
 }
 
 // businessLogicSuccessWord reports whether the lowercase body contains
@@ -208,8 +195,8 @@ func (m *BusinessLogicBypass) discoverCandidates(ctx context.Context) []blbCandi
 			addCandidate(page, params)
 		}
 
-		body := m.fetchPage(ctx, page)
-		if body == nil {
+		status, body, ok := m.GetBody(ctx, page)
+		if !ok || status != http.StatusOK {
 			continue
 		}
 		for _, form := range csrfParseForms(string(body), pageURL) {
@@ -232,31 +219,6 @@ func (m *BusinessLogicBypass) discoverCandidates(ctx context.Context) []blbCandi
 		}
 	}
 	return cands
-}
-
-// fetchPage GETs one crawl page with the session cookies attached and
-// returns its (size-capped) body, or nil when the page is unreachable.
-func (m *BusinessLogicBypass) fetchPage(ctx context.Context, pageURL string) []byte {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
-	if err != nil {
-		return nil
-	}
-	if cookies := m.GetCookies(); cookies != "" {
-		req.Header.Set("Cookie", cookies)
-	}
-	resp, err := m.Client.Do(req)
-	if err != nil {
-		return nil
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil
-	}
-	body, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
-	if err != nil {
-		return nil
-	}
-	return body
 }
 
 // tamperProbes builds the tamper matrix for one candidate from the observed
@@ -337,67 +299,39 @@ func (m *BusinessLogicBypass) Execute(ctx context.Context) ([]BusinessLogicBypas
 
 	candidates := m.discoverCandidates(ctx)
 
-	var wg sync.WaitGroup
-	jobs := make(chan blbCandidate, len(candidates))
-	for _, c := range candidates {
-		jobs <- c
-	}
-	close(jobs)
-
-	for range m.MaxThreads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for c := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testCandidate(ctx, c)
-				}
-			}
-		}()
+	if err := runPool(ctx, m.MaxThreads, candidates, func(c blbCandidate) {
+		m.testCandidate(ctx, c)
+	}); err != nil {
+		return m.results, err
 	}
 
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		if len(m.results) == 0 {
-			if len(candidates) == 0 {
-				m.results = append(m.results, BusinessLogicBypassResult{
-					Target: m.Target,
-					Status: statusFromEvidence(EvidenceWeak, false),
-					Detail: formatEvidenceDetail(EvidenceWeak,
-						"No order/checkout/payment endpoints matching the discovery patterns were found by the crawl; nothing to test."),
-				})
-			} else {
-				allDenied := m.testedCount > 0 && m.probeErrors == 0 && m.deniedCount >= m.testedCount
-				var detail string
-				switch {
-				case m.probeErrors > 0:
-					detail = fmt.Sprintf("%d of %d probes failed with transport errors; endpoints could not be assessed.", m.probeErrors, m.testedCount)
-				case allDenied:
-					detail = "All tested endpoints rejected the unauthenticated request."
-				default:
-					detail = "No business-logic bypass confirmed on the tested endpoints."
-				}
-				m.results = append(m.results, BusinessLogicBypassResult{
-					Target: m.Target,
-					Status: statusFromEvidence(EvidenceWeak, allDenied),
-					Detail: formatEvidenceDetail(EvidenceWeak, detail),
-				})
+	if len(m.results) == 0 {
+		if len(candidates) == 0 {
+			m.results = append(m.results, BusinessLogicBypassResult{
+				Target: m.Target,
+				Status: statusFromEvidence(EvidenceWeak, false),
+				Detail: formatEvidenceDetail(EvidenceWeak,
+					"No order/checkout/payment endpoints matching the discovery patterns were found by the crawl; nothing to test."),
+			})
+		} else {
+			allDenied := m.testedCount > 0 && m.probeErrors == 0 && m.deniedCount >= m.testedCount
+			var detail string
+			switch {
+			case m.probeErrors > 0:
+				detail = fmt.Sprintf("%d of %d probes failed with transport errors; endpoints could not be assessed.", m.probeErrors, m.testedCount)
+			case allDenied:
+				detail = "All tested endpoints rejected the unauthenticated request."
+			default:
+				detail = "No business-logic bypass confirmed on the tested endpoints."
 			}
+			m.results = append(m.results, BusinessLogicBypassResult{
+				Target: m.Target,
+				Status: statusFromEvidence(EvidenceWeak, allDenied),
+				Detail: formatEvidenceDetail(EvidenceWeak, detail),
+			})
 		}
-		return m.results, nil
-	case <-ctx.Done():
-		<-done
-		return m.results, ctx.Err()
 	}
+	return m.results, nil
 }
 
 // testCandidate probes one discovered endpoint: first the invalidated
@@ -543,15 +477,5 @@ func (m *BusinessLogicBypass) judgeProbe(ctx context.Context, postURL string, fo
 }
 
 func init() {
-	RegisterModule("business_logic_bypass", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting BusinessLogicBypass on: %s", target))
-		tester := NewBusinessLogicBypass(target)
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("business_logic_bypass", "BusinessLogicBypass", NewBusinessLogicBypass)
 }

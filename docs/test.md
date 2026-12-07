@@ -105,7 +105,7 @@ When docs or website content changes, verify that:
 - Commands reference `./cmd/fire_starter`.
 - Flag names match `cmd/fire_starter/main.go`.
 - Config examples include current fields such as `efficiency_mode` and `target_domains` when relevant.
-- Output artifact names match the code: `fire_starter_report.md`, `fire_starter.db`, `fire_starter_replay.md`, `fire_starter_findings.json`, and `fire_starter_findings.sarif`.
+- Output artifact names match the code: `fire_starter_report.md`, `fire_starter_replay.md`, `fire_starter_findings.json`, and `fire_starter_findings.sarif`.
 - Module-development docs reference `src/modules/core`, not unsupported runtime paths.
 - TUI tab names and filter labels match `src/tui/model.go`.
 - Website copy matches the current CLI-first architecture.

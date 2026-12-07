@@ -99,8 +99,7 @@ function moveSelection(delta) {
   const s = getState();
   switch (s.activeTab) {
     case 'scans': {
-      const q = (s.scansFilter || '').toLowerCase();
-      const list = s.scans.filter((sc) => !q || (sc.id + ' ' + (sc.target || '')).toLowerCase().includes(q));
+      const list = scans.filteredScans(s);
       if (list.length === 0) return;
       let idx = list.findIndex((sc) => sc.id === s.selectedScanId);
       if (idx === -1) idx = delta > 0 ? -1 : 0;

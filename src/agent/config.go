@@ -61,6 +61,36 @@ func DefaultConfig() Config {
 	}
 }
 
+// NormalizeConfig fills unset agent config fields with the same defaults
+// LoadConfig applies after parsing a config file (max iterations, empty
+// non-nil allow-lists and credentials, provider, model, report path), without
+// reading any file. Configs built outside LoadConfig — e.g. by the server's
+// scan API — share this exact default set.
+func NormalizeConfig(cfg Config) Config {
+	if cfg.MaxIters <= 0 {
+		cfg.MaxIters = 50
+	}
+	if cfg.IPWhitelist == nil {
+		cfg.IPWhitelist = make([]string, 0)
+	}
+	if cfg.TargetDomains == nil {
+		cfg.TargetDomains = make([]string, 0)
+	}
+	if cfg.Credentials == nil {
+		cfg.Credentials = make([]Credential, 0)
+	}
+	if cfg.Provider == "" {
+		cfg.Provider = "openai"
+	}
+	if cfg.Model == "" {
+		cfg.Model = "gpt-4o"
+	}
+	if cfg.ReportPath == "" {
+		cfg.ReportPath = "fire_starter_report.md"
+	}
+	return cfg
+}
+
 func LoadConfig(path string) (Config, error) {
 	cfg := DefaultConfig()
 	if path == "" {
@@ -90,27 +120,5 @@ func LoadConfig(path string) (Config, error) {
 		}
 	}
 
-	if cfg.MaxIters <= 0 {
-		cfg.MaxIters = 50
-	}
-	if cfg.IPWhitelist == nil {
-		cfg.IPWhitelist = make([]string, 0)
-	}
-	if cfg.TargetDomains == nil {
-		cfg.TargetDomains = make([]string, 0)
-	}
-	if cfg.Credentials == nil {
-		cfg.Credentials = make([]Credential, 0)
-	}
-	if cfg.Provider == "" {
-		cfg.Provider = "openai"
-	}
-	if cfg.Model == "" {
-		cfg.Model = "gpt-4o"
-	}
-	if cfg.ReportPath == "" {
-		cfg.ReportPath = "fire_starter_report.md"
-	}
-
-	return cfg, nil
+	return NormalizeConfig(cfg), nil
 }

@@ -133,7 +133,7 @@ func TestFormatLogTextCollapsesRenderedSummary(t *testing.T) {
 // LogMsg on the Logs tab must land a rendered, collapsible summary in the
 // viewport content.
 func TestRefreshLogsChainRendersSummary(t *testing.T) {
-	m := InitialModel()
+	m := NewAppModel(nil)
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = updated.(Model)
 	updated, _ = m.Update(keyMsg("2")) // Logs tab

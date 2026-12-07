@@ -22,13 +22,7 @@ const maxRaceCandidates = 3
 // redemption, voting, funds transfer, withdrawals, likes, redemption).
 var raceKeywordRe = regexp.MustCompile(`(?i)coupon|vote|transfer|withdraw|like|redeem`)
 
-// RaceConditionTestingResult holds the result of the RaceConditionTesting module execution.
-type RaceConditionTestingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
-
+type RaceConditionTestingResult = ProbeResult
 // RaceConditionTesting executes the race_condition_testing security technique.
 type RaceConditionTesting struct {
 	BaseModule
@@ -307,7 +301,7 @@ func (m *RaceConditionTesting) runRace(ctx context.Context, raceURL string) {
 func init() {
 	RegisterModule("race_condition_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
 
-		target := PayloadString(payload, "url", PayloadString(payload, "target", ""))
+		target := PayloadString(payload, "url", "")
 		onLog(fmt.Sprintf("Starting RaceConditionTesting on: %s", target))
 
 		tester := NewRaceConditionTesting(target)

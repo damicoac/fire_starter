@@ -14,7 +14,7 @@ Thanks for contributing.
 
 - `cmd/fire_starter`: CLI entrypoint
 - `src/agent`: orchestration, config loading, provider initialization, report generation
-- `src/matrix`: decision matrix, tool registry, execution routing, knowledge graph, SQLite persistence
+- `src/matrix`: decision matrix, tool registry, execution routing, knowledge graph, PostgreSQL persistence
 - `src/modules/core`: built-in security testing modules and shared module helpers
 - `src/mcp`: MCP STDIO server exposing modules and engagement state to MCP clients
 - `src/tui`: Bubble Tea terminal interface

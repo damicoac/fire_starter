@@ -6,16 +6,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
 
-// GoogleDorkingResult holds the result of the GoogleDorking module execution.
-type GoogleDorkingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type GoogleDorkingResult = ProbeResult
 
 // GoogleDorking executes the google_dorking security technique.
 type GoogleDorking struct {
@@ -48,48 +42,22 @@ func (m *GoogleDorking) Execute(ctx context.Context) ([]GoogleDorkingResult, err
 
 	targetDomain := ExtractTargetHost(m.Target)
 
-	jobs := make(chan string, len(dorks))
+	queries := make([]string, 0, len(dorks))
 	for _, d := range dorks {
-		jobs <- fmt.Sprintf("site:%s %s", targetDomain, d)
-	}
-	close(jobs)
-
-	var wg sync.WaitGroup
-
-	for i := 0; i < m.MaxThreads; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for query := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testDork(ctx, query, targetDomain)
-					// Small delay to prevent instant ban
-					select {
-					case <-ctx.Done():
-						return
-					case <-time.After(2 * time.Second):
-					}
-				}
-			}
-		}()
+		queries = append(queries, fmt.Sprintf("site:%s %s", targetDomain, d))
 	}
 
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		return m.results, nil
-	case <-ctx.Done():
-		<-done
-		return m.results, ctx.Err()
+	if err := runPool(ctx, m.MaxThreads, queries, func(query string) {
+		m.testDork(ctx, query, targetDomain)
+		// Small delay to prevent instant ban
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+		}
+	}); err != nil {
+		return m.results, err
 	}
+	return m.results, nil
 }
 
 func (m *GoogleDorking) testDork(ctx context.Context, query, targetDomain string) {
@@ -237,18 +205,5 @@ func hostSuffixMatches(host, domain string) bool {
 }
 
 func init() {
-	RegisterModule("google_dorking", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting GoogleDorking on: %s", target))
-
-		tester := NewGoogleDorking(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("google_dorking", "GoogleDorking", NewGoogleDorking)
 }

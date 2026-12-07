@@ -17,24 +17,6 @@ type Real struct {
 	oobPublicHost     string
 }
 
-func payloadString(payload map[string]any, key, fallback string) string {
-	v, ok := payload[key]
-	if !ok || v == nil {
-		return fallback
-	}
-	if s, ok := v.(string); ok {
-		s = strings.TrimSpace(s)
-		if s == "" {
-			return fallback
-		}
-		return s
-	}
-	s := strings.TrimSpace(fmt.Sprint(v))
-	if s == "" {
-		return fallback
-	}
-	return s
-}
 func New(decisions []Decision) (*Real, error) {
 	registry := NewToolRegistry(decisions)
 	toolByName := make(map[string]ToolDefinition, len(decisions))
@@ -110,9 +92,9 @@ func (e *Real) executeDecision(ctx context.Context, decision Decision, payload m
 		payload = make(map[string]any)
 	}
 
-	targetStr := payloadString(payload, "target", "")
-	ipStr := payloadString(payload, "ip", "")
-	urlStr := payloadString(payload, "url", "")
+	targetStr := modules.PayloadString(payload, "target", "")
+	ipStr := modules.PayloadString(payload, "ip", "")
+	urlStr := modules.PayloadString(payload, "url", "")
 	if urlStr == "" && targetStr != "" {
 		urlStr = targetStr
 	}
@@ -120,7 +102,7 @@ func (e *Real) executeDecision(ctx context.Context, decision Decision, payload m
 		urlStr = modules.EnsureHTTPPrefix(urlStr)
 		payload["url"] = urlStr
 	}
-	cookiesStr := payloadString(payload, "cookies", "")
+	cookiesStr := modules.PayloadString(payload, "cookies", "")
 
 	if ipStr == "" && urlStr == "" {
 		return "", fmt.Errorf(`{"error":"payload missing target url/ip"}`)

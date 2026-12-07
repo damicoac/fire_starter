@@ -32,8 +32,6 @@ type targetItem struct {
 	target KGTarget
 }
 
-func (i targetItem) Title() string       { return renderTargetRow(i.target) }
-func (i targetItem) Description() string { return "" }
 func (i targetItem) FilterValue() string { return i.target.Value }
 
 // renderTargetRow renders one dense list line for a target:
@@ -64,32 +62,50 @@ func renderTargetRow(t KGTarget) string {
 	return strings.Join(parts, " "+sep+" ")
 }
 
-// targetItemDelegate renders target rows as single lines. The selected row
-// gets a highlight background plus an accent left border; scrolling is
+// rowItemDelegate renders one list row per line via a caller-supplied
+// row-render func; it reports false for items it cannot render (the row is
+// skipped, mirroring the old per-type delegates' type assertions). The
+// selected row gets the shared selectedRowStyle highlight; scrolling is
 // handled natively by bubbles/list.
-type targetItemDelegate struct{}
+type rowItemDelegate struct {
+	row func(item list.Item) (string, bool)
+}
 
-func (d targetItemDelegate) Render(w io.Writer, m list.Model, index int, item list.Item) {
-	t, ok := item.(targetItem)
+func (d rowItemDelegate) Render(w io.Writer, m list.Model, index int, item list.Item) {
+	row, ok := d.row(item)
 	if !ok {
 		return
 	}
-
-	row := renderTargetRow(t.target)
 	if index == m.Index() {
-		row = lipgloss.NewStyle().
-			Background(lipgloss.Color("236")).
-			Border(lipgloss.Border{Left: "▎"}, false, false, false, true).
-			BorderForeground(lipgloss.Color("205")).
-			PaddingRight(1).
-			Render(row)
+		row = selectedRowStyle.Render(row)
 	}
 	fmt.Fprint(w, truncateEllipsis(row, m.Width()))
 }
 
-func (d targetItemDelegate) Height() int                             { return 1 }
-func (d targetItemDelegate) Spacing() int                            { return 0 }
-func (d targetItemDelegate) Update(_ tea.Msg, _ *list.Model) tea.Cmd { return nil }
+func (d rowItemDelegate) Height() int                             { return 1 }
+func (d rowItemDelegate) Spacing() int                            { return 0 }
+func (d rowItemDelegate) Update(_ tea.Msg, _ *list.Model) tea.Cmd { return nil }
+
+// newBareList builds a bubbles list with the shared chrome disabled — no
+// title, status bar, pagination, or help: pane headers and the top bar
+// carry that information instead.
+func newBareList(delegate rowItemDelegate) list.Model {
+	l := list.New(nil, delegate, 20, 10)
+	l.SetShowStatusBar(false)  // counts live in the top bar
+	l.SetShowPagination(false) // the +1 pagination row breaks the height budget
+	l.SetShowTitle(false)
+	l.SetShowHelp(false)
+	return l
+}
+
+// targetListRow adapts a targetItem to rowItemDelegate.
+func targetListRow(item list.Item) (string, bool) {
+	t, ok := item.(targetItem)
+	if !ok {
+		return "", false
+	}
+	return renderTargetRow(t.target), true
+}
 
 // fitLines truncates or blank-pads s to exactly n lines.
 func fitLines(s string, n int) string {
@@ -110,7 +126,7 @@ func fitLines(s string, n int) string {
 // count-badge key on a second line, so the full legend survives the 45%-wide
 // pane at 100 columns (49 cells would not fit on one line).
 func targetsListHeader(width int) string {
-	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86")).Render(" Targets")
+	title := paneTitleStyle.Render(" Targets")
 	legend := mutedStyle.Render(" P ports · V vulns · C creds · T tokens")
 	return truncateEllipsis(title, width) + "\n" + truncateEllipsis(legend, width)
 }

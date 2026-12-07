@@ -35,13 +35,6 @@ const currentSchemaVersion = 1
 // 0x6d='m' 0x61='a'), mirroring wintermute's "wmschema" pattern.
 const schemaAdvisoryLockKey int64 = 0x66736368656D61 // "fschema"
 
-// schemaQuerier is satisfied by both *sql.DB and *sql.Tx, letting schema
-// helpers run either directly or inside a migration transaction.
-type schemaQuerier interface {
-	Exec(query string, args ...any) (sql.Result, error)
-	Query(query string, args ...any) (*sql.Rows, error)
-}
-
 // dbMigrations maps a schema version to the migration that upgrades a database
 // to that version. Each migration runs in its own transaction; the runner
 // records the version in schema_version within the same transaction.

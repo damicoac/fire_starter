@@ -67,13 +67,7 @@ func main() {
 
 		defer matrix.CloseDB()
 
-		// -insecure-tls applies in replay mode exactly as in run mode: the
-		// config file's tls_skip_verify is the default and an explicitly
-		// passed flag overrides it.
-		replayInsecure := cfg.TLSSkipVerify
-		if flagSet("insecure-tls") {
-			replayInsecure = *insecureTLS
-		}
+		replayInsecure := resolveTLSSkipVerify(cfg.TLSSkipVerify)
 
 		report, err := agent.RunReplay(*replayPath, replayInsecure)
 		if err != nil {
@@ -122,13 +116,7 @@ func main() {
 		// ServeSTDIO: the dial guard re-checks every resolved address the
 		// shared transport actually connects to, closing the DNS-rebinding
 		// window the check-time payload guard cannot see.
-		// -insecure-tls applies in MCP mode exactly as in run mode: the
-		// config file's tls_skip_verify is the default and an explicitly
-		// passed flag overrides it.
-		mcpTLS := cfg.TLSSkipVerify
-		if flagSet("insecure-tls") {
-			mcpTLS = *insecureTLS
-		}
+		mcpTLS := resolveTLSSkipVerify(cfg.TLSSkipVerify)
 		if err := core.ConfigureTransport(core.TransportConfig{
 			InsecureSkipVerify: mcpTLS,
 			GuardDial:          guard.DialGuard(),
@@ -271,12 +259,7 @@ func applyFlagOverrides(cfg agent.Config) agent.Config {
 		cfg.EfficiencyMode = *efficiency
 	}
 
-	// TLS skip-verify precedence: the config file's tls_skip_verify applies
-	// by default, but an explicitly passed -insecure-tls flag overrides it
-	// (checked via flagSet, since flag.Bool defaults to false).
-	if flagSet("insecure-tls") {
-		cfg.TLSSkipVerify = *insecureTLS
-	}
+	cfg.TLSSkipVerify = resolveTLSSkipVerify(cfg.TLSSkipVerify)
 
 	// OOB host precedence: the config file's oob_public_host applies by
 	// default, but an explicitly passed -oob-host flag overrides it.
@@ -289,6 +272,17 @@ func applyFlagOverrides(cfg agent.Config) agent.Config {
 	}
 
 	return cfg
+}
+
+// resolveTLSSkipVerify returns the effective TLS skip-verify posture: the
+// config file's tls_skip_verify applies by default, but an explicitly passed
+// -insecure-tls flag overrides it (checked via flagSet, since flag.Bool
+// defaults to false — an unset flag must not clobber a true config value).
+func resolveTLSSkipVerify(cfgValue bool) bool {
+	if flagSet("insecure-tls") {
+		return *insecureTLS
+	}
+	return cfgValue
 }
 
 // flagSet reports whether the named command-line flag was explicitly passed

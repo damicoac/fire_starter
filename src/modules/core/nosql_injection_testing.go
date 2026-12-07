@@ -8,16 +8,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
 
-// NosqlInjectionTestingResult holds the result of the NosqlInjectionTesting module execution.
-type NosqlInjectionTestingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type NosqlInjectionTestingResult = ProbeResult
 
 // NosqlInjectionTesting executes the nosql_injection_testing security technique.
 type NosqlInjectionTesting struct {
@@ -140,42 +134,17 @@ func (m *NosqlInjectionTesting) Execute(ctx context.Context) ([]NosqlInjectionTe
 		variant noSQLVariant
 	}
 
-	jobs := make(chan noSQLJob, len(noSqlPayloads)*3)
+	jobs := make([]noSQLJob, 0, len(noSqlPayloads)*3)
 	for _, p := range noSqlPayloads {
 		for _, variant := range []noSQLVariant{noSQLVariantJSON, noSQLVariantForm, noSQLVariantQuery} {
-			jobs <- noSQLJob{payload: p, variant: variant}
+			jobs = append(jobs, noSQLJob{payload: p, variant: variant})
 		}
 	}
-	close(jobs)
 
-	var wg sync.WaitGroup
-
-	for range m.MaxThreads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for job := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testPayload(ctx, job.payload, job.variant, baseline)
-				}
-			}
-		}()
-	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-ctx.Done():
-		<-done
-		return m.results, ctx.Err()
+	if err := runPool(ctx, m.MaxThreads, jobs, func(job noSQLJob) {
+		m.testPayload(ctx, job.payload, job.variant, baseline)
+	}); err != nil {
+		return m.results, err
 	}
 
 	// Never render an all-failed probe set as a clean result.
@@ -293,7 +262,13 @@ func (m *NosqlInjectionTesting) testPayload(ctx context.Context, p noSQLPayloadC
 	hasToken := strings.Contains(bodyLower, "\"token\":") || strings.Contains(bodyLower, "\"access_token\":")
 	hasSessionCookie := false
 	for _, sc := range resp.Header.Values("Set-Cookie") {
-		if noSQLSessionCookieName(sc) {
+		cookieName := sc
+		if i := strings.IndexByte(cookieName, '='); i >= 0 {
+			cookieName = cookieName[:i]
+		}
+		// excludeCSRF keeps the csrf/xsrf veto: those are anti-CSRF nonces,
+		// never evidence of an authenticated session.
+		if sessionLikeCookie(strings.TrimSpace(cookieName), true) {
 			hasSessionCookie = true
 			break
 		}
@@ -329,24 +304,6 @@ func variantString(v noSQLVariant) string {
 	return "unknown"
 }
 
-// noSQLSessionCookieName reports whether a Set-Cookie header carries a
-// session-like cookie name (case-insensitive match on the name portion).
-// Cookies such as theme=dark or consent=1 are not evidence of an
-// authenticated session.
-func noSQLSessionCookieName(setCookie string) bool {
-	name := setCookie
-	if i := strings.IndexByte(name, '='); i >= 0 {
-		name = name[:i]
-	}
-	name = strings.ToLower(strings.TrimSpace(name))
-	// CSRF cookie names (csrf_token, _csrf, XSRF-TOKEN variants) are anti-CSRF
-	// nonces, never evidence of an authenticated session.
-	if strings.Contains(name, "csrf") || strings.Contains(name, "xsrf") {
-		return false
-	}
-	return containsAnyToken(name, []string{"session", "auth", "token", "sid", "jwt"})
-}
-
 // recordProbeFailure counts a transport/read failure so an all-failed scan can be
 // reported as inconclusive instead of a silently empty (clean-looking) result.
 func (m *NosqlInjectionTesting) recordProbeFailure() {
@@ -369,18 +326,5 @@ func (m *NosqlInjectionTesting) addResult(status, detail string, req *http.Reque
 }
 
 func init() {
-	RegisterModule("nosql_injection_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting NosqlInjectionTesting on: %s", target))
-
-		tester := NewNosqlInjectionTesting(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("nosql_injection_testing", "NosqlInjectionTesting", NewNosqlInjectionTesting)
 }

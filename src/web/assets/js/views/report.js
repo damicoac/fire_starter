@@ -4,6 +4,7 @@
 import { getState, setState } from '/js/state.js';
 import { escapeHTML, renderMarkdown } from '/js/format.js';
 import { toast } from '/js/actions.js';
+import { updateScrollPct } from '/js/dom.js';
 
 const GLYPHS = {
   running: ['●', 'f-green'],
@@ -102,7 +103,7 @@ export function mount(root) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
-  doc.addEventListener('scroll', updateScrollPct);
+  doc.addEventListener('scroll', () => updateScrollPct(doc, refs.pct));
 
   lastDocSig = null;
   lastMDRef = null;
@@ -128,12 +129,5 @@ export function render(root) {
     setState({ reportScrollTopPending: false }, 'report:top');
   }
 
-  updateScrollPct();
-}
-
-function updateScrollPct() {
-  const el = refs.doc;
-  const max = el.scrollHeight - el.clientHeight;
-  const pct = max <= 1 ? 100 : Math.min(100, Math.max(0, Math.round((el.scrollTop / max) * 100)));
-  refs.pct.textContent = `${pct}%`;
+  updateScrollPct(refs.doc, refs.pct);
 }

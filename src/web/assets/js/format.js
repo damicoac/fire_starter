@@ -132,6 +132,10 @@ const ANSI_BADGE = {
 // badgeTextForeground (styles.go): bright fills get dark text.
 const ANSI_DARK_TEXT = new Set([46, 214, 220, 226, 245, 86, 111, 205]);
 
+// The same bright fills keyed by CSS custom-property name (styles.css
+// `.badge.b-dark`); derived so the two tables cannot drift.
+const BRIGHT_FILLS = new Set([...ANSI_DARK_TEXT].map((code) => ANSI_VAR[code]));
+
 export function severityLabel(sev) {
   return String(sev ?? "").trim().toLowerCase();
 }
@@ -151,6 +155,16 @@ export function statusColorVar(status) {
   return ANSI_VAR[ansi ?? 240];
 }
 
+/** Coarse HTTP status band: '2' | '3' | '4', else '0' (structural nodes,
+ * 1xx). Shared by the sitemap tree status tags and the netmap node dots. */
+export function statusBand(status) {
+  const s = status | 0;
+  if (s >= 200 && s < 300) return '2';
+  if (s >= 300 && s < 400) return '3';
+  if (s >= 400) return '4';
+  return '0';
+}
+
 export function phaseColorVar(phase) {
   const ansi = ownGet(PHASE_ANSI, String(phase ?? ""));
   return ANSI_VAR[ansi ?? 214]; // phaseBadge fallback: orange 214
@@ -158,7 +172,7 @@ export function phaseColorVar(phase) {
 
 /* ── Badge builders ───────────────────────────────────────── */
 
-function badgeHTML(label, ansi, { bold = true } = {}) {
+function ansiBadgeHTML(label, ansi, { bold = true } = {}) {
   const cls = ownGet(ANSI_BADGE, ansi);
   const classes = ["badge"];
   let style = "";
@@ -171,18 +185,27 @@ function badgeHTML(label, ansi, { bold = true } = {}) {
 
 export function severityBadgeHTML(sev) {
   const label = severityLabel(sev);
-  return badgeHTML(label, ownGet(SEVERITY_ANSI, label) ?? 240, { bold: true });
+  return ansiBadgeHTML(label, ownGet(SEVERITY_ANSI, label) ?? 240, { bold: true });
 }
 
 export function statusBadgeHTML(status) {
   const label = String(status ?? "").trim().toLowerCase();
-  return badgeHTML(label, ownGet(STATUS_ANSI, label) ?? 240, { bold: false });
+  return ansiBadgeHTML(label, ownGet(STATUS_ANSI, label) ?? 240, { bold: false });
 }
 
 export function phaseBadgeHTML(phase) {
   const key = String(phase ?? "");
   const label = ownGet(PHASE_SHORT, key) ?? key;
-  return badgeHTML(label, ownGet(PHASE_ANSI, key) ?? 214, { bold: true });
+  return ansiBadgeHTML(label, ownGet(PHASE_ANSI, key) ?? 214, { bold: true });
+}
+
+/** Var-keyed badge for callers composing custom labels (count chips in the
+ * top bar / findings summary, plain gray chips): inline background style plus
+ * `b-dark` on bright fills. Prefer the sev/status/phase builders above when
+ * you have a raw value. */
+export function badgeHTML(colorVar, label) {
+  const dark = BRIGHT_FILLS.has(colorVar) ? ' b-dark' : '';
+  return `<span class="badge${dark}" style="background:var(${colorVar})">${escapeHTML(label)}</span>`;
 }
 
 /* ── Go string unquoting (strconv.Unquote subset) ─────────── */
@@ -287,19 +310,19 @@ export function renderLogEntry(entry, opts = {}) {
   }
 
   if (line.includes("RED_TEAM_LOOP")) {
-    return ts + spliceBadge(line, "RED_TEAM_LOOP", badgeHTML("RED_TEAM_LOOP", 205));
+    return ts + spliceBadge(line, "RED_TEAM_LOOP", ansiBadgeHTML("RED_TEAM_LOOP", 205));
   }
   if (line.includes("TOOL_SELECTED")) {
-    return ts + spliceBadge(line, "TOOL_SELECTED", badgeHTML("TOOL_SELECTED", 86));
+    return ts + spliceBadge(line, "TOOL_SELECTED", ansiBadgeHTML("TOOL_SELECTED", 86));
   }
   if (line.includes("Helper tool call:")) {
-    return ts + spliceBadge(line, "Helper tool call:", badgeHTML("HELPER_TOOL_CALL", 28));
+    return ts + spliceBadge(line, "Helper tool call:", ansiBadgeHTML("HELPER_TOOL_CALL", 28));
   }
   if (line.includes("Helper tool execution success:")) {
-    return ts + spliceBadge(line, "Helper tool execution success:", badgeHTML("HELPER_TOOL_SUCCESS", 28));
+    return ts + spliceBadge(line, "Helper tool execution success:", ansiBadgeHTML("HELPER_TOOL_SUCCESS", 28));
   }
   if (line.includes("LLM_CHAT_MESSAGE")) {
-    const chatBadge = badgeHTML("LLM_CHAT_MESSAGE", 111);
+    const chatBadge = ansiBadgeHTML("LLM_CHAT_MESSAGE", 111);
     const idx = line.indexOf('text="');
     if (idx !== -1) {
       const unquoted = unquoteGoString(line.slice(idx + 5));
@@ -316,14 +339,14 @@ export function renderLogEntry(entry, opts = {}) {
     lowerLine.includes("fatal") ||
     lowerLine.includes(" error ")
   ) {
-    const errorBadge = badgeHTML("ERROR", 196);
+    const errorBadge = ansiBadgeHTML("ERROR", 196);
     if (line.includes("TOOL_ERROR")) {
       return ts + spliceBadge(line, "TOOL_ERROR", errorBadge);
     }
     return ts + errorBadge + " " + escapeHTML(line);
   }
   if (line.includes("TOOL_EXECUTION_SUMMARY")) {
-    const toolBadge = badgeHTML("TOOL_EXECUTION_SUMMARY", 86);
+    const toolBadge = ansiBadgeHTML("TOOL_EXECUTION_SUMMARY", 86);
     const tIdx = line.indexOf("tool=");
     const tgtIdx = line.indexOf("target=");
     const sIdx = line.indexOf('summary="');

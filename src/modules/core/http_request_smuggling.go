@@ -12,16 +12,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"sync"
 	"time"
 )
 
-type HTTPRequestSmugglingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
-
+type HTTPRequestSmugglingResult = ProbeResult
 type HTTPRequestSmuggling struct {
 	BaseModule
 	Target  string
@@ -51,31 +45,11 @@ func NewHTTPRequestSmuggling(target string) *HTTPRequestSmuggling {
 func (m *HTTPRequestSmuggling) Execute(ctx context.Context) ([]HTTPRequestSmugglingResult, error) {
 	m.results = make([]HTTPRequestSmugglingResult, 0)
 
-	endpoints := []string{"/"}
+	// Exactly one probe target exists (the origin "/"): a worker pool over a
+	// single hardcoded endpoint only added goroutine overhead and dropped
+	// ctx observability, so run the probe directly.
+	m.testSmuggling(ctx, "/")
 
-	var wg sync.WaitGroup
-	jobs := make(chan string, len(endpoints))
-	for _, ep := range endpoints {
-		jobs <- ep
-	}
-	close(jobs)
-
-	for i := 0; i < m.MaxThreads; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for ep := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testSmuggling(ctx, ep)
-				}
-			}
-		}()
-	}
-
-	wg.Wait()
 	return m.results, nil
 }
 
@@ -302,15 +276,5 @@ func (m *HTTPRequestSmuggling) runDesyncProbe(ctx context.Context, target *url.U
 }
 
 func init() {
-	RegisterModule("http_request_smuggling_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting HTTPRequestSmuggling on: %s", target))
-		tester := NewHTTPRequestSmuggling(target)
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("http_request_smuggling_testing", "HTTPRequestSmuggling", NewHTTPRequestSmuggling)
 }

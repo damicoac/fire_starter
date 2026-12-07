@@ -7,17 +7,10 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 )
 
-// HttpVerbTamperingResult holds the result of the HttpVerbTampering module execution.
-type HttpVerbTamperingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
-
+type HttpVerbTamperingResult = ProbeResult
 type ResponseBaseline struct {
 	StatusCode int
 	Length     int64
@@ -143,55 +136,27 @@ func (m *HttpVerbTampering) Execute(ctx context.Context) ([]HttpVerbTamperingRes
 		return res, nil
 	}
 
-	jobs := make(chan string, len(verbsToTest))
+	verbs := make([]string, 0, len(verbsToTest))
 	for _, v := range verbsToTest {
 		if isMutationVerb(strings.ToUpper(v)) && !m.allowMutation {
 			continue
 		}
-		jobs <- v
-	}
-	close(jobs)
-
-	var wg sync.WaitGroup
-
-	for i := 0; i < m.MaxThreads; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for verb := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testVerb(ctx, verb)
-				}
-			}
-		}()
+		verbs = append(verbs, v)
 	}
 
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
+	err := runPool(ctx, m.MaxThreads, verbs, func(verb string) {
+		m.testVerb(ctx, verb)
+	})
 
-	select {
-	case <-done:
-		m.Mu.Lock()
-		m.summarize()
-		res := make([]HttpVerbTamperingResult, len(m.results))
-		copy(res, m.results)
-		m.Mu.Unlock()
-		return res, nil
-	case <-ctx.Done():
-		<-done
-		m.Mu.Lock()
-		m.summarize()
-		res := make([]HttpVerbTamperingResult, len(m.results))
-		copy(res, m.results)
-		m.Mu.Unlock()
-		return res, ctx.Err()
+	m.Mu.Lock()
+	m.summarize()
+	res := make([]HttpVerbTamperingResult, len(m.results))
+	copy(res, m.results)
+	m.Mu.Unlock()
+	if err != nil {
+		return res, err
 	}
+	return res, nil
 }
 
 // summarize appends a closing row so a clean or partially-failed run is never

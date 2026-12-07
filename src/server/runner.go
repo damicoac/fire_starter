@@ -26,7 +26,7 @@ type scanRunner interface {
 }
 
 // subprocessRunner runs the worker subprocess of the server's own binary.
-// The worker inherits the server's CWD (decision files, SQLite paths).
+// The worker inherits the server's CWD (decision files, report paths).
 type subprocessRunner struct {
 	self string
 }

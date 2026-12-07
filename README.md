@@ -21,7 +21,7 @@ Fire Starter is a Go-based autonomous security assessment agent built for author
 - Dedicated assessment confidence evaluation (`src/modules/core/assessment_confidence.go`) to prevent false positives
 - Modular Go execution layer with self-registering module factories in `src/modules/core`
 - Shared knowledge graph that tracks targets, open ports, session credentials, tokens, and vulnerability evidence
-- SQLite-backed persistence in `fire_starter.db` for execution logs, vulnerability records, and per-target engagement state (phase, executed tools, credentials, site map)
+- Postgres-backed persistence for execution logs, vulnerability records, and per-target engagement state (phase, executed tools, credentials, site map)
 - Markdown report output in `fire_starter_report.md` separating confirmed vulnerabilities from informational findings
 - Configurable provider support for OpenAI, Anthropic, Gemini, and local OpenAI-compatible endpoints (ollama and google are accepted as aliases for local and gemini)
 - Optional efficiency mode for aggressively triaging low-value targets
@@ -83,10 +83,10 @@ go build -o fire_starter ./cmd/fire_starter
 ### Replay stored findings
 
 ```bash
-./fire_starter -replay fire_starter.db
+./fire_starter -replay "postgres://postgres:fire_starter@127.0.0.1:5433/fire_starter?sslmode=disable"
 ```
 
-Re-issues stored proof-of-concept requests against live targets without a provider or model and writes `fire_starter_replay.md` with per-finding verdicts (`unchanged`, `changed`, `unreachable`, `no-evidence`).
+Re-issues stored proof-of-concept requests against live targets without a provider or model and writes `fire_starter_replay.md` with per-finding verdicts (`unchanged`, `changed`, `unreachable`, `no-evidence`). The flag value is the DSN of the findings Postgres database — the same connection string the app reads from `FIRE_STARTER_DB_URI` (then `DATABASE_URL`, then the built-in default above).
 
 ### Expose tools to an MCP client
 
@@ -208,7 +208,7 @@ Confirmed module-level proof-of-concept data is carried into vulnerability loggi
 3. `src/matrix/tool_registry.go` exposes tools from the decision matrix.
 4. `src/matrix/real_executor.go` maps techniques to registered module factories in `src/modules/core`.
 5. `src/matrix/knowledge_graph.go` aggregates execution results, extracted intelligence, session credentials, and vulnerability evidence.
-6. `src/matrix/db.go` provides SQLite backend persistence for vulnerability lifecycle states and execution logs.
+6. `src/matrix/db.go` provides PostgreSQL backend persistence for vulnerability lifecycle states and execution logs.
 7. `src/agent/replay.go` re-executes stored PoC evidence in replay mode.
 8. `src/mcp/mcp_server.go` exposes modules and engagement state to MCP clients over STDIO JSON-RPC.
 

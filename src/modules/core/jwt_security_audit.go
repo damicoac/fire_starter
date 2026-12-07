@@ -2,18 +2,14 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 )
 
-type JWTSecurityAuditResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
-
+type JWTSecurityAuditResult = ProbeResult
 type JWTSecurityAudit struct {
 	BaseModule
 	Target  string
@@ -56,6 +52,9 @@ type jwtProbeOutcome struct {
 	err        error
 }
 
+// captureBaseline keeps its own request/response plumbing instead of the
+// shared GetBody: the JWT verdict needs the raw response headers
+// (WWW-Authenticate, Set-Cookie), which GetBody does not return.
 func (m *JWTSecurityAudit) captureBaseline(ctx context.Context) jwtBaselineSnapshot {
 	req, err := http.NewRequestWithContext(ctx, "GET", m.Target, nil)
 	if err != nil {
@@ -107,6 +106,10 @@ func baselineUsesJWTSession(b jwtBaselineSnapshot) bool {
 	return false
 }
 
+// errJWTProbeFailed stands in for a probe request that could not be built,
+// sent, or read; only its presence is consumed (failedProbes accounting).
+var errJWTProbeFailed = errors.New("jwt probe request failed")
+
 func (m *JWTSecurityAudit) probeNoToken(ctx context.Context) jwtProbeOutcome {
 	req, err := http.NewRequestWithContext(ctx, "GET", m.Target, nil)
 	if err != nil {
@@ -121,6 +124,10 @@ func (m *JWTSecurityAudit) probeNoToken(ctx context.Context) jwtProbeOutcome {
 	return jwtProbeOutcome{name: "no_token", statusCode: resp.StatusCode, body: strings.ToLower(string(respBody))}
 }
 
+// probeToken keeps its own request plumbing instead of the shared GetBody:
+// it must carry an Authorization header, which GetBody does not support, and
+// stays cookie-free like captureBaseline and probeNoToken so all three probes
+// remain comparable.
 func (m *JWTSecurityAudit) probeToken(ctx context.Context, name string, token string) jwtProbeOutcome {
 	req, err := http.NewRequestWithContext(ctx, "GET", m.Target, nil)
 	if err != nil {
@@ -300,18 +307,5 @@ func (m *JWTSecurityAudit) Execute(ctx context.Context) ([]JWTSecurityAuditResul
 }
 
 func init() {
-	RegisterModule("jwt_security_audit", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting JWTSecurityAudit on: %s", target))
-
-		tester := NewJWTSecurityAudit(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("jwt_security_audit", "JWTSecurityAudit", NewJWTSecurityAudit)
 }

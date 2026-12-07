@@ -6,16 +6,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
 
-// SessionFixationTestingResult holds the result of the SessionFixationTesting module execution.
-type SessionFixationTestingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type SessionFixationTestingResult = ProbeResult
 
 // SessionFixationTesting executes the session_fixation_testing security technique.
 type SessionFixationTesting struct {
@@ -26,17 +20,29 @@ type SessionFixationTesting struct {
 	probeAttempts int
 	probeErrors   int
 	lastProbeErr  error
+
+	// postClient does not follow redirects: the rotation cookie is issued on
+	// the 302 hop, which a redirect-following client never sees in
+	// resp.Cookies(). followupClient deliberately follows redirects — the
+	// post-auth check must reach the final page — and shares the module
+	// client's transport so test mocks drive it. Both are built once here
+	// instead of per probe.
+	postClient     *http.Client
+	followupClient *http.Client
 }
 
 // NewSessionFixationTesting creates a new instance.
 func NewSessionFixationTesting(target string) *SessionFixationTesting {
-	return &SessionFixationTesting{
+	m := &SessionFixationTesting{
 		BaseModule: BaseModule{
 			Client:     NewHTTPClient(10 * time.Second),
 			MaxThreads: 5,
 		},
-		Target: EnsureHTTPPrefix(target),
+		Target:     EnsureHTTPPrefix(target),
+		postClient: NewHTTPClientNoRedirect(10 * time.Second),
 	}
+	m.followupClient = &http.Client{Timeout: 10 * time.Second, Transport: m.Client.Transport}
+	return m
 }
 
 // sessionFixationLoginSuccessSignals are markers that a POST with test/test
@@ -109,56 +115,27 @@ func (m *SessionFixationTesting) Execute(ctx context.Context) ([]SessionFixation
 
 	sessionNames := []string{"PHPSESSID", "JSESSIONID", "session_id", "ASP.NET_SessionId"}
 
-	jobs := make(chan string, len(sessionNames))
-	for _, s := range sessionNames {
-		jobs <- s
-	}
-	close(jobs)
-
-	var wg sync.WaitGroup
-
-	for range m.MaxThreads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for cookieName := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testCookie(ctx, cookieName, postTarget)
-				}
-			}
-		}()
+	if err := runPool(ctx, m.MaxThreads, sessionNames, func(cookieName string) {
+		m.testCookie(ctx, cookieName, postTarget)
+	}); err != nil {
+		return m.results, err
 	}
 
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		m.Mu.Lock()
-		attempts, errors := m.probeAttempts, m.probeErrors
-		m.Mu.Unlock()
-		if len(m.results) == 0 {
-			// Probing ran (login POSTs issued) but produced no finding: the
-			// run is inconclusive, not a clean scan — session rotation could
-			// not be observed on any probe.
-			detail := fmt.Sprintf("Login POST probes completed (%d attempts, %d transport errors) with no session-fixation finding; session rotation could not be observed.", attempts, errors)
-			m.results = append(m.results, SessionFixationTestingResult{
-				Target: m.Target,
-				Status: statusFromEvidence(EvidenceWeak, false),
-				Detail: formatEvidenceDetail(EvidenceWeak, detail),
-			})
-		}
-		return m.results, nil
-	case <-ctx.Done():
-		<-done
-		return m.results, ctx.Err()
+	m.Mu.Lock()
+	attempts, errors := m.probeAttempts, m.probeErrors
+	m.Mu.Unlock()
+	if len(m.results) == 0 {
+		// Probing ran (login POSTs issued) but produced no finding: the
+		// run is inconclusive, not a clean scan — session rotation could
+		// not be observed on any probe.
+		detail := fmt.Sprintf("Login POST probes completed (%d attempts, %d transport errors) with no session-fixation finding; session rotation could not be observed.", attempts, errors)
+		m.results = append(m.results, SessionFixationTestingResult{
+			Target: m.Target,
+			Status: statusFromEvidence(EvidenceWeak, false),
+			Detail: formatEvidenceDetail(EvidenceWeak, detail),
+		})
 	}
+	return m.results, nil
 }
 
 // sessionFixationLoginSucceeded reports whether a login response looks
@@ -210,11 +187,7 @@ func (m *SessionFixationTesting) sessionFixationFollowupAuthed(ctx context.Conte
 		return false
 	}
 	req.AddCookie(&http.Cookie{Name: cookieName, Value: fakeSessionID})
-	client := &http.Client{
-		Timeout:   10 * time.Second,
-		Transport: m.Client.Transport,
-	}
-	resp, err := client.Do(req)
+	resp, err := m.followupClient.Do(req)
 	if err != nil {
 		return false
 	}
@@ -246,18 +219,7 @@ func (m *SessionFixationTesting) testCookie(ctx context.Context, cookieName stri
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: cookieName, Value: fakeSessionID})
 
-	// A dedicated client that does not follow redirects: the rotation cookie
-	// is issued on the 302 hop, which a redirect-following client never sees
-	// in resp.Cookies().
-	client := &http.Client{
-		Timeout:   10 * time.Second,
-		Transport: m.Client.Transport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-
-	resp, err := client.Do(req)
+	resp, err := m.postClient.Do(req)
 	if err != nil {
 		m.Mu.Lock()
 		m.probeErrors++
@@ -333,18 +295,5 @@ func (m *SessionFixationTesting) testCookie(ctx context.Context, cookieName stri
 }
 
 func init() {
-	RegisterModule("session_fixation_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting SessionFixationTesting on: %s", target))
-
-		tester := NewSessionFixationTesting(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("session_fixation_testing", "SessionFixationTesting", NewSessionFixationTesting)
 }

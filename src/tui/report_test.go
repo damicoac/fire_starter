@@ -78,7 +78,7 @@ func TestReportRefreshCmdSelectsSource(t *testing.T) {
 // Update: the fetched markdown only reaches the viewport after the returned
 // command executed and its reportRenderedMsg was applied.
 func TestReportRenderRunsOffUpdatePath(t *testing.T) {
-	m := resizeModel(t, InitialModel(), 100, 30)
+	m := resizeModel(t, NewAppModel(nil), 100, 30)
 
 	updated, cmd := m.Update(ReportFetchedMsg{Gen: m.streamGen, Content: "# Big Report\n\nbody text"})
 	m = updated.(Model)
@@ -114,7 +114,7 @@ func TestReportRenderRunsOffUpdatePath(t *testing.T) {
 // makes Update re-issue the command at the new width instead of applying the
 // stale one.
 func TestReportRenderWidthMovedMidRender(t *testing.T) {
-	m := resizeModel(t, InitialModel(), 100, 30)
+	m := resizeModel(t, NewAppModel(nil), 100, 30)
 	updated, cmd := m.Update(ReportFetchedMsg{Gen: m.streamGen, Content: "# W\n\ntext"})
 	m = updated.(Model)
 
@@ -154,7 +154,7 @@ func TestReportRenderWidthMovedMidRender(t *testing.T) {
 // TestReportGotoTopAfterFinish: AgentFinishedMsg requests the report pane to
 // start at the top; the pending GotoTop is honored when the render lands.
 func TestReportGotoTopAfterFinish(t *testing.T) {
-	m := resizeModel(t, InitialModel(), 100, 30)
+	m := resizeModel(t, NewAppModel(nil), 100, 30)
 	updated, cmd := m.Update(AgentFinishedMsg{Gen: m.streamGen, Report: "# Done\n\n" + strings.Repeat("filler\n", 200)})
 	m = updated.(Model)
 	if !m.reportGotoTop {
@@ -183,7 +183,7 @@ func TestReportGotoTopAfterFinish(t *testing.T) {
 // without error, and Update itself stays instant (no glamour work on the
 // Update path).
 func TestReportRenderLargeMarkdownOffPath(t *testing.T) {
-	m := resizeModel(t, InitialModel(), 100, 30)
+	m := resizeModel(t, NewAppModel(nil), 100, 30)
 	md := "# Huge Report\n\n" + strings.Repeat("a paragraph with **emphasis** and text.\n\n", 6000) // ~230KB
 
 	start := time.Now()

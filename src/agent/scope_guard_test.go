@@ -125,14 +125,6 @@ func TestConfigScopeGuardAndWrappers(t *testing.T) {
 		t.Error("loopback guard must reject private/public targets")
 	}
 
-	// Legacy predicate wrappers still work over the same guards.
-	if !LoopbackScopeAllow()("http://localhost/") {
-		t.Error("LoopbackScopeAllow predicate rejected a loopback target")
-	}
-	if ConfigScopeAllow(Config{Target: "127.0.0.1"})("198.51.100.7") {
-		t.Error("ConfigScopeAllow predicate allowed a foreign target")
-	}
-
 	// A misconfigured run (no target, no whitelist) fails closed: the guard
 	// exists but allows nothing.
 	empty := ConfigScopeGuard(Config{})

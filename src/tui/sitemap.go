@@ -55,7 +55,9 @@ type siteRow struct {
 }
 
 // siteTree is the interactive sitemap explorer: one target's tree at a time,
-// with per-path collapse state and a status filter.
+// with per-path collapse state and a status filter. The flattened rows are
+// cached; the mutators that change the output (targets rebind, collapse
+// toggle, filter/target cycle) mark the cache dirty.
 type siteTree struct {
 	targets   []KGTarget
 	targetIdx int
@@ -63,6 +65,8 @@ type siteTree struct {
 	collapsed map[string]bool
 	filter    siteFilter
 	width     int
+	rows      []siteRow
+	rowsDirty bool
 }
 
 func newSiteTree(targets []KGTarget, width int) siteTree {
@@ -70,7 +74,18 @@ func newSiteTree(targets []KGTarget, width int) siteTree {
 		targets:   targets,
 		collapsed: make(map[string]bool),
 		width:     width,
+		rowsDirty: true,
 	}
+}
+
+// setTargets rebinds the tree to a fresh KG target slice (the KGUpdateMsg
+// handler is the production caller) and invalidates the row cache.
+func (st *siteTree) setTargets(targets []KGTarget) {
+	st.targets = targets
+	if st.targetIdx >= len(targets) {
+		st.targetIdx = 0
+	}
+	st.rowsDirty = true
 }
 
 // siteMap returns the active target's sitemap, falling back to a root-only
@@ -85,18 +100,22 @@ func (st *siteTree) siteMap() *matrix.SiteMap {
 	return matrix.NewSiteMap(st.targets[st.targetIdx].Value)
 }
 
-// flatten DFS-walks the active sitemap into display rows. A collapsed node
-// contributes itself but no descendants; nodes matching the active filter
-// are skipped together with their subtrees.
+// flatten returns the active sitemap's display rows, rebuilding the cache
+// only when a mutator marked it dirty. A collapsed node contributes itself
+// but no descendants; nodes matching the active filter are skipped together
+// with their subtrees.
 func (st *siteTree) flatten() []siteRow {
-	sm := st.siteMap()
-	if sm == nil {
-		return nil
+	if st.rowsDirty {
+		st.rows = nil
+		sm := st.siteMap()
+		if sm != nil {
+			rows := make([]siteRow, 0, sm.NodeCount())
+			st.walk(sm.Root, "/", 0, &rows)
+			st.rows = rows
+		}
+		st.rowsDirty = false
 	}
-
-	rows := make([]siteRow, 0, sm.NodeCount())
-	st.walk(sm.Root, "/", 0, &rows)
-	return rows
+	return st.rows
 }
 
 // collapseKey namespaces a full path by target index so collapse state does
@@ -157,6 +176,7 @@ func (st *siteTree) toggleExpand() {
 	} else {
 		st.collapsed[st.collapseKey(row.fullPath)] = true
 	}
+	st.rowsDirty = true
 	st.clampCursor()
 }
 
@@ -166,10 +186,12 @@ func (st *siteTree) cycleTarget() {
 	}
 	st.targetIdx = (st.targetIdx + 1) % len(st.targets)
 	st.cursor = 0
+	st.rowsDirty = true
 }
 
 func (st *siteTree) cycleFilter() {
 	st.filter = (st.filter + 1) % (siteFilterHide4xx + 1)
+	st.rowsDirty = true
 	st.clampCursor()
 }
 
@@ -223,7 +245,7 @@ func (st *siteTree) render(height int) string {
 	}
 	t := st.targets[st.targetIdx]
 
-	header := lipgloss.NewStyle().Foreground(lipgloss.Color("86")).Bold(true).Render(
+	header := paneTitleStyle.Render(
 		fmt.Sprintf("🌐 Sitemap — target %d/%d: %s (score %d)", st.targetIdx+1, len(st.targets), t.Value, t.Score),
 	) + "  " + mutedStyle.Render(fmt.Sprintf("filter: %s │ x filter │ t target", st.filter.label()))
 

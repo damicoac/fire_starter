@@ -3,6 +3,7 @@
 
 import { getState, setState } from '/js/state.js';
 import { renderLogEntry } from '/js/format.js';
+import { updateScrollPct } from '/js/dom.js';
 
 const FILTER_LABELS = [['', 'All'], ['tools', 'Tools'], ['chat', 'Chat'], ['errors', 'Errors']];
 
@@ -98,7 +99,7 @@ export function mount(root) {
     if (getState().logsPinnedBottom !== atBottom) {
       setState({ logsPinnedBottom: atBottom }, 'logs:scroll');
     }
-    updateScrollPct();
+    updateScrollPct(refs.scroll, refs.pct);
   });
 
   prevSig = '';
@@ -117,7 +118,7 @@ export function render(root) {
   }
   refs.collapsePill.textContent = s.collapseSummaries ? 'grouped' : 'expanded';
   refs.jump.hidden = s.logsPinnedBottom;
-  updateScrollPct();
+  updateScrollPct(refs.scroll, refs.pct);
   updateBody(s);
 }
 
@@ -186,11 +187,4 @@ function updateBody(s) {
   forceRebuild = false;
 
   if (s.logsPinnedBottom) refs.scroll.scrollTop = refs.scroll.scrollHeight;
-}
-
-function updateScrollPct() {
-  const el = refs.scroll;
-  const max = el.scrollHeight - el.clientHeight;
-  const pct = max <= 1 ? 100 : Math.min(100, Math.max(0, Math.round((el.scrollTop / max) * 100)));
-  refs.pct.textContent = `${pct}%`;
 }

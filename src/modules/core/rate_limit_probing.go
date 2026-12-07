@@ -4,16 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"sync"
 	"time"
 )
 
-type RateLimitProbingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
-
+type RateLimitProbingResult = ProbeResult
 type RateLimitProbing struct {
 	BaseModule
 	Target  string
@@ -163,80 +157,57 @@ func (m *RateLimitProbing) Execute(ctx context.Context) ([]RateLimitProbingResul
 
 func (m *RateLimitProbing) runBurstPhase(ctx context.Context) (rateProbeSnapshot, bool, error) {
 	snapshot := rateProbeSnapshot{}
-	jobs := make(chan int, rateLimitBurstRequests)
-	for i := 0; i < rateLimitBurstRequests; i++ {
-		jobs <- i
+	indices := make([]int, rateLimitBurstRequests)
+	for i := range indices {
+		indices[i] = i
 	}
-	close(jobs)
 
-	var wg sync.WaitGroup
-	for i := 0; i < m.MaxThreads; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for idx := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					req, reqErr := http.NewRequestWithContext(ctx, "GET", m.Target, nil)
-					if reqErr != nil {
-						continue
-					}
-					resp, doErr := m.Client.Do(req)
-					if doErr != nil {
-						continue
-					}
-					statusCode := resp.StatusCode
-					resp.Body.Close()
+	if err := runPool(ctx, m.MaxThreads, indices, func(idx int) {
+		req, reqErr := http.NewRequestWithContext(ctx, "GET", m.Target, nil)
+		if reqErr != nil {
+			return
+		}
+		resp, doErr := m.Client.Do(req)
+		if doErr != nil {
+			return
+		}
+		statusCode := resp.StatusCode
+		resp.Body.Close()
 
-					m.Mu.Lock()
-					snapshot.requestsDone++
-					snapshot.lastReq = req
-					if idx < rateLimitBurstRequests/2 {
-						snapshot.firstHalfDone++
-					} else {
-						snapshot.secondHalfDone++
-					}
-					if statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
-						snapshot.successCount++
-						if idx < rateLimitBurstRequests/2 {
-							snapshot.firstHalfSuccess++
-						} else {
-							snapshot.secondHalfSuccess++
-						}
-					}
-					if statusCode == http.StatusTooManyRequests {
-						snapshot.got429 = true
-					}
-					if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
-						snapshot.gotAuthChallenge = true
-					}
-					m.Mu.Unlock()
-				}
+		m.Mu.Lock()
+		snapshot.requestsDone++
+		snapshot.lastReq = req
+		if idx < rateLimitBurstRequests/2 {
+			snapshot.firstHalfDone++
+		} else {
+			snapshot.secondHalfDone++
+		}
+		if statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
+			snapshot.successCount++
+			if idx < rateLimitBurstRequests/2 {
+				snapshot.firstHalfSuccess++
+			} else {
+				snapshot.secondHalfSuccess++
 			}
-		}()
-	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
+		}
+		if statusCode == http.StatusTooManyRequests {
+			snapshot.got429 = true
+		}
+		if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+			snapshot.gotAuthChallenge = true
+		}
+		m.Mu.Unlock()
+	}); err != nil {
 		m.Mu.Lock()
 		captured := snapshot
 		m.Mu.Unlock()
-		return captured, true, nil
-	case <-ctx.Done():
-		<-done
-		m.Mu.Lock()
-		captured := snapshot
-		m.Mu.Unlock()
-		return captured, false, ctx.Err()
+		return captured, false, err
 	}
+
+	m.Mu.Lock()
+	captured := snapshot
+	m.Mu.Unlock()
+	return captured, true, nil
 }
 
 func (m *RateLimitProbing) runRecoveryPhase(ctx context.Context) rateProbeSnapshot {
@@ -283,18 +254,5 @@ func (m *RateLimitProbing) runRecoveryPhase(ctx context.Context) rateProbeSnapsh
 }
 
 func init() {
-	RegisterModule("rate_limit_probing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting RateLimitProbing on: %s", target))
-
-		tester := NewRateLimitProbing(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("rate_limit_probing", "RateLimitProbing", NewRateLimitProbing)
 }

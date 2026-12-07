@@ -5,18 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 )
 
-// CrossSiteScriptingInjectionResult holds the result of the CrossSiteScriptingInjection module execution.
-type CrossSiteScriptingInjectionResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type CrossSiteScriptingInjectionResult = ProbeResult
 
 // CrossSiteScriptingInjection executes the cross_site_scripting_injection security technique.
 type CrossSiteScriptingInjection struct {
@@ -34,11 +28,6 @@ func NewCrossSiteScriptingInjection(target string) *CrossSiteScriptingInjection 
 		},
 		Target: EnsureHTTPPrefix(target),
 	}
-}
-
-// SetCookies sets the Cookie header value for the requests.
-func (m *CrossSiteScriptingInjection) SetCookies(cookies string) {
-	m.BaseModule.SetCookies(cookies)
 }
 
 type XSSPayload struct {
@@ -69,15 +58,6 @@ func (v *XSSValidator) IsVulnerable(body string, payload XSSPayload) bool {
 		start += rel + 1
 	}
 }
-
-var (
-	// openQuotedAttrValueRe matches a tag prefix ending inside an open quoted
-	// attribute value (e.g. `<input value="PROBE`).
-	openQuotedAttrValueRe = regexp.MustCompile(`[^\s"'>=]+\s*=\s*("[^"]*|'[^']*)$`)
-	// openUnquotedAttrValueRe matches a tag prefix ending inside an open
-	// unquoted attribute value (e.g. `<a href=/next?q=PROBE`).
-	openUnquotedAttrValueRe = regexp.MustCompile(`[^\s"'>=]+\s*=\s*[^\s"'<>]*$`)
-)
 
 // xssReflectionExecutable reports whether a verbatim payload reflection at the
 // given offset would execute, considering the reflection context the payload
@@ -143,6 +123,10 @@ func xssInsideRCDATAElement(lower string, idx int) bool {
 	return false
 }
 
+// xssInsideScriptElement stays local rather than reusing analyzeContext's
+// ContextScript detection: the shared check requires a full "</script>" close
+// tag while this probe treats any "</script" prefix as closure, so the two
+// are not semantics-identical (see the shared analyzeContext in base_module.go).
 func xssInsideScriptElement(lower string, idx int) bool {
 	lastOpen := strings.LastIndex(lower[:idx], "<script")
 	if lastOpen == -1 {
@@ -166,10 +150,10 @@ func xssOpenAttributeKind(precedingLower string) string {
 		return ""
 	}
 	tag := precedingLower[tagStart:]
-	if openQuotedAttrValueRe.MatchString(tag) {
+	if openQuotedAttrTailRe.MatchString(tag) {
 		return "quoted"
 	}
-	if openUnquotedAttrValueRe.MatchString(tag) {
+	if unquotedAttrTailRe.MatchString(tag) {
 		return "unquoted"
 	}
 	return ""

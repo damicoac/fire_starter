@@ -13,38 +13,7 @@ import (
 	"time"
 )
 
-// SubdomainAnalysis merges the former subdomain enumeration and subdomain
-// takeover analysis techniques into a single pass over
-// getDefaultWordlist().
-//
-// DNS query budget: each wordlist label gets exactly one A lookup, plus one
-// CNAME lookup only when the A lookup did not definitively answer NXDOMAIN.
-// An NXDOMAIN answer is name-level: no record of any type (including CNAME)
-// can exist, and the takeover HTTP probe could not resolve the host anyway,
-// so skipping the CNAME lookup there loses nothing observable while halving
-// the ~280 queries the two former modules issued when both ran (~141 A
-// lookups + ~140 CNAME lookups over the ~140-label wordlist). Labels whose A
-// lookup fails transiently still get their CNAME lookup so takeover probing
-// keeps the old takeover semantics under flaky DNS.
-//
-// Row kinds produced:
-//   - "informational" — a label resolved (enumeration) or its CNAME matches a
-//     takeover provider signature without a confirming error page
-//     (takeover-suspect);
-//   - "vulnerable"    — a label's CNAME points at a takeover provider and the
-//     provider error marker was served (takeover-confirmed);
-//   - "inconclusive"  — wildcard control, control-probe failure, or
-//     wordlist-level summary rows.
-//
-// The former takeover "No subdomain could be resolved (N DNS lookups failed);
-// takeover status unknown." summary is subsumed by the enumeration summary
-// rows: both fire under exactly the same condition (nothing resolved) and
-// share the same "inconclusive" status, so emitting both would duplicate rows.
-type SubdomainAnalysisResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type SubdomainAnalysisResult = ProbeResult
 
 // SubdomainAnalysis executes the subdomain_analysis security technique.
 type SubdomainAnalysis struct {

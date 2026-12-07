@@ -31,8 +31,24 @@ func TestEpisodicMemory_StoreAndQuery(t *testing.T) {
 		Timestamp: time.Now(),
 	})
 
-	if count := mem.Count(); count != 3 {
-		t.Fatalf("expected 3 entries in memory, got %d", count)
+	// The property Count() pinned, checked via Query: all three stored
+	// entries are retrievable by a distinctive content token.
+	for _, want := range []struct{ token, id string }{
+		{"database", "mem-1"},
+		{"nginx", "mem-2"},
+		{"vulnerability", "mem-3"},
+	} {
+		hits := mem.Query(want.token, 10)
+		found := false
+		for _, hit := range hits {
+			if hit.Entry.ID == want.id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("expected entry %s retrievable via Query(%q)", want.id, want.token)
+		}
 	}
 
 	results := mem.Query("SQL injection database", 2)
@@ -55,8 +71,11 @@ func TestEpisodicMemory_CapBound(t *testing.T) {
 		})
 	}
 
-	if count := mem.Count(); count != 500 {
-		t.Fatalf("expected memory count to be capped at 500, got %d", count)
+	// The property Count() pinned: the store caps at 500 entries. All
+	// entries share the token "event", so one large-topK query returns
+	// exactly the surviving entries.
+	if kept := len(mem.Query("event", 1000)); kept != 500 {
+		t.Fatalf("expected memory capped at 500 entries, got %d", kept)
 	}
 }
 

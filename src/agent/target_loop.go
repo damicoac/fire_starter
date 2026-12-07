@@ -516,17 +516,18 @@ func splitSubmitToolCall(toolCalls []fantasy.ToolCallContent) (*fantasy.ToolCall
 
 // handleSubmitToolCall enforces the completion controls for target_completed:
 // the target moves to the reporting phase only when canCompleteTarget allows
-// it. It reports whether the target loop should stop.
-func handleSubmitToolCall(ctx context.Context, env *agentEnv, currentTarget string, tc fantasy.ToolCallContent) (bool, string) {
+// it. The caller passes the decision it already computed for this iteration's
+// snapshot, so no fresh snapshot is taken on the submit turn. It reports
+// whether the target loop should stop.
+func handleSubmitToolCall(ctx context.Context, env *agentEnv, currentTarget string, tc fantasy.ToolCallContent, canComplete bool, blockReason string) (bool, string) {
 	selectedPhase := matrix.PhaseReconnaissance
 	if stage, ok := env.toolStageByName[tc.ToolName]; ok {
 		selectedPhase = stage
 	}
 	log.Infof("TOOL_SELECTED tool=%s phase=%s", tc.ToolName, selectedPhase)
 
-	ok, reason := canCompleteTarget(env.kg.Snapshot(), currentTarget, env.cfg.EfficiencyMode)
-	if !ok {
-		return false, reason
+	if !canComplete {
+		return false, blockReason
 	}
 	env.kg.SetTargetPhase(currentTarget, matrix.PhaseReporting)
 	log.Infof("Target %s completed successfully and moved to reporting phase.", currentTarget)
@@ -620,7 +621,7 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 		}
 
 		if submitTc != nil {
-			completed, blockReason := handleSubmitToolCall(ctx, env, currentTarget, *submitTc)
+			completed, blockReason := handleSubmitToolCall(ctx, env, currentTarget, *submitTc, canCompleteNow, submitReason)
 			if completed {
 				return nil
 			}

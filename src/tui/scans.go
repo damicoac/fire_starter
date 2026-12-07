@@ -2,8 +2,6 @@ package tui
 
 import (
 	"context"
-	"fmt"
-	"io"
 	"strings"
 	"time"
 
@@ -22,8 +20,6 @@ type scanItem struct {
 	summary api.ScanSummary
 }
 
-func (i scanItem) Title() string       { return renderScanRow(i.summary) }
-func (i scanItem) Description() string { return "" }
 func (i scanItem) FilterValue() string { return i.summary.ID + " " + i.summary.Target }
 
 // scanGlyph is the status marker rendered at the head of each row.
@@ -86,43 +82,17 @@ func renderScanRow(s api.ScanSummary) string {
 	return strings.Join(parts, " ")
 }
 
-// scanItemDelegate renders scan rows as single highlighted lines, mirroring
-// targetItemDelegate.
-type scanItemDelegate struct{}
-
-func (d scanItemDelegate) Render(w io.Writer, m list.Model, index int, item list.Item) {
+// scanListRow adapts a scanItem to rowItemDelegate.
+func scanListRow(item list.Item) (string, bool) {
 	s, ok := item.(scanItem)
 	if !ok {
-		return
+		return "", false
 	}
-	row := renderScanRow(s.summary)
-	if index == m.Index() {
-		row = lipgloss.NewStyle().
-			Background(lipgloss.Color("236")).
-			Border(lipgloss.Border{Left: "▎"}, false, false, false, true).
-			BorderForeground(lipgloss.Color("205")).
-			PaddingRight(1).
-			Render(row)
-	}
-	fmt.Fprint(w, truncateEllipsis(row, m.Width()))
-}
-
-func (d scanItemDelegate) Height() int                             { return 1 }
-func (d scanItemDelegate) Spacing() int                            { return 0 }
-func (d scanItemDelegate) Update(_ tea.Msg, _ *list.Model) tea.Cmd { return nil }
-
-func newScansList() list.Model {
-	l := list.New(nil, scanItemDelegate{}, 20, 10)
-	l.SetShowStatusBar(false)
-	l.SetShowPagination(false)
-	l.SetShowTitle(false)
-	l.SetShowHelp(false)
-	l.SetFilteringEnabled(true)
-	return l
+	return renderScanRow(s.summary), true
 }
 
 func scanListHeader(width int) string {
-	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86")).Render(" Scans")
+	title := paneTitleStyle.Render(" Scans")
 	legend := mutedStyle.Render(" n new · enter follow · x stop · d delete · r refresh · / filter")
 	return truncateEllipsis(title, width) + "\n" + truncateEllipsis(legend, width)
 }

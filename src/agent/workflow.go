@@ -74,13 +74,6 @@ func isRetryableGenErrorMessage(msg string) bool {
 	return fiveXXStatusToken.MatchString(msg)
 }
 
-func isRetryableGenError(err error) bool {
-	if err == nil {
-		return false
-	}
-	return isRetryableGenErrorMessage(err.Error())
-}
-
 func generateWithRetry(ctx context.Context, model fantasy.LanguageModel, call fantasy.Call, maxRetries int) (*fantasy.Response, error) {
 	var resp *fantasy.Response
 	var err error
@@ -145,8 +138,10 @@ func normalizeBaseURL(provider string, baseURL string) string {
 
 // newAgentEnv builds the shared run environment: the technique catalog, the
 // module executor, the knowledge graph (with persisted target state restored),
-// and the engagement scope. On success the caller owns closing env.kg.
-func newAgentEnv(target string, cfg Config, onKGUpdate func(*matrix.KnowledgeGraph)) (*agentEnv, error) {
+// and the engagement scope. scopeGuard is the run's pre-built ConfigScopeGuard
+// (built once in RunAgent and shared with the dial guard). On success the
+// caller owns closing env.kg.
+func newAgentEnv(target string, cfg Config, onKGUpdate func(*matrix.KnowledgeGraph), scopeGuard *scope.Guard) (*agentEnv, error) {
 	decisions, err := executor.LoadDecisions()
 	if err != nil {
 		return nil, err
@@ -205,12 +200,12 @@ func newAgentEnv(target string, cfg Config, onKGUpdate func(*matrix.KnowledgeGra
 		env.kg.Close()
 		return nil, err
 	}
-	configureTargetScope(env)
+	configureTargetScope(env, scopeGuard)
 	return env, nil
 }
 
 // restorePersistedTargets reloads previously recorded target state from
-// SQLite into the knowledge graph. Failure is fatal: resuming with a silent
+// the findings database into the knowledge graph. Failure is fatal: resuming with a silent
 // empty graph would re-attack targets the engagement already covered, so
 // init/load errors propagate to the caller (which closes the graph and fails
 // the run). Only the fresh-run state clear stays best-effort: the run is
@@ -300,7 +295,7 @@ func restorePersistedTargets(env *agentEnv) error {
 // a schedulable path row. EnsureTarget keeps the stored type ("url" when the
 // row has none); a single MutateTarget closure unions the persisted fields —
 // it runs under kg.mu, so it must not call any other KnowledgeGraph method.
-// Unlike the host-row replay, nothing here re-saves to SQLite: the fold
+// Unlike the host-row replay, nothing here re-saves to the database: the fold
 // re-applies on every restore until a natural save persists the host row.
 func restoreFoldLegacyTargetState(env *agentEnv, hostKey string, st matrix.StoredTargetState) {
 	foldType := st.Type
@@ -393,7 +388,7 @@ func buildAllowlist(env *agentEnv) map[string]bool {
 			continue
 		}
 		// Non-IP entries are hostnames; resolve them the same way
-		// ConfigScopeAllow does so the run-mode allowlist and the scope
+		// ConfigScopeGuard does so the run-mode allowlist and the scope
 		// guard agree on what the whitelist covers.
 		for _, resolved := range extractIPsFromTarget(trimmed) {
 			allowlist[resolved] = true
@@ -406,13 +401,13 @@ func buildAllowlist(env *agentEnv) map[string]bool {
 
 // registerInitialTarget registers the configured engagement target in the
 // knowledge graph as URL or IP and allowlists its resolved addresses.
-func registerInitialTarget(kg *matrix.KnowledgeGraph, target string) {
+// resolvedIPs carries the target's already-resolved addresses (the caller's
+// single scope.ResolveIPs pass) so the target is not resolved again here.
+func registerInitialTarget(kg *matrix.KnowledgeGraph, target string, resolvedIPs []string) {
 	if strings.Contains(target, "://") {
 		if u, err := url.Parse(target); err == nil && u.Hostname() != "" {
-			if ips, err := net.LookupIP(u.Hostname()); err == nil {
-				for _, ip := range ips {
-					kg.AddAllowedIP(ip.String())
-				}
+			for _, ip := range resolvedIPs {
+				kg.AddAllowedIP(ip)
 			}
 		}
 		kg.AddURL(target, target)
@@ -423,18 +418,18 @@ func registerInitialTarget(kg *matrix.KnowledgeGraph, target string) {
 		kg.AddIP(target)
 		return
 	}
-	if ips, err := net.LookupIP(target); err == nil {
-		for _, ip := range ips {
-			kg.AddAllowedIP(ip.String())
-		}
+	for _, ip := range resolvedIPs {
+		kg.AddAllowedIP(ip)
 	}
 	kg.AddURL("http://"+target, "http://"+target)
 }
 
 // configureTargetScope seeds the knowledge graph with the engagement scope:
 // target domains, the IP allowlist (kept empty when only the initial target
-// is in scope), the configured credentials, and the context values.
-func configureTargetScope(env *agentEnv) {
+// is in scope), the configured credentials, and the context values. It also
+// installs the run's pre-built scopeGuard; the target itself is resolved
+// once here and shared with registerInitialTarget.
+func configureTargetScope(env *agentEnv, scopeGuard *scope.Guard) {
 	kg := env.kg
 	target := env.initialTarget
 	cfg := env.cfg
@@ -458,13 +453,14 @@ func configureTargetScope(env *agentEnv) {
 	kg.SetTargetScope(domains, base)
 
 	allowlist := buildAllowlist(env)
-	for _, ip := range extractIPsFromTarget(target) {
+	targetIPs := extractIPsFromTarget(target)
+	for _, ip := range targetIPs {
 		if len(allowlist) == 0 || allowlist[ip] {
 			kg.AddAllowedIP(ip)
 			kg.AddIP(ip)
 		}
 	}
-	registerInitialTarget(kg, target)
+	registerInitialTarget(kg, target, targetIPs)
 	for _, cred := range cfg.Credentials {
 		if strings.TrimSpace(cred.Username) == "" {
 			continue
@@ -474,7 +470,7 @@ func configureTargetScope(env *agentEnv) {
 	kg.SetContextValue("ip_whitelist", cfg.IPWhitelist)
 	kg.SetContextValue("rules_of_engagement", cfg.RulesOfEngagement)
 	env.allowlist = allowlist
-	env.scopeGuard = ConfigScopeGuard(cfg)
+	env.scopeGuard = scopeGuard
 }
 
 // extractIPsFromTarget resolves a target string (URL, IP literal, or host) to
@@ -651,13 +647,17 @@ func runPostLoopHelpers(ctx context.Context, env *agentEnv, processed map[string
 // the final report. A cancelled context aborts the run with the context
 // error and skips the report write.
 func RunAgent(ctx context.Context, target string, cfg Config, onKGUpdate func(*matrix.KnowledgeGraph)) (string, error) {
+	// The engagement scope guard is built once per run: it backs the dial
+	// guard here, the payload checks via env.scopeGuard, and its target
+	// resolution feeds the initial target registration.
+	guard := ConfigScopeGuard(cfg)
 	// Apply TLS opt-in and the connect-time scope dial guard once, before any
 	// module can issue requests. The dial guard re-checks every resolved
 	// address at connect time, closing the DNS-rebinding TOCTOU left open by
 	// check-time payload inspection alone.
 	if err := core.ConfigureTransport(core.TransportConfig{
 		InsecureSkipVerify: cfg.TLSSkipVerify,
-		GuardDial:          ConfigScopeGuard(cfg).DialGuard(),
+		GuardDial:          guard.DialGuard(),
 	}); err != nil {
 		return "", err
 	}
@@ -667,7 +667,7 @@ func RunAgent(ctx context.Context, target string, cfg Config, onKGUpdate func(*m
 		return "", err
 	}
 
-	env, err := newAgentEnv(target, cfg, onKGUpdate)
+	env, err := newAgentEnv(target, cfg, onKGUpdate, guard)
 	if err != nil {
 		return "", err
 	}

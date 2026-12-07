@@ -27,12 +27,7 @@ import (
 	"unicode/utf8"
 )
 
-// ResponsePostureResult is one finding row of the merged passive analysis.
-type ResponsePostureResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type ResponsePostureResult = ProbeResult
 
 // ResponsePostureAnalysis executes the response_posture_analysis technique.
 type ResponsePostureAnalysis struct {
@@ -71,19 +66,6 @@ func calcEntropy(data string) float64 {
 		entropy -= prob * math.Log2(prob)
 	}
 	return entropy
-}
-
-// sessionLikeCookie reports whether the cookie name looks session- or
-// authentication-related; only those carry token entropy worth judging.
-func sessionLikeCookie(name string) bool {
-	lower := strings.ToLower(name)
-	markers := []string{"session", "auth", "token", "sid", "remember", "jwt"}
-	for _, marker := range markers {
-		if strings.Contains(lower, marker) {
-			return true
-		}
-	}
-	return false
 }
 
 // Execute performs ONE baseline GET of the target and evaluates all three
@@ -155,6 +137,12 @@ func (m *ResponsePostureAnalysis) checkHeaders(ctx context.Context, req *http.Re
 	m.addResult(detailStr, "informational")
 }
 
+// Compiled once: checkFingerprints runs against each baseline response body.
+var (
+	postureGeneratorRegex = regexp.MustCompile(`(?i)<meta\s+name=["']generator["']\s+content=["']([^"']+)["']`)
+	postureScriptRegex    = regexp.MustCompile(`(?i)<script\s+[^>]*src=["']([^"']+)["']`)
+)
+
 // checkFingerprints ports the passive half of the former component-version
 // analyzer:
 // response headers, generator meta tags and script sources that reveal the
@@ -177,13 +165,11 @@ func (m *ResponsePostureAnalysis) checkFingerprints(ctx context.Context, resp *h
 	}
 	bodyStr := string(bodyBytes)
 
-	generatorRegex := regexp.MustCompile(`(?i)<meta\s+name=["']generator["']\s+content=["']([^"']+)["']`)
-	if matches := generatorRegex.FindStringSubmatch(bodyStr); len(matches) > 1 {
+	if matches := postureGeneratorRegex.FindStringSubmatch(bodyStr); len(matches) > 1 {
 		m.addResult("Found generator meta tag: "+matches[1]+" (version comparison not performed)", statusFromEvidence(EvidenceWeak, false))
 	}
 
-	scriptRegex := regexp.MustCompile(`(?i)<script\s+[^>]*src=["']([^"']+)["']`)
-	for _, match := range scriptRegex.FindAllStringSubmatch(bodyStr, -1) {
+	for _, match := range postureScriptRegex.FindAllStringSubmatch(bodyStr, -1) {
 		m.addResult("Found script source: "+match[1]+" (version comparison not performed)", statusFromEvidence(EvidenceWeak, false))
 	}
 }
@@ -198,7 +184,7 @@ func (m *ResponsePostureAnalysis) checkCookieEntropy(ctx context.Context, req *h
 		// Gate on session-like names, a realistic token length and a
 		// meaningful threshold so benign cookies (consent flags, short ids,
 		// ordinary words) are not flagged as weak tokens.
-		if sessionLikeCookie(cookie.Name) && len(cookie.Value) >= 16 && entropy < 3.0 {
+		if sessionLikeCookie(cookie.Name, false) && len(cookie.Value) >= 16 && entropy < 3.0 {
 			detail := fmt.Sprintf("Cookie %s has low entropy: %.2f", cookie.Name, entropy)
 			m.RecordPoC(req, nil, detail)
 			m.addResult(detail, statusFromEvidence(EvidenceConfirmed, false))
@@ -231,17 +217,5 @@ func (m *ResponsePostureAnalysis) addResult(detail, status string) {
 }
 
 func init() {
-	RegisterModule("response_posture_analysis", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-		target := PayloadString(payload, "url", PayloadString(payload, "target", ""))
-		onLog(fmt.Sprintf("Starting ResponsePostureAnalysis on: %s", target))
-
-		tester := NewResponsePostureAnalysis(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("response_posture_analysis", "ResponsePostureAnalysis", NewResponsePostureAnalysis)
 }

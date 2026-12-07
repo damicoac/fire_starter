@@ -10,16 +10,10 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
-type WebSocketProbingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
-
+type WebSocketProbingResult = ProbeResult
 type WebSocketProbing struct {
 	BaseModule
 	Target  string
@@ -100,6 +94,14 @@ const (
 func (m *WebSocketProbing) discoverEndpoints(ctx context.Context) []string {
 	guesses := []string{"/ws", "/socket.io/", "/chat", "/stream"}
 
+	// Parse the target once; the same-host check and path splicing below
+	// share this single parse instead of re-parsing m.Target per candidate.
+	targetURL, targetErr := url.Parse(m.Target)
+	targetHost := ""
+	if targetErr == nil {
+		targetHost = targetURL.Host
+	}
+
 	seen := make(map[string]bool, len(guesses))
 	endpoints := make([]string, 0, len(guesses)+8)
 	addEndpoint := func(ep string) {
@@ -137,11 +139,10 @@ func (m *WebSocketProbing) discoverEndpoints(ctx context.Context) []string {
 		return u
 	}
 	sameHost := func(host string) bool {
-		target, err := url.Parse(m.Target)
-		if err != nil {
+		if targetErr != nil {
 			return true
 		}
-		return strings.EqualFold(host, target.Host)
+		return strings.EqualFold(host, targetHost)
 	}
 	absoluteWS := make(map[string]bool, 4)
 	addAbsolute := func(u string) {
@@ -167,8 +168,8 @@ func (m *WebSocketProbing) discoverEndpoints(ctx context.Context) []string {
 			}
 			continue
 		}
-		if idx := strings.Index(path, m.hostPort()); idx >= 0 {
-			path = path[idx+len(m.hostPort()):]
+		if idx := strings.Index(path, targetHost); idx >= 0 {
+			path = path[idx+len(targetHost):]
 		}
 		addEndpoint(path)
 	}
@@ -196,15 +197,6 @@ func (m *WebSocketProbing) discoverEndpoints(ctx context.Context) []string {
 	}
 	sort.Strings(absolute)
 	return append(endpoints, absolute...)
-}
-
-// hostPort returns the host[:port] component of m.Target for path splicing.
-func (m *WebSocketProbing) hostPort() string {
-	target, err := url.Parse(m.Target)
-	if err != nil {
-		return ""
-	}
-	return target.Host
 }
 
 // minePageForWS fetches one page and extracts ws:// / wss:// URLs from its
@@ -252,29 +244,11 @@ func (m *WebSocketProbing) Execute(ctx context.Context) ([]WebSocketProbingResul
 
 	endpoints := m.discoverEndpoints(ctx)
 
-	var wg sync.WaitGroup
-	jobs := make(chan string, len(endpoints))
-	for _, ep := range endpoints {
-		jobs <- ep
+	if err := runPool(ctx, m.MaxThreads, endpoints, func(ep string) {
+		m.testWebSocket(ctx, ep)
+	}); err != nil {
+		return m.results, err
 	}
-	close(jobs)
-
-	for range m.MaxThreads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for ep := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testWebSocket(ctx, ep)
-				}
-			}
-		}()
-	}
-
-	wg.Wait()
 
 	// Never end silently-empty: summarize the run outcome.
 	m.Mu.Lock()
@@ -296,7 +270,7 @@ func (m *WebSocketProbing) Execute(ctx context.Context) ([]WebSocketProbingResul
 	res := make([]WebSocketProbingResult, len(m.results))
 	copy(res, m.results)
 	m.Mu.Unlock()
-	return res, ctx.Err()
+	return res, nil
 }
 
 // wsUpgradeRequest issues a WebSocket handshake request over the HTTP/1.1-only
@@ -426,15 +400,5 @@ func (m *WebSocketProbing) testWebSocket(ctx context.Context, endpoint string) {
 }
 
 func init() {
-	RegisterModule("websocket_vulnerability_probing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting WebSocketProbing on: %s", target))
-		tester := NewWebSocketProbing(target)
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("websocket_vulnerability_probing", "WebSocketProbing", NewWebSocketProbing)
 }

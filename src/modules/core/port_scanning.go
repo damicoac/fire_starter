@@ -16,12 +16,7 @@ import (
 	"github.com/charmbracelet/log"
 )
 
-// PortScanningResult holds the result of the PortScanning module execution.
-type PortScanningResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type PortScanningResult = ProbeResult
 
 // PortScanning executes the port_scanning security technique.
 type PortScanning struct {
@@ -41,7 +36,6 @@ type PortScanning struct {
 func NewPortScanning(target string) *PortScanning {
 	return &PortScanning{
 		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
 			MaxThreads: 5,
 		},
 		Target: target,
@@ -218,7 +212,7 @@ func (ps *PortScanner) Scan(ctx context.Context) ([]portResult, error) {
 		return ps.sortAndReturnResults(), nil
 	case <-ctx.Done():
 		<-done
-		return ps.getPartialResults(), ctx.Err()
+		return ps.sortAndReturnResults(), ctx.Err()
 	}
 }
 
@@ -281,11 +275,6 @@ func (ps *PortScanner) sortAndReturnResults() []portResult {
 		orderedResults[i] = ps.results[port]
 	}
 	return orderedResults
-}
-
-// getPartialResults returns currently collected results during cancellation
-func (ps *PortScanner) getPartialResults() []portResult {
-	return ps.sortAndReturnResults()
 }
 
 // ScanCommonPorts scans a minimal set of highly common web and remote administration ports

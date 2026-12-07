@@ -7,45 +7,24 @@ import {
   PHASE_ORDER,
   PHASE_SHORT,
   phaseColorVar,
-  severityLabel,
-  severityColorVar,
-  statusColorVar,
+  badgeHTML,
+  phaseBadgeHTML,
+  severityBadgeHTML,
+  statusBadgeHTML,
 } from '/js/format.js';
 import { toast } from '/js/actions.js';
-
-// TUI badgeTextForeground: these bright ANSI fills render #000 text.
-const BRIGHT_FILLS = new Set(['--green', '--orange', '--yellow', '--yellow-bright', '--gray-light', '--cyan', '--chat-blue', '--pink']);
 
 let refs = null;
 let curSorted = [];   // sorted targets backing the current render (map-button index lookup)
 let curTokens = [];   // tokens of the inspected target (click-to-copy lookup)
 let lastSelectedKey = ''; // scroll-into-view only when the selection moves
 
-function badgeHTML(colorVar, label) {
-  const dark = BRIGHT_FILLS.has(colorVar);
-  return `<span class="badge${dark ? ' b-dark' : ''}" style="background:var(${colorVar})">${escapeHTML(label)}</span>`;
-}
-function phaseBadgeHTML(phase) {
-  const p = phase || '';
-  return badgeHTML(phaseColorVar(p), PHASE_SHORT[p] || p);
-}
-function severityBadgeHTML(sev) {
-  return badgeHTML(severityColorVar(sev), severityLabel(sev));
-}
-function statusBadgeHTML(status) {
-  const label = String(status || '').trim().toLowerCase();
-  return badgeHTML(statusColorVar(label), label);
-}
 function grayBadgeHTML(label) {
   return badgeHTML('--gray-light', label);
 }
 
 function counterPill(label, n, colorVar, darkText) {
   return `<span class="counter-pill"${darkText ? ' style="background:var(' + colorVar + ');color:#000"' : ' style="background:var(' + colorVar + ')"'}>${label} ${n}</span>`;
-}
-
-function vulnCount(kg, value) {
-  return getTargetVulns(kg, value).length;
 }
 
 function targetRowHTML(t, kg) {
@@ -56,7 +35,7 @@ function targetRowHTML(t, kg) {
     `<span class="f-bold" style="color:var(${hostColor})">${escapeHTML(t.value)}</span>`,
     `<span class="f-muted">score ${Number(t.score) || 0}</span>`,
     counterPill('P', (t.open_ports || []).length, '--blue', false),
-    counterPill('V', vulnCount(kg, t.value), '--red', false),
+    counterPill('V', getTargetVulns(kg, t.value).length, '--red', false),
     counterPill('C', (t.credentials || []).length, '--yellow', true),
     counterPill('T', (t.tokens || []).length, '--purple', false),
   ];

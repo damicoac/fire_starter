@@ -8,12 +8,7 @@ import (
 	"time"
 )
 
-// XpathInjectionTestingResult holds the result of the XpathInjectionTesting module execution.
-type XpathInjectionTestingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type XpathInjectionTestingResult = ProbeResult
 
 // XpathInjectionTesting executes the xpath_injection_testing security technique.
 type XpathInjectionTesting struct {
@@ -100,18 +95,5 @@ func (m *XpathInjectionTesting) Execute(ctx context.Context) ([]XpathInjectionTe
 }
 
 func init() {
-	RegisterModule("xpath_injection_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting XpathInjectionTesting on: %s", target))
-
-		tester := NewXpathInjectionTesting(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("xpath_injection_testing", "XpathInjectionTesting", NewXpathInjectionTesting)
 }

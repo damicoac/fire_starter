@@ -29,14 +29,10 @@ var severityRank = map[string]int{
 }
 
 func severityRankOf(sev string) int {
-	if r, ok := severityRank[severityLabel(sev)]; ok {
+	if r, ok := severityRank[normalizeLabel(sev)]; ok {
 		return r
 	}
 	return len(severityRank) // unknown sorts last
-}
-
-func statusLabel(status string) string {
-	return strings.ToLower(strings.TrimSpace(status))
 }
 
 // collectFindings flattens VulnerabilityDetails across targets, sorted by
@@ -80,15 +76,23 @@ func statusFilterLabel(cur string) string {
 	return cur
 }
 
-// filteredFindings returns the collected rows under the active status filter.
+// refreshFindingRows recomputes the flattened finding rows from the current
+// KG targets. It runs at the only two points where m.kgTargets changes
+// (KGUpdateMsg and StreamResetMsg); every consumer below reads the cached
+// m.findingRows, so the flatten+sort happens once per snapshot instead of
+// once per rendering consumer per frame.
+func (m *Model) refreshFindingRows() {
+	m.findingRows = collectFindings(m.kgTargets)
+}
+
+// filteredFindings returns the cached rows under the active status filter.
 func (m *Model) filteredFindings() []findingRow {
 	if m.findingsStatusFilter == "" {
-		return collectFindings(m.kgTargets)
+		return m.findingRows
 	}
-	all := collectFindings(m.kgTargets)
-	filtered := make([]findingRow, 0, len(all))
-	for _, f := range all {
-		if statusLabel(f.Status) == m.findingsStatusFilter {
+	filtered := make([]findingRow, 0, len(m.findingRows))
+	for _, f := range m.findingRows {
+		if normalizeLabel(f.Status) == m.findingsStatusFilter {
 			filtered = append(filtered, f)
 		}
 	}
@@ -116,7 +120,7 @@ func findingsTableColumns(totalWidth int) []table.Column {
 // coloredSeverity renders a severity cell: the label is capped so the
 // escape-inclusive width stays within the Severity column budget.
 func coloredSeverity(sev string) string {
-	label := truncateEllipsis(severityLabel(sev), 13)
+	label := truncateEllipsis(normalizeLabel(sev), 13)
 	return lipgloss.NewStyle().Foreground(severityColor(sev)).Bold(severityRankOf(sev) <= 1).Render(label)
 }
 
@@ -129,7 +133,7 @@ func (m *Model) findingsRows() []table.Row {
 	for _, f := range all {
 		rows = append(rows, table.Row{
 			coloredSeverity(f.Severity),
-			statusLabel(f.Status),
+			normalizeLabel(f.Status),
 			f.Target,
 			f.Finding,
 		})
@@ -148,13 +152,14 @@ func newFindingsTable(totalWidth int) table.Model {
 }
 
 // findingsHeader renders the severity count badges plus the active status
-// filter for the tab's header line.
-func findingsHeader(targets []KGTarget, statusFilter string) string {
+// filter for the tab's header line. rows is the model's cached flattened
+// finding rows (see refreshFindingRows).
+func findingsHeader(rows []findingRow, statusFilter string) string {
 	var left string
-	if len(collectFindings(targets)) == 0 {
+	if len(rows) == 0 {
 		left = mutedStyle.Render(noFindingsEmptyState)
 	} else {
-		left = severityBadgesSummary(targets)
+		left = severityBadgesSummary(rows)
 	}
 	return left + "  " + mutedStyle.Render("status: "+statusFilterLabel(statusFilter)+"  (s filter)")
 }

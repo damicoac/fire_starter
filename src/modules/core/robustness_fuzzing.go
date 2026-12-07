@@ -9,17 +9,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
 
-// RobustnessFuzzingResult holds the result of the RobustnessFuzzing module execution.
-type RobustnessFuzzingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type RobustnessFuzzingResult = ProbeResult
 
 // RobustnessFuzzing merges the former replacive fuzzing and
 // buffer overflow probing modules into one robustness fuzzer. Per query
@@ -144,59 +138,27 @@ func (m *RobustnessFuzzing) Execute(ctx context.Context) ([]RobustnessFuzzingRes
 	baselineHealthy := baselineStatus >= http.StatusOK && baselineStatus < http.StatusInternalServerError
 
 	payloads := robustnessFuzzPayloads()
-	jobs := make(chan string, len(payloads))
-	for _, p := range payloads {
-		jobs <- p
-	}
-	close(jobs)
 
-	workers := m.MaxThreads
-	if workers < 1 {
-		workers = 1
+	if err := runPool(ctx, m.MaxThreads, payloads, func(payload string) {
+		m.testPayload(ctx, parsedURL, payload, baselineHealthy)
+	}); err != nil {
+		return m.results, err
 	}
 
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for payload := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testPayload(ctx, parsedURL, payload, baselineHealthy)
-				}
-			}
-		}()
-	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		if len(m.results) == 0 {
-			m.Mu.Lock()
-			detail := "No robustness payload triggered a payload-specific server error or connection crash."
-			if !baselineHealthy {
-				detail = "Baseline endpoint already returns a server error; payload-specific 5xx judging was disabled."
-			}
-			m.results = append(m.results, RobustnessFuzzingResult{
-				Target: m.Target,
-				Status: statusFromEvidence(EvidenceWeak, false),
-				Detail: formatEvidenceDetail(EvidenceWeak, detail),
-			})
-			m.Mu.Unlock()
+	if len(m.results) == 0 {
+		m.Mu.Lock()
+		detail := "No robustness payload triggered a payload-specific server error or connection crash."
+		if !baselineHealthy {
+			detail = "Baseline endpoint already returns a server error; payload-specific 5xx judging was disabled."
 		}
-		return m.results, nil
-	case <-ctx.Done():
-		<-done
-		return m.results, ctx.Err()
+		m.results = append(m.results, RobustnessFuzzingResult{
+			Target: m.Target,
+			Status: statusFromEvidence(EvidenceWeak, false),
+			Detail: formatEvidenceDetail(EvidenceWeak, detail),
+		})
+		m.Mu.Unlock()
 	}
+	return m.results, nil
 }
 
 // testPayload probes ONE parameter per request, keeping every other parameter

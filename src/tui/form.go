@@ -203,7 +203,7 @@ func (f *scanForm) view(width, height int) string {
 	focusedLabel := lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true)
 	muted := lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
 
-	lines := []string{lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86")).Render(" New scan"), ""}
+	lines := []string{paneTitleStyle.Render(" New scan"), ""}
 	for i, fld := range f.fields {
 		marker := "  "
 		lbl := labelStyle.Render(fmt.Sprintf("%-*s", 20, fld.label))

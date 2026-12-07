@@ -1,24 +1,11 @@
 package agent
 
 import (
-	"fmt"
 	"net"
 	"strings"
 
 	"fire_starter/src/scope"
 )
-
-// ExtractIPsFromTarget resolves a target string (bare IP, hostname, or URL) to
-// the IP addresses it refers to, erroring when nothing resolves. It delegates
-// to scope.ResolveIPs so every scope consumer applies identical resolution
-// and deny-on-unresolvable rules.
-func ExtractIPsFromTarget(target string) ([]string, error) {
-	ips := scope.ResolveIPs(target)
-	if len(ips) == 0 {
-		return nil, fmt.Errorf("no IP addresses could be resolved for target %q", target)
-	}
-	return ips, nil
-}
 
 // LoopbackScopeGuard returns the deny-by-default scope guard: only targets
 // resolving exclusively to loopback addresses (127.0.0.0/8, ::1) are in
@@ -48,19 +35,4 @@ func ConfigScopeGuard(cfg Config) *scope.Guard {
 	}
 	allowed = append(allowed, scope.ResolveIPs(cfg.Target)...)
 	return scope.NewGuard(allowed)
-}
-
-// LoopbackScopeAllow returns a scope predicate backed by LoopbackScopeGuard.
-// Kept for existing callers; prefer the Guard form.
-func LoopbackScopeAllow() func(target string) bool {
-	return LoopbackScopeGuard().AllowHost
-}
-
-// ConfigScopeAllow returns a scope predicate backed by ConfigScopeGuard. A
-// target is in scope only when every address it resolves to belongs to the
-// allowed set; targets that cannot be resolved at all are rejected (fail
-// closed), which also blocks DNS-rebinding style escapes where only some
-// resolved addresses are authorized.
-func ConfigScopeAllow(cfg Config) func(target string) bool {
-	return ConfigScopeGuard(cfg).AllowHost
 }

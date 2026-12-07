@@ -15,12 +15,7 @@ import (
 	"time"
 )
 
-// ThreatMonitoringResult represents the outcome of a threat monitoring test.
-type ThreatMonitoringResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type ThreatMonitoringResult = ProbeResult
 
 // ThreatMonitoringTesting encapsulates the state and logic for testing if a target has active threat monitoring.
 type ThreatMonitoringTesting struct {
@@ -93,20 +88,12 @@ func (m *ThreatMonitoringTesting) Execute(ctx context.Context) ([]ThreatMonitori
 
 	// Aggressive Burst
 	var (
-		wg           sync.WaitGroup
 		mu           sync.Mutex
 		blockedCount int
 		refusedCount int
 		timeoutCount int
 		readFailures int
 	)
-	// Derive burst concurrency from the configured thread count instead of a
-	// hardcoded 50, so a small MaxThreads cannot self-overload the target.
-	concurrency := m.MaxThreads
-	if concurrency < 1 {
-		concurrency = 1
-	}
-	sem := make(chan struct{}, concurrency)
 	payloads := []string{
 		"1' OR '1'='1",
 		"<script>alert(1)</script>",
@@ -118,62 +105,62 @@ func (m *ThreatMonitoringTesting) Execute(ctx context.Context) ([]ThreatMonitori
 		return results, err
 	}
 
-	for i := range m.burstCount {
-		wg.Add(1)
-		sem <- struct{}{} // Acquire token
-		go func(index int) {
-			defer wg.Done()
-			defer func() { <-sem }() // Release token
-
-			payload := payloads[index%len(payloads)]
-			// Merge into the existing query instead of blindly appending "/?" so a
-			// target that already carries a query string does not get a double "?".
-			u := *baseURL
-			q := u.Query()
-			q.Set("q", payload)
-			u.RawQuery = q.Encode()
-
-			req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
-			if err == nil {
-				resp, err := m.Client.Do(req)
-				if err != nil {
-					mu.Lock()
-					// Distinguish refusal/reset (possible IP-ban style blocking) from
-					// timeouts (plain overload); only refusals may attribute blocks.
-					if threatMonitorIsRefusalErr(err) {
-						refusedCount++
-					} else if threatMonitorIsTimeoutErr(err) {
-						timeoutCount++
-					}
-					mu.Unlock()
-					return
-				}
-				_, readErr := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
-				resp.Body.Close()
-				if readErr != nil {
-					// The response body could not be read; count it as a
-					// failed probe so the summary reflects partial visibility.
-					mu.Lock()
-					readFailures++
-					mu.Unlock()
-				}
-				isBlockStatus := resp.StatusCode == http.StatusUnauthorized ||
-					resp.StatusCode == http.StatusForbidden ||
-					resp.StatusCode == http.StatusNotAcceptable ||
-					resp.StatusCode == http.StatusTooManyRequests
-				// A burst response counts as blocked when it is a block-status differing
-				// from baseline, or a block-status carrying WAF markers that the
-				// baseline body itself does not contain (a static WAF-challenge page
-				// served on every request is not burst-driven blocking).
-				if isBlockStatus && (resp.StatusCode != baselineStatus || !threatMonitorContainsWAFMarker(baselineBody)) {
-					mu.Lock()
-					blockedCount++
-					mu.Unlock()
-				}
-			}
-		}(i)
+	// Derive burst concurrency from the configured thread count instead of a
+	// hardcoded 50, so a small MaxThreads cannot self-overload the target.
+	indices := make([]int, m.burstCount)
+	for i := range indices {
+		indices[i] = i
 	}
-	wg.Wait()
+	if err := runPool(ctx, m.MaxThreads, indices, func(index int) {
+		payload := payloads[index%len(payloads)]
+		// Merge into the existing query instead of blindly appending "/?" so a
+		// target that already carries a query string does not get a double "?".
+		u := *baseURL
+		q := u.Query()
+		q.Set("q", payload)
+		u.RawQuery = q.Encode()
+
+		req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
+		if err == nil {
+			resp, err := m.Client.Do(req)
+			if err != nil {
+				mu.Lock()
+				// Distinguish refusal/reset (possible IP-ban style blocking) from
+				// timeouts (plain overload); only refusals may attribute blocks.
+				if threatMonitorIsRefusalErr(err) {
+					refusedCount++
+				} else if threatMonitorIsTimeoutErr(err) {
+					timeoutCount++
+				}
+				mu.Unlock()
+				return
+			}
+			_, readErr := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
+			resp.Body.Close()
+			if readErr != nil {
+				// The response body could not be read; count it as a
+				// failed probe so the summary reflects partial visibility.
+				mu.Lock()
+				readFailures++
+				mu.Unlock()
+			}
+			isBlockStatus := resp.StatusCode == http.StatusUnauthorized ||
+				resp.StatusCode == http.StatusForbidden ||
+				resp.StatusCode == http.StatusNotAcceptable ||
+				resp.StatusCode == http.StatusTooManyRequests
+			// A burst response counts as blocked when it is a block-status differing
+			// from baseline, or a block-status carrying WAF markers that the
+			// baseline body itself does not contain (a static WAF-challenge page
+			// served on every request is not burst-driven blocking).
+			if isBlockStatus && (resp.StatusCode != baselineStatus || !threatMonitorContainsWAFMarker(baselineBody)) {
+				mu.Lock()
+				blockedCount++
+				mu.Unlock()
+			}
+		}
+	}); err != nil {
+		return results, err
+	}
 
 	// Mid-run cancellation must surface as an error, not a clean-scan row.
 	if ctxErr := ctx.Err(); ctxErr != nil {

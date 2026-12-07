@@ -69,12 +69,7 @@ func (v *OSValidator) IsVulnerable(resp *http.Response, body string, payload OSP
 	return false
 }
 
-// OSCommandInjectionResult holds the result of the OSCommandInjection module execution.
-type OSCommandInjectionResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type OSCommandInjectionResult = ProbeResult
 
 // OSCommandInjection executes the os_command_injection security technique.
 type OSCommandInjection struct {
@@ -105,11 +100,6 @@ func NewOSCommandInjection(target string) *OSCommandInjection {
 		Target:    EnsureHTTPPrefix(target),
 		Threshold: 4 * time.Second, // Default threshold
 	}
-}
-
-// SetCookies sets the Cookie header value for the requests.
-func (m *OSCommandInjection) SetCookies(cookies string) {
-	m.BaseModule.SetCookies(cookies)
 }
 
 // SetThreshold sets the time threshold for time-based detection.
@@ -307,7 +297,7 @@ func (m *OSCommandInjection) vectorBaseline(ctx context.Context, u *url.URL, vec
 	}
 	_, body, _, err := m.sendPayload(ctx, u, vector, osCanarySuffix)
 	if err != nil {
-		m.recordProbeError(fmt.Errorf("baseline for vector %s/%s: %w", vector.Type, vector.Key, err))
+		recordProbeError(&m.Mu, &m.probeErrs, fmt.Sprintf("baseline for vector %s/%s: %v", vector.Type, vector.Key, err))
 		return "", false
 	}
 	m.baselines.Store(cacheKey, body)
@@ -329,7 +319,7 @@ func (m *OSCommandInjection) testVector(ctx context.Context, u *url.URL, vector 
 
 	duration, body, resp, err := m.sendPayload(ctx, u, vector, payload.Value)
 	if err != nil {
-		m.recordProbeError(fmt.Errorf("probe %s/%s with %q: %w", vector.Type, vector.Key, payload.Value, err))
+		recordProbeError(&m.Mu, &m.probeErrs, fmt.Sprintf("probe %s/%s with %q: %v", vector.Type, vector.Key, payload.Value, err))
 		return
 	}
 
@@ -357,7 +347,7 @@ func (m *OSCommandInjection) testVector(ctx context.Context, u *url.URL, vector 
 
 		fastDuration, _, _, err := m.sendPayload(ctx, u, vector, fastValue)
 		if err != nil {
-			m.recordProbeError(fmt.Errorf("fast probe %s/%s: %w", vector.Type, vector.Key, err))
+			recordProbeError(&m.Mu, &m.probeErrs, fmt.Sprintf("fast probe %s/%s: %v", vector.Type, vector.Key, err))
 			return
 		}
 
@@ -390,7 +380,7 @@ func (m *OSCommandInjection) testVector(ctx context.Context, u *url.URL, vector 
 
 		_, verifyBody, _, err := m.sendPayload(ctx, u, vector, verifyValue)
 		if err != nil {
-			m.recordProbeError(fmt.Errorf("verify probe %s/%s: %w", vector.Type, vector.Key, err))
+			recordProbeError(&m.Mu, &m.probeErrs, fmt.Sprintf("verify probe %s/%s: %v", vector.Type, vector.Key, err))
 			return
 		}
 
@@ -412,15 +402,6 @@ func (m *OSCommandInjection) testVector(ctx context.Context, u *url.URL, vector 
 		Detail: formatEvidenceDetail(EvidenceConfirmed, detail),
 	})
 	m.Mu.Unlock()
-}
-
-func (m *OSCommandInjection) recordProbeError(err error) {
-	m.Mu.Lock()
-	defer m.Mu.Unlock()
-	// Cap the stored details so a mass transport failure cannot balloon memory.
-	if len(m.probeErrs) < 8 {
-		m.probeErrs = append(m.probeErrs, err.Error())
-	}
 }
 
 func (m *OSCommandInjection) sendPayload(ctx context.Context, u *url.URL, vector InputVector, payloadValue string) (time.Duration, string, *http.Response, error) {

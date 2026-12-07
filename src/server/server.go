@@ -103,9 +103,7 @@ type Server struct {
 // Option configures a Server at construction.
 type Option func(*Server)
 
-func WithRunner(r scanRunner) Option   { return func(s *Server) { s.runner = r } }
-func WithSelf(path string) Option      { return func(s *Server) { s.self = path } }
-func WithReportsDir(dir string) Option { return func(s *Server) { s.reportsDir = dir } }
+func WithRunner(r scanRunner) Option { return func(s *Server) { s.runner = r } }
 
 // WithMaxScans caps how many scans may run concurrently; values <= 0 keep
 // the default.
@@ -157,7 +155,7 @@ func (s *Server) StartScan(ctx context.Context, cfg agent.Config) (api.ScanSumma
 	if strings.TrimSpace(cfg.Target) == "" {
 		return api.ScanSummary{}, errNoTarget
 	}
-	cfg = withDefaults(cfg)
+	cfg = agent.NormalizeConfig(cfg)
 	normalized := matrix.HostScopeTarget(strings.TrimSpace(cfg.Target))
 
 	s.mu.Lock()
@@ -232,30 +230,6 @@ func (s *Server) StartScan(ctx context.Context, cfg agent.Config) (api.ScanSumma
 	summary := s.summaryLocked(sc, false)
 	s.mu.Unlock()
 	return summary, nil
-}
-
-// withDefaults fills unset agent config fields, mirroring agent.LoadConfig's
-// fallbacks without re-reading any file.
-func withDefaults(cfg agent.Config) agent.Config {
-	if cfg.Provider == "" {
-		cfg.Provider = "openai"
-	}
-	if cfg.Model == "" {
-		cfg.Model = "gpt-4o"
-	}
-	if cfg.MaxIters <= 0 {
-		cfg.MaxIters = 50
-	}
-	if cfg.IPWhitelist == nil {
-		cfg.IPWhitelist = make([]string, 0)
-	}
-	if cfg.TargetDomains == nil {
-		cfg.TargetDomains = make([]string, 0)
-	}
-	if cfg.Credentials == nil {
-		cfg.Credentials = make([]agent.Credential, 0)
-	}
-	return cfg
 }
 
 // applyEvent folds one worker event into the scan's state and broadcasts it.
@@ -505,7 +479,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/scans/{id}", s.handleGetScan)
 	mux.HandleFunc("POST /api/v1/scans/{id}/stop", s.handleStopScan)
 	mux.HandleFunc("DELETE /api/v1/scans/{id}", s.handleDeleteScan)
-	mux.HandleFunc("GET /api/v1/scans/{id}/kg", s.handleKG)
 	mux.HandleFunc("GET /api/v1/scans/{id}/report", s.handleReport)
 	mux.HandleFunc("GET /api/v1/scans/{id}/events", s.handleEvents)
 	if s.webHandler != nil {
@@ -533,7 +506,7 @@ func (s *Server) Handler() http.Handler {
 					w.Header().Set("Access-Control-Allow-Origin", origin)
 				}
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 				w.Header().Set("Access-Control-Max-Age", "600")
 			}
 			// Answer /api/ preflights before dispatch; browsers send OPTIONS
@@ -623,26 +596,6 @@ func writeScanErr(w http.ResponseWriter, err error) {
 	default:
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
-}
-
-func (s *Server) handleKG(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	sc := s.scans[r.PathValue("id")]
-	var kg []byte
-	if sc != nil {
-		kg = sc.lastKG
-	}
-	s.mu.Unlock()
-	if sc == nil {
-		http.Error(w, errNotFound.Error(), http.StatusNotFound)
-		return
-	}
-	if len(kg) == 0 {
-		http.Error(w, "no knowledge graph snapshot yet", http.StatusNotFound)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Write(kg)
 }
 
 func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
@@ -753,7 +706,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 
 	for _, entry := range logs {
-		if err := writeFrame(string(api.EventLog), mustJSON(entry)); err != nil {
+		name, data := eventFrame(api.WorkerEvent{Type: api.EventLog, Entry: entry})
+		if err := writeFrame(name, data); err != nil {
 			return
 		}
 	}
@@ -789,15 +743,6 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-}
-
-// mustJSON marshals v or returns "{}" on failure (never blocks the stream).
-func mustJSON(v any) []byte {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return []byte("{}")
-	}
-	return b
 }
 
 // terminalPayload renders the SSE body for a terminal event per the API

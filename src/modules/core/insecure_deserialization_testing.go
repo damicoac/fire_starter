@@ -5,17 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"sync"
 	"sync/atomic"
 	"time"
 )
 
-// InsecureDeserializationTestingResult holds the result of the InsecureDeserializationTesting module execution.
-type InsecureDeserializationTestingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type InsecureDeserializationTestingResult = ProbeResult
 
 // InsecureDeserializationTesting executes the insecure_deserialization_testing security technique.
 type InsecureDeserializationTesting struct {
@@ -71,44 +65,14 @@ func (m *InsecureDeserializationTesting) Execute(ctx context.Context) ([]Insecur
 	m.results = make([]InsecureDeserializationTestingResult, 0)
 	m.Mu.Unlock()
 
-	jobs := make(chan deserializationPayload, len(desPayloads))
-	for _, p := range desPayloads {
-		jobs <- p
+	err := runPool(ctx, m.MaxThreads, desPayloads, func(payload deserializationPayload) {
+		m.testPayload(ctx, payload)
+	})
+	m.appendInconclusiveIfAllProbesFailed()
+	if err != nil {
+		return m.results, err
 	}
-	close(jobs)
-
-	var wg sync.WaitGroup
-
-	for range m.MaxThreads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for payload := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testPayload(ctx, payload)
-				}
-			}
-		}()
-	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		m.appendInconclusiveIfAllProbesFailed()
-		return m.results, nil
-	case <-ctx.Done():
-		<-done
-		m.appendInconclusiveIfAllProbesFailed()
-		return m.results, ctx.Err()
-	}
+	return m.results, nil
 }
 
 // appendInconclusiveIfAllProbesFailed emits an inconclusive summary row when
@@ -120,14 +84,9 @@ func (m *InsecureDeserializationTesting) appendInconclusiveIfAllProbesFailed() {
 	if len(m.results) > 0 {
 		return
 	}
-	attempted := atomic.LoadInt64(&m.attemptedProbes)
-	if attempted > 0 && atomic.LoadInt64(&m.failedProbes) >= attempted {
-		m.results = append(m.results, InsecureDeserializationTestingResult{
-			Target: m.Target,
-			Status: statusFromEvidence(EvidenceWeak, false),
-			Detail: formatEvidenceDetail(EvidenceWeak, "All deserialization probes failed with transport errors or HTTP error responses; target reachability could not be established."),
-		})
-	}
+	appendAllProbesFailedRow(&m.results, m.Target,
+		formatEvidenceDetail(EvidenceWeak, "All deserialization probes failed with transport errors or HTTP error responses; target reachability could not be established."),
+		atomic.LoadInt64(&m.attemptedProbes), atomic.LoadInt64(&m.failedProbes))
 }
 
 func (m *InsecureDeserializationTesting) testPayload(ctx context.Context, p deserializationPayload) {
@@ -205,18 +164,5 @@ func (m *InsecureDeserializationTesting) testPayload(ctx context.Context, p dese
 }
 
 func init() {
-	RegisterModule("insecure_deserialization_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting InsecureDeserializationTesting on: %s", target))
-
-		tester := NewInsecureDeserializationTesting(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("insecure_deserialization_testing", "InsecureDeserializationTesting", NewInsecureDeserializationTesting)
 }

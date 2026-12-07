@@ -2,7 +2,7 @@
 // pills, sortable-receive table (pre-sorted by getAllFindings), detail pane.
 
 import { getState, setState, getAllFindings, getSeverityCounts } from '/js/state.js';
-import { escapeHTML, severityLabel, severityColorVar, statusColorVar } from '/js/format.js';
+import { escapeHTML, severityColorVar, badgeHTML, severityBadgeHTML, statusBadgeHTML } from '/js/format.js';
 
 const STATUS_PILLS = [
   ['', 'all'],
@@ -13,25 +13,10 @@ const STATUS_PILLS = [
 ];
 const SEVERITY_SUMMARY_ORDER = ['critical', 'high', 'medium', 'low', 'informational'];
 
-// TUI badgeTextForeground: these bright ANSI fills render #000 text.
-const BRIGHT_FILLS = new Set(['--green', '--orange', '--yellow', '--yellow-bright', '--gray-light', '--cyan', '--chat-blue', '--pink']);
-
 let refs = null;
 let curRows = [];      // rows backing the current table render (click lookup)
 let curSelected = null; // row object behind the current detail pane
 let lastSelectedKey = ''; // scroll-into-view only when the selection moves
-
-function badgeHTML(colorVar, label) {
-  const dark = BRIGHT_FILLS.has(colorVar);
-  return `<span class="badge${dark ? ' b-dark' : ''}" style="background:var(${colorVar})">${escapeHTML(label)}</span>`;
-}
-function severityBadgeHTML(sev) {
-  return badgeHTML(severityColorVar(sev), severityLabel(sev));
-}
-function statusBadgeHTML(status) {
-  const label = String(status || '').trim().toLowerCase();
-  return badgeHTML(statusColorVar(label), label);
-}
 
 function rowKey(f) {
   return f.target + '\u0000' + f.finding;

@@ -6,16 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 )
 
-// SAMLAssertionTestingResult holds the result of the SAMLAssertionTesting module execution.
-type SAMLAssertionTestingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type SAMLAssertionTestingResult = ProbeResult
 
 // SAMLAssertionTesting executes the saml_assertion_testing security technique.
 type SAMLAssertionTesting struct {
@@ -116,48 +110,19 @@ func (m *SAMLAssertionTesting) Execute(ctx context.Context) ([]SAMLAssertionTest
 		return m.results, nil
 	}
 
-	jobs := make(chan string, len(samlPayloads))
-	for _, p := range samlPayloads {
-		jobs <- p
-	}
-	close(jobs)
-
-	var wg sync.WaitGroup
 	attempted, failed := 0, 0
 
-	for range m.MaxThreads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for payload := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.Mu.Lock()
-					attempted++
-					m.Mu.Unlock()
-					if !m.testPayload(ctx, payload, baseline) {
-						m.Mu.Lock()
-						failed++
-						m.Mu.Unlock()
-					}
-				}
-			}
-		}()
-	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-ctx.Done():
-		<-done
-		return m.results, ctx.Err()
+	if err := runPool(ctx, m.MaxThreads, samlPayloads, func(payload string) {
+		m.Mu.Lock()
+		attempted++
+		m.Mu.Unlock()
+		if !m.testPayload(ctx, payload, baseline) {
+			m.Mu.Lock()
+			failed++
+			m.Mu.Unlock()
+		}
+	}); err != nil {
+		return m.results, err
 	}
 
 	if attempted > 0 && failed >= attempted {
@@ -286,18 +251,5 @@ func (m *SAMLAssertionTesting) testPayload(ctx context.Context, payload string, 
 }
 
 func init() {
-	RegisterModule("saml_assertion_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting SAMLAssertionTesting on: %s", target))
-
-		tester := NewSAMLAssertionTesting(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("saml_assertion_testing", "SAMLAssertionTesting", NewSAMLAssertionTesting)
 }

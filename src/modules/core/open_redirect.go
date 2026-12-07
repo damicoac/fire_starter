@@ -8,17 +8,11 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 )
 
-type OpenRedirectResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
-
+type OpenRedirectResult = ProbeResult
 type OpenRedirect struct {
 	BaseModule
 	Target  string
@@ -61,37 +55,19 @@ func (m *OpenRedirect) Execute(ctx context.Context) ([]OpenRedirectResult, error
 		return m.results, err
 	}
 
-	var wg sync.WaitGroup
-	jobs := make(chan string, len(endpoints))
-	for _, ep := range endpoints {
-		jobs <- ep
-	}
-	close(jobs)
-
 	var probeSuccesses, probeFailures int64
 
-	for i := 0; i < m.MaxThreads; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for ep := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					for _, p := range payloads {
-						if err := m.testRedirect(ctx, base, ep, p); err != nil {
-							atomic.AddInt64(&probeFailures, 1)
-						} else {
-							atomic.AddInt64(&probeSuccesses, 1)
-						}
-					}
-				}
+	if err := runPool(ctx, m.MaxThreads, endpoints, func(ep string) {
+		for _, p := range payloads {
+			if err := m.testRedirect(ctx, base, ep, p); err != nil {
+				atomic.AddInt64(&probeFailures, 1)
+			} else {
+				atomic.AddInt64(&probeSuccesses, 1)
 			}
-		}()
+		}
+	}); err != nil {
+		return m.results, err
 	}
-
-	wg.Wait()
 
 	// A run where every probe failed on transport errors must not look like a
 	// clean scan; surface an inconclusive summary instead.
@@ -115,13 +91,7 @@ func (m *OpenRedirect) testRedirect(ctx context.Context, base *url.URL, endpoint
 	}
 
 	// Disable automatic redirects
-	client := &http.Client{
-		Timeout:   10 * time.Second,
-		Transport: getDefaultTransport(),
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := NewHTTPClientNoRedirect(10 * time.Second)
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -221,15 +191,5 @@ func openRedirectCanonicalHost(host string) string {
 }
 
 func init() {
-	RegisterModule("open_redirect_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting OpenRedirect on: %s", target))
-		tester := NewOpenRedirect(target)
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("open_redirect_testing", "OpenRedirect", NewOpenRedirect)
 }

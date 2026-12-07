@@ -23,7 +23,6 @@ export class ApiError extends Error {
 export class ApiClient {
   constructor() {
     this.baseURL = sessionStorage.getItem(BASE_KEY) || '';
-    this.onAuthError = null; // set by app.js: (status) => void
   }
 
   setBaseURL(url) {
@@ -49,11 +48,6 @@ export class ApiClient {
       });
     } catch (e) {
       throw new ApiError(0, { error: 'connection failed: ' + (e && e.message ? e.message : e) });
-    }
-    if (resp.status === 401 || resp.status === 403) {
-      const err = new ApiError(resp.status, await safeJSON(resp));
-      if (this.onAuthError) this.onAuthError(resp.status);
-      throw err;
     }
     if (!resp.ok) throw new ApiError(resp.status, await safeJSON(resp));
     if (resp.status === 204) return null;
@@ -82,13 +76,7 @@ export class ApiClient {
       throw new ApiError(0, { error: 'connection failed: ' + (e && e.message ? e.message : e) });
     }
     if (resp.status === 201) return resp.json();
-    const body = await safeJSON(resp);
-    if (resp.status === 401 || resp.status === 403) {
-      const err = new ApiError(resp.status, body);
-      if (this.onAuthError) this.onAuthError(resp.status);
-      throw err;
-    }
-    throw new ApiError(resp.status, body); // 400 {error} · 409 {error, existing_id} · 503 {error}
+    throw new ApiError(resp.status, await safeJSON(resp)); // 400 {error} · 409 {error, existing_id} · 503 {error}
   }
 
   async stopScan(id) {
@@ -99,15 +87,6 @@ export class ApiClient {
     await this.#fetchJSON('DELETE', `/api/v1/scans/${encodeURIComponent(id)}`);
   }
 
-  async getKG(id) {
-    try {
-      return await this.#fetchJSON('GET', `/api/v1/scans/${encodeURIComponent(id)}/kg`);
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 404) return null;
-      throw e;
-    }
-  }
-
   async getReport(id) {
     let resp;
     try {
@@ -116,11 +95,6 @@ export class ApiClient {
       });
     } catch (e) {
       return { ready: false };
-    }
-    if (resp.status === 401 || resp.status === 403) {
-      const err = new ApiError(resp.status, await safeJSON(resp));
-      if (this.onAuthError) this.onAuthError(resp.status);
-      throw err;
     }
     if (resp.status === 404) return { ready: false };
     if (!resp.ok) return { ready: false };
@@ -135,7 +109,6 @@ export class ApiClient {
    *   onFinished(gen, report) — {report}
    *   onError(gen, error)     — {error}
    *   onStopped(gen)          — {}
-   *   onAuthError(status)     — 401/403; reconnect stops
    *   onTerminalError(msg)    — 404 (scan gone); reconnect stops
    * Returns stop() which aborts the current connection. Reconnects use
    * exponential backoff (1s doubling to a 30s cap, reset to 1s after any
@@ -160,11 +133,6 @@ export class ApiClient {
           if (stopped || ctrl.signal.aborted) return;
           await sleepBackoff();
           continue;
-        }
-        if (resp.status === 401 || resp.status === 403) {
-          if (resp.body) resp.body.cancel().catch(() => {});
-          if (handlers.onAuthError) handlers.onAuthError(resp.status);
-          return;
         }
         if (resp.status === 404) {
           if (resp.body) resp.body.cancel().catch(() => {});

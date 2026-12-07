@@ -3,7 +3,8 @@
 // filter state so toggling `v` preserves everything.
 
 import { getState, setState, getSortedTargets, getTargetVulns, SITEMAP_FILTERS } from '/js/state.js';
-import { escapeHTML } from '/js/format.js';
+import { escapeHTML, severityLabel, statusBand } from '/js/format.js';
+import { filterMatches, joinSitePath, sortedChildren } from '/js/sitemap-shared.js';
 import { mountNetworkMap } from '/js/netmap.js';
 
 const NO_DATA_EMPTY = 'No site map data discovered yet.';
@@ -14,26 +15,12 @@ let prevSig = '';
 let prevGraphSig = '';
 let prevTreeKg = null; // snapshot identity for the tree cheap-path signature
 
-// ── helpers (ports of src/tui/sitemap.go) ─────────────────────────────────
+// ── helpers (ports of src/tui/sitemap.go; tree utils shared via
+//    /js/sitemap-shared.js with the netmap engine) ──────────────────────────
 
-function joinSitePath(parent, segment) {
-  return parent === '/' ? '/' + segment : parent + '/' + segment;
-}
-
-/** true when the filter hides a node with this status (structural 0 never). */
-function filterMatches(filter, statusCode) {
-  switch (filter) {
-    case 'no3xx': return statusCode >= 300 && statusCode < 400;
-    case 'no4xx': return statusCode >= 400;
-    default: return false;
-  }
-}
-
+/** status-tag CSS class for a node's HTTP status band (styles.css .st0–.st4). */
 function statusClass(statusCode) {
-  if (statusCode >= 200 && statusCode < 300) return 'st2';
-  if (statusCode >= 300 && statusCode < 400) return 'st3';
-  if (statusCode >= 400) return 'st4';
-  return 'st0';
+  return 'st' + statusBand(statusCode);
 }
 
 function siteMapOf(target) {
@@ -50,18 +37,13 @@ function flattenRows(root, collapsedSet, filter) {
     const expanded = expandable && !collapsedSet.has(fullPath);
     rows.push({ fullPath, node, depth, expandable, expanded });
     if (!expanded) return;
-    for (const child of children) {
+    for (const [, child] of children) {
       if (filterMatches(filter, child.status_code || 0)) continue;
       walk(child, joinSitePath(fullPath, child.path), depth + 1);
     }
   };
   walk(root, '/', 0);
   return rows;
-}
-
-function sortedChildren(node) {
-  if (!node.children) return [];
-  return Object.values(node.children).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
 /** Locate a node by absolute path (e.g. "/api/users"). */
@@ -334,7 +316,7 @@ function renderGraph(body, s, targets, target, idx) {
     selectedHost: s.selectedNodeHost,
     selectedPath: s.selectedNodePath,
     layout: s.sitemapGraphLayout,
-    vulnRecords: s.kg && Array.isArray(s.kg.vulnerability_records) ? s.kg.vulnerability_records : [],
+    kg: s.kg || null,
     fitRequested: prevGraphSig === '',
   };
 
@@ -438,7 +420,7 @@ function renderTree(body, s, target) {
 function countVisible(row, filter) {
   let n = 0;
   const walk = (node) => {
-    for (const child of sortedChildren(node)) {
+    for (const [, child] of sortedChildren(node)) {
       if (filterMatches(filter, child.status_code || 0)) continue;
       n++;
       walk(child);
@@ -501,11 +483,10 @@ function renderDetail(body, s) {
       ? `<div class="f-muted">None</div>`
       : `<ul>${vulns.map((v) => v.candidate
           ? `<li class="vuln-line"><span class="badge b-gray b-dark">candidate</span> ${escapeHTML(v.summary)}</li>`
-          : `<li class="vuln-line"><span class="badge ${statusBadgeClass(v.Status)}">${escapeHTML(statusLabel(v.Status))}</span> <span class="badge ${sevBadgeClass(v.Severity)}">${escapeHTML(sevLabel(v.Severity))}</span> ${escapeHTML(v.Finding)}</li>`).join('')}</ul>`);
+          : `<li class="vuln-line"><span class="badge ${statusBadgeClass(v.Status)}">${escapeHTML(statusLabel(v.Status))}</span> <span class="badge ${sevBadgeClass(v.Severity)}">${escapeHTML(severityLabel(v.Severity))}</span> ${escapeHTML(v.Finding)}</li>`).join('')}</ul>`);
 }
 
 function statusLabel(s) { return String(s || '').trim().toLowerCase() || '?'; }
-function sevLabel(s) { return String(s || '').trim().toLowerCase() || '?'; }
 function statusBadgeClass(s) {
   switch (statusLabel(s)) {
     case 'confirmed': return 'b-green b-dark';
@@ -515,7 +496,7 @@ function statusBadgeClass(s) {
   }
 }
 function sevBadgeClass(s) {
-  switch (sevLabel(s)) {
+  switch (severityLabel(s)) {
     case 'critical': return 'b-red';
     case 'high': return 'b-odeep';
     case 'medium': return 'b-ybright b-dark';

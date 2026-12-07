@@ -5,16 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 )
 
-// CloudStorageFuzzingResult holds the result of the CloudStorageFuzzing module execution.
-type CloudStorageFuzzingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type CloudStorageFuzzingResult = ProbeResult
 
 // CloudStorageFuzzing executes the cloud_storage_fuzzing security technique.
 type CloudStorageFuzzing struct {
@@ -73,53 +67,24 @@ func (m *CloudStorageFuzzing) Execute(ctx context.Context) ([]CloudStorageFuzzin
 		probes = append(probes, storageProbesFor(baseName+p)...)
 	}
 
-	jobs := make(chan storageProbe, len(probes))
-	for _, probe := range probes {
-		jobs <- probe
-	}
-	close(jobs)
-
-	var wg sync.WaitGroup
-
-	for range m.MaxThreads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for probe := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testProbe(ctx, probe)
-				}
-			}
-		}()
+	if err := runPool(ctx, m.MaxThreads, probes, func(probe storageProbe) {
+		m.testProbe(ctx, probe)
+	}); err != nil {
+		return m.results, err
 	}
 
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		if len(m.results) == 0 && ctx.Err() == nil {
-			detail := "No publicly readable cloud storage buckets identified and no bucket states could be classified on tested S3, GCS, and Azure endpoints."
-			if m.probeFailures > 0 && m.lastProbeErr != nil {
-				detail = fmt.Sprintf("Cloud storage probes failed: %v", m.lastProbeErr)
-			}
-			m.results = append(m.results, CloudStorageFuzzingResult{
-				Target: m.Target,
-				Status: statusFromEvidence(EvidenceWeak, false),
-				Detail: detail,
-			})
+	if len(m.results) == 0 && ctx.Err() == nil {
+		detail := "No publicly readable cloud storage buckets identified and no bucket states could be classified on tested S3, GCS, and Azure endpoints."
+		if m.probeFailures > 0 && m.lastProbeErr != nil {
+			detail = fmt.Sprintf("Cloud storage probes failed: %v", m.lastProbeErr)
 		}
-		return m.results, nil
-	case <-ctx.Done():
-		<-done
-		return m.results, ctx.Err()
+		m.results = append(m.results, CloudStorageFuzzingResult{
+			Target: m.Target,
+			Status: statusFromEvidence(EvidenceWeak, false),
+			Detail: detail,
+		})
 	}
+	return m.results, nil
 }
 
 // recordProbeFailure tracks a probe that could not complete so an
@@ -214,18 +179,5 @@ func (m *CloudStorageFuzzing) testProbe(ctx context.Context, probe storageProbe)
 }
 
 func init() {
-	RegisterModule("cloud_storage_fuzzing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting CloudStorageFuzzing on: %s", target))
-
-		tester := NewCloudStorageFuzzing(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("cloud_storage_fuzzing", "CloudStorageFuzzing", NewCloudStorageFuzzing)
 }

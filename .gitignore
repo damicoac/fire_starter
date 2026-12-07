@@ -11,3 +11,4 @@ tmp_core_check/
 .gemini/
 operation/*.local*.json
 /reports/
+/.fire_starter_api_token

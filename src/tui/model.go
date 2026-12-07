@@ -26,19 +26,33 @@ type LogMsg struct {
 	Entry LogEntry
 }
 
-// maxLogEntries caps both the stashed log history and the wrapped lines the
-// viewport keeps, so a long replay cannot grow memory unboundedly.
+// maxLogEntries caps the stashed log history, the wrapped lines the viewport
+// keeps, and the visible ring, so a long replay cannot grow memory
+// unboundedly.
 const maxLogEntries = 2000
+
+// rotateAppend appends v to s, rotating out the oldest element once s
+// reaches limit. appendLog (allLogs) and appendVisibleLog (visibleLogs)
+// share it.
+func rotateAppend[T any](s []T, v T, limit int) []T {
+	if len(s) >= limit {
+		copy(s, s[1:])
+		s[len(s)-1] = v
+		return s
+	}
+	return append(s, v)
+}
 
 // appendLog appends an entry to allLogs, rotating out the oldest entry past
 // the cap.
 func (m *Model) appendLog(entry LogEntry) {
-	if len(m.allLogs) >= maxLogEntries {
-		copy(m.allLogs, m.allLogs[1:])
-		m.allLogs[len(m.allLogs)-1] = entry
-		return
-	}
-	m.allLogs = append(m.allLogs, entry)
+	m.allLogs = rotateAppend(m.allLogs, entry, maxLogEntries)
+}
+
+// appendVisibleLog appends a wrapped line to visibleLogs, rotating out the
+// oldest line past the cap (the same ring appendLog applies to allLogs).
+func (m *Model) appendVisibleLog(line string) {
+	m.visibleLogs = rotateAppend(m.visibleLogs, line, maxLogEntries)
 }
 
 type AgentFinishedMsg struct {
@@ -114,6 +128,7 @@ type Model struct {
 	allLogs              []LogEntry
 	visibleLogs          []string
 	kgTargets            []KGTarget
+	findingRows          []findingRow // cached collectFindings(kgTargets); see refreshFindingRows
 	contentHeight        int
 	ready                bool
 	finished             bool
@@ -139,15 +154,9 @@ func newBaseModel() Model {
 	s.Spinner = spinner.Dot
 	s.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
 
-	l := list.New(nil, targetItemDelegate{}, 20, 10)
-	l.SetShowStatusBar(false)  // counts live in the top bar
-	l.SetShowPagination(false) // the +1 pagination row breaks the height budget
-	l.SetShowTitle(false)
-	l.SetShowHelp(false)
-
 	return Model{
 		spinner:            s,
-		targetsList:        l,
+		targetsList:        newBareList(rowItemDelegate{row: targetListRow}),
 		findingsTable:      newFindingsTable(80),
 		site:               newSiteTree(nil, 0),
 		help:               help.New(),
@@ -157,13 +166,10 @@ func newBaseModel() Model {
 		visibleLogs:        make([]string, 0),
 		activeLogFilter:    LogCategoryGeneral,
 		collapsedSummaries: true,
-		scansList:          newScansList(),
+		scansList:          newBareList(rowItemDelegate{row: scanListRow}),
 		streamCh:           make(chan tea.Msg, 64),
 	}
 }
-
-// InitialModel returns the model without an API client (not connected).
-func InitialModel() Model { return NewAppModel(nil) }
 
 // NewAppModel builds the workbench model bound to an API client. A nil
 // client means "not connected": scans commands degrade to hints.
@@ -258,19 +264,20 @@ func phaseBreakdown(targets []KGTarget) string {
 	return strings.Join(parts, " ")
 }
 
-// severityCounts tallies vulnerability records by normalized severity.
-func severityCounts(targets []KGTarget) map[string]int {
+// severityCounts tallies finding rows by normalized severity.
+func severityCounts(rows []findingRow) map[string]int {
 	counts := make(map[string]int)
-	for _, f := range collectFindings(targets) {
-		counts[severityLabel(f.Severity)]++
+	for _, f := range rows {
+		counts[normalizeLabel(f.Severity)]++
 	}
 	return counts
 }
 
 // severityBadgesSummary renders severity count badges, or a muted zero
-// placeholder when there are no findings.
-func severityBadgesSummary(targets []KGTarget) string {
-	counts := severityCounts(targets)
+// placeholder when there are no findings. rows is the model's cached
+// flattened finding rows (see refreshFindingRows).
+func severityBadgesSummary(rows []findingRow) string {
+	counts := severityCounts(rows)
 	parts := make([]string, 0, len(severityRank))
 	total := 0
 	for _, sev := range []string{"critical", "high", "medium", "low", "informational"} {
@@ -540,13 +547,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) []tea.Cmd {
 		m.scansList, cmd = m.scansList.Update(msg)
 		cmds = append(cmds, cmd)
 
-	case tabLogs:
-		switch msg.String() {
-		case "up", "k":
-			m.logsViewport.LineUp(1)
-		case "down", "j":
-			m.logsViewport.LineDown(1)
-		}
+	case tabLogs, tabReport:
+		m.handleScrollKey(msg.String())
 
 	case tabTargets:
 		if msg.String() == "m" {
@@ -560,10 +562,6 @@ func (m *Model) handleKey(msg tea.KeyMsg) []tea.Cmd {
 
 	case tabSitemap:
 		switch msg.String() {
-		case "up", "k":
-			m.site.move(-1)
-		case "down", "j":
-			m.site.move(1)
 		case "space", "l", "right", "enter":
 			m.site.toggleExpand()
 		case "h", "left":
@@ -573,7 +571,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) []tea.Cmd {
 		case "x":
 			m.site.cycleFilter()
 		default:
-			return cmds
+			if !m.handleScrollKey(msg.String()) {
+				return cmds
+			}
 		}
 		m.syncNodeDetail()
 
@@ -587,16 +587,43 @@ func (m *Model) handleKey(msg tea.KeyMsg) []tea.Cmd {
 		m.findingsTable, cmd = m.findingsTable.Update(msg)
 		cmds = append(cmds, cmd)
 		m.syncFindingsDetail()
-
-	case tabReport:
-		switch msg.String() {
-		case "up", "k":
-			m.reportViewport.LineUp(1)
-		case "down", "j":
-			m.reportViewport.LineDown(1)
-		}
 	}
 	return cmds
+}
+
+// handleScrollKey applies up/down/k/j to the active tab's scroller: the logs
+// and report viewports and the sitemap tree. It reports whether the key was
+// consumed; list- and table-driven tabs (Scans/Targets/Findings) route
+// those keys through bubbles Update instead.
+func (m *Model) handleScrollKey(key string) bool {
+	step := 0
+	switch key {
+	case "up", "k":
+		step = -1
+	case "down", "j":
+		step = 1
+	default:
+		return false
+	}
+	switch m.activeTab {
+	case tabLogs:
+		if step < 0 {
+			m.logsViewport.LineUp(1)
+		} else {
+			m.logsViewport.LineDown(1)
+		}
+	case tabSitemap:
+		m.site.move(step)
+	case tabReport:
+		if step < 0 {
+			m.reportViewport.LineUp(1)
+		} else {
+			m.reportViewport.LineDown(1)
+		}
+	default:
+		return false
+	}
+	return true
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -622,6 +649,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.allLogs = make([]LogEntry, 0)
 		m.visibleLogs = nil
 		m.kgTargets = nil
+		m.findingRows = nil
 		m.site = newSiteTree(nil, m.site.width)
 		if cmd := m.targetsList.SetItems(nil); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -634,12 +662,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// The events up to the next pollTickMsg are a replay: LogMsg takes
 		// the O(n) batch path (stash only) and pollTickMsg refreshes once.
 		m.replaying = true
+		// refreshTab re-syncs only the active pane (logs/report refresh
+		// included); the hidden viewports re-sync on their next setTab.
 		if m.ready {
-			m.refreshLogs(false)
-			cmds = append(cmds, m.refreshReportCmd())
-			m.syncInspector()
-			m.syncNodeDetail()
-			m.syncFindingsDetail()
+			cmds = append(cmds, m.refreshTab()...)
 		}
 
 	case LogMsg:
@@ -668,17 +694,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		// Incremental append: wrap only the new entry rather than re-wrapping
 		// all historical logs.
-		if len(m.visibleLogs) == 1 && m.visibleLogs[0] == mutedStyle.Render("No log entries for the current filter yet.") {
+		if len(m.visibleLogs) == 1 && m.visibleLogs[0] == noLogEntriesSentinel() {
 			m.visibleLogs = nil
 		}
-		formatted := formatLogText(msg.Entry, m.collapsedSummaries)
-		wrapped := wrapLogLine(formatted, m.logsViewport.Width)
-		if len(m.visibleLogs) >= maxLogEntries {
-			copy(m.visibleLogs, m.visibleLogs[1:])
-			m.visibleLogs[len(m.visibleLogs)-1] = wrapped
-		} else {
-			m.visibleLogs = append(m.visibleLogs, wrapped)
-		}
+		wrapped := wrapLogLine(formatLogText(msg.Entry, m.collapsedSummaries), m.logsViewport.Width)
+		m.appendVisibleLog(wrapped)
 		m.logsViewport.SetContent(strings.Join(m.visibleLogs, "\n"))
 		m.logsViewport.GotoBottom()
 
@@ -705,10 +725,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if row, ok := m.site.selectedRow(); ok {
 			prevPath = row.fullPath
 		}
-		m.site.targets = m.kgTargets
-		if m.site.targetIdx >= len(m.kgTargets) {
-			m.site.targetIdx = 0
-		}
+		m.site.setTargets(m.kgTargets)
 		m.site.cursor = 0
 		for i, r := range m.site.flatten() {
 			if r.fullPath == prevPath {
@@ -717,10 +734,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+		// One flatten+sort per snapshot: recompute the cached rows, feed the
+		// table, then let refreshTab re-render only the active pane (the
+		// hidden viewports re-sync on their next setTab). The Report tab's
+		// glamour re-render is deliberately not re-issued here — report
+		// content does not change on KG frames.
+		m.refreshFindingRows()
 		m.findingsTable.SetRows(m.findingsRows())
-		m.syncInspector()
-		m.syncNodeDetail()
-		m.syncFindingsDetail()
 		m.refreshTab()
 
 	case AgentFinishedMsg:
@@ -946,7 +966,7 @@ func (m Model) topBarView() string {
 		conn,
 		elapsed,
 		targets,
-		severityBadgesSummary(m.kgTargets),
+		severityBadgesSummary(m.findingRows),
 	}, " "+sep+" ")
 	// Two always-visible lines: the summary on top and the phase breakdown
 	// alone below, so phases are never truncated away.
@@ -999,7 +1019,7 @@ func (m Model) logsPaneView() string {
 	if m.collapsedSummaries {
 		groupState = "grouped"
 	}
-	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86")).Render(
+	title := paneTitleStyle.Render(
 		truncateEllipsis(fmt.Sprintf(" Execution Log — filter: %s · %s", m.logFilterLabel(), groupState), m.logsViewport.Width))
 	scrollStr := fmt.Sprintf(" %3.0f%% ", m.logsViewport.ScrollPercent()*100)
 	if m.logsViewport.TotalLineCount() <= m.logsViewport.Height {
@@ -1053,7 +1073,7 @@ func (m Model) tabContentView() string {
 
 	case tabFindings:
 		tableBody := lipgloss.JoinVertical(lipgloss.Left,
-			truncateEllipsis(findingsHeader(m.kgTargets, m.findingsStatusFilter), max(1, m.width-4)),
+			truncateEllipsis(findingsHeader(m.findingRows, m.findingsStatusFilter), max(1, m.width-4)),
 			m.findingsTable.View(),
 		)
 		return lipgloss.JoinVertical(lipgloss.Left,

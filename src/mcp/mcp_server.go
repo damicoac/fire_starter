@@ -63,6 +63,17 @@ func (s *MCPServer) RegisterTool(desc ToolDescriptor, handler ToolHandler) {
 	}
 }
 
+// kgFallbackVulns builds the DB-uninitialized vulnerability fallback from
+// Knowledge Graph state: with a configured KG the pre-collected slice is
+// returned as-is (nil when no matching target exists), without one the
+// fallback is an empty list.
+func (s *MCPServer) kgFallbackVulns(kgVulns []string) map[string]interface{} {
+	if s.kg == nil {
+		return map[string]interface{}{"vulnerabilities": []interface{}{}}
+	}
+	return map[string]interface{}{"vulnerabilities": kgVulns}
+}
+
 func (s *MCPServer) registerBuiltinTools() {
 	// Every registry tool advertises the same argument shape (ip, url,
 	// session_id, payload) — the exact keys the execute handler consumes — so
@@ -137,14 +148,13 @@ func (s *MCPServer) registerBuiltinTools() {
 					log.Warnf("vulnerability query for target %q failed: %v", targetFilter, err)
 					return nil, err
 				}
+				var kgVulns []string
 				if s.kg != nil {
-					var kgVulns []string
 					if t, ok := s.kg.GetTarget(targetFilter); ok {
 						kgVulns = append(kgVulns, t.Vulnerabilities...)
 					}
-					return map[string]interface{}{"vulnerabilities": kgVulns}, nil
 				}
-				return map[string]interface{}{"vulnerabilities": []interface{}{}}, nil
+				return s.kgFallbackVulns(kgVulns), nil
 			}
 			return map[string]interface{}{"vulnerabilities": matrix.FilterResolvedVulnerabilities(agent.DedupVulnerabilitiesDeterministic(vulns))}, nil
 		}
@@ -155,14 +165,13 @@ func (s *MCPServer) registerBuiltinTools() {
 				log.Warnf("vulnerability query failed: %v", err)
 				return nil, err
 			}
+			var kgVulns []string
 			if s.kg != nil {
-				var kgVulns []string
 				for _, t := range s.kg.GetTargetsSnapshot() {
 					kgVulns = append(kgVulns, t.Vulnerabilities...)
 				}
-				return map[string]interface{}{"vulnerabilities": kgVulns}, nil
 			}
-			return map[string]interface{}{"vulnerabilities": []interface{}{}}, nil
+			return s.kgFallbackVulns(kgVulns), nil
 		}
 		return map[string]interface{}{"vulnerabilities": matrix.FilterResolvedVulnerabilities(agent.DedupVulnerabilitiesDeterministic(vulns))}, nil
 	})

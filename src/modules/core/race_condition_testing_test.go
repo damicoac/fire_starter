@@ -338,7 +338,9 @@ func TestRaceConditionTesting_Execute_CrawlFallbackFindsCouponForm(t *testing.T)
 	if !ok {
 		t.Fatal("race_condition_testing is not registered")
 	}
-	module, err := factory(map[string]any{"target": srv.URL}, func(string) {})
+	// url and target both set, mirroring the executor's cross-population
+	// (the factory no longer re-nests target into url).
+	module, err := factory(map[string]any{"url": srv.URL, "target": srv.URL}, func(string) {})
 	if err != nil {
 		t.Fatalf("factory(race_condition_testing) failed: %v", err)
 	}

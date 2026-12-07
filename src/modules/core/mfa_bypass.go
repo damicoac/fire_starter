@@ -1,22 +1,14 @@
 package core
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"strings"
-	"sync"
 	"time"
 )
 
-type MFABypassResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
-
+type MFABypassResult = ProbeResult
 type MFABypass struct {
 	BaseModule
 	Target  string
@@ -51,31 +43,14 @@ func (m *MFABypass) Execute(ctx context.Context) ([]MFABypassResult, error) {
 		`{}`,
 	}
 
-	var wg sync.WaitGroup
-	jobs := make(chan string, len(endpoints))
-	for _, ep := range endpoints {
-		jobs <- ep
-	}
-	close(jobs)
-
-	for i := 0; i < m.MaxThreads; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for ep := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					for _, p := range payloads {
-						m.testMFA(ctx, ep, p)
-					}
-				}
-			}
-		}()
+	if err := runPool(ctx, m.MaxThreads, endpoints, func(ep string) {
+		for _, p := range payloads {
+			m.testMFA(ctx, ep, p)
+		}
+	}); err != nil {
+		return m.results, err
 	}
 
-	wg.Wait()
 	if len(m.results) == 0 {
 		m.Mu.Lock()
 		m.results = append(m.results, MFABypassResult{
@@ -126,32 +101,10 @@ func mfaErrorVeto(v any) bool {
 	}
 }
 
-// postJSON sends one JSON POST and returns the request (for PoC recording),
-// the response body, and the status code.
-func (m *MFABypass) postJSON(ctx context.Context, url, payload string) (*http.Request, []byte, int, bool) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewBufferString(payload))
-	if err != nil {
-		return nil, nil, 0, false
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := m.Client.Do(req)
-	if err != nil {
-		return nil, nil, 0, false
-	}
-	defer resp.Body.Close()
-
-	body, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
-	if err != nil {
-		return nil, nil, 0, false
-	}
-	return req, body, resp.StatusCode, true
-}
-
 func (m *MFABypass) testMFA(ctx context.Context, endpoint, payload string) {
 	testURL := m.Target + endpoint
 
-	probeReq, probeBody, probeStatus, ok := m.postJSON(ctx, testURL, payload)
+	probeReq, probeBody, probeStatus, ok := m.PostJSON(ctx, testURL, json.RawMessage(payload))
 	if !ok {
 		return
 	}
@@ -163,7 +116,7 @@ func (m *MFABypass) testMFA(ctx context.Context, endpoint, payload string) {
 	// must fail where the probe payload succeeded. An endpoint that answers
 	// identically to every request (echo/error pages) cannot demonstrate a
 	// bypass.
-	_, controlBody, controlStatus, ok := m.postJSON(ctx, testURL, `{"code": "__firestarter_invalid_code__"}`)
+	_, controlBody, controlStatus, ok := m.PostJSON(ctx, testURL, json.RawMessage(`{"code": "__firestarter_invalid_code__"}`))
 	if !ok {
 		return
 	}
@@ -188,15 +141,5 @@ func (m *MFABypass) testMFA(ctx context.Context, endpoint, payload string) {
 }
 
 func init() {
-	RegisterModule("mfa_bypass_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting MFABypass on: %s", target))
-		tester := NewMFABypass(target)
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("mfa_bypass_testing", "MFABypass", NewMFABypass)
 }

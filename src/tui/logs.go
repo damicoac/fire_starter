@@ -48,13 +48,23 @@ func filterLogs(entries []LogEntry, filter LogCategory, collapsed bool) []string
 	return filtered
 }
 
+// noLogEntriesText is the logs-pane empty-state sentinel, shared by
+// refreshLogs (which displays it) and the LogMsg handler (which clears it
+// before the first real line lands).
+const noLogEntriesText = "No log entries for the current filter yet."
+
+// noLogEntriesSentinel renders the sentinel as it appears in visibleLogs.
+func noLogEntriesSentinel() string {
+	return mutedStyle.Render(noLogEntriesText)
+}
+
 // refreshLogs rebuilds the logs viewport content from allLogs under the active
 // filter and collapse settings. It is the default-branch logic of the old
 // rebuildLogsViewport, extracted so the Logs tab can call it directly.
 func (m *Model) refreshLogs(stickBottom bool) {
 	raw := filterLogs(m.allLogs, m.activeLogFilter, m.collapsedSummaries)
 	if len(raw) == 0 {
-		m.visibleLogs = []string{mutedStyle.Render("No log entries for the current filter yet.")}
+		m.visibleLogs = []string{noLogEntriesSentinel()}
 	} else {
 		m.visibleLogs = make([]string, len(raw))
 		for i, line := range raw {

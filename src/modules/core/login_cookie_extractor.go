@@ -192,6 +192,29 @@ func loginCookiePostSucceeded(statusCode int, body string, location string, preA
 	return false, fmt.Sprintf("POST returned status %d", statusCode)
 }
 
+// fetchRedirectTarget follows one redirect hop manually with the given
+// client and returns the bounded body of the resolved redirect target, or ""
+// when base/location cannot be resolved or the fetch fails, so failure
+// markers can be applied to the redirect landing page too.
+func fetchRedirectTarget(ctx context.Context, client *http.Client, base, location string) string {
+	if baseParsed, err := url.Parse(base); err == nil {
+		if locURL, err := url.Parse(location); err == nil {
+			if resolved := baseParsed.ResolveReference(locURL); resolved != nil {
+				if rreq, err := http.NewRequestWithContext(ctx, http.MethodGet, resolved.String(), nil); err == nil {
+					if rresp, err := client.Do(rreq); err == nil {
+						rb, readErr := ReadBoundedBody(rresp.Body, MaxResponseBodyBytes)
+						rresp.Body.Close()
+						if readErr == nil {
+							return string(rb)
+						}
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func (e *LoginCookieExtractor) Execute(ctx context.Context) ([]map[string]any, error) {
 	client := NewHTTPClient(10 * time.Second)
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -290,20 +313,7 @@ func (e *LoginCookieExtractor) Execute(ctx context.Context) ([]map[string]any, e
 	redirectBody := ""
 	if respPost.StatusCode >= 300 && respPost.StatusCode < 400 {
 		if location := respPost.Header.Get("Location"); location != "" {
-			if base, err := url.Parse(e.TargetURL); err == nil {
-				if locURL, err := url.Parse(location); err == nil {
-					if resolved := base.ResolveReference(locURL); resolved != nil {
-						if rreq, err := http.NewRequestWithContext(ctx, "GET", resolved.String(), nil); err == nil {
-							if rresp, err := client.Do(rreq); err == nil {
-								if rb, err := ReadBoundedBody(rresp.Body, MaxResponseBodyBytes); err == nil {
-									redirectBody = string(rb)
-								}
-								rresp.Body.Close()
-							}
-						}
-					}
-				}
-			}
+			redirectBody = fetchRedirectTarget(ctx, client, e.TargetURL, location)
 		}
 	}
 

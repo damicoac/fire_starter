@@ -2,19 +2,13 @@ package core
 
 import (
 	"context"
-	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
 )
 
-// SsiInjectionTestingResult holds the result of the SsiInjectionTesting module execution.
-type SsiInjectionTestingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type SsiInjectionTestingResult = ProbeResult
 
 // SsiInjectionTesting executes the ssi_injection_testing security technique.
 type SsiInjectionTesting struct {
@@ -108,18 +102,5 @@ func (m *SsiInjectionTesting) Execute(ctx context.Context) ([]SsiInjectionTestin
 }
 
 func init() {
-	RegisterModule("ssi_injection_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting SsiInjectionTesting on: %s", target))
-
-		tester := NewSsiInjectionTesting(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("ssi_injection_testing", "SsiInjectionTesting", NewSsiInjectionTesting)
 }

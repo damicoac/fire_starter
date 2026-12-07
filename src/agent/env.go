@@ -56,7 +56,7 @@ type agentEnv struct {
 	// until at least one verification run succeeded.
 	evidenceToolRuns int
 
-	// persistErrors counts failed SQLite writes during the run (e.g. payload
+	// persistErrors counts failed database writes during the run (e.g. payload
 	// executions lost to lock contention after retries). The final report
 	// surfaces the count so silent evidence loss is visible to the operator.
 	persistErrors int
@@ -162,6 +162,22 @@ func dispatchLogVulnerability(env *agentEnv, call fantasy.ToolCallContent, origV
 	return logTargetLoopVulnerability(env, args)
 }
 
+// persistFinding validates one resolved finding's inputs, resolves its attack
+// technique against the live knowledge graph, and writes the row via
+// matrix.LogVulnerabilityWithStatus. It returns the tool-facing result string
+// and whether the row was persisted; callers apply their own post-success
+// deltas (helper evidence bookkeeping, loop knowledge-graph pruning).
+func persistFinding(env *agentEnv, vulnID, target, finding, testCode, exploitable, status, severity string, evidence matrix.VulnEvidence) (string, bool) {
+	if validationErr := validateVulnerabilityLogInput(vulnID, target, finding, testCode, exploitable, status, severity); validationErr != nil {
+		return fmt.Sprintf("TOOL_ERROR: %v", validationErr), false
+	}
+	evidence.AttackTechnique = matrix.ResolveAttackTechnique(env.kg, vulnID, target, finding)
+	if err := matrix.LogVulnerabilityWithStatus(vulnID, target, finding, testCode, exploitable, status, severity, evidence); err != nil {
+		return fmt.Sprintf("TOOL_ERROR: failed to log vulnerability: %v", err), false
+	}
+	return "Finding logged with resolved status.", true
+}
+
 // logHelperVulnerability updates the original vulnerability record, keeping
 // the vuln_id assigned when the candidate finding was first queued.
 func logHelperVulnerability(env *agentEnv, currentTarget string, origVulnID string, args map[string]any) string {
@@ -181,7 +197,10 @@ func logHelperVulnerability(env *agentEnv, currentTarget string, origVulnID stri
 	// time (matrix.LogVulnerabilityWithStatus).
 	cvssVector, _ := args["cvss_vector"].(string)
 
-	// Update the existing vulnerability record keeping the ID the same
+	// Update the existing vulnerability record keeping the ID the same.
+	// Validated here (persistFinding re-validates the same pure check) so a
+	// malformed payload wins over the evidence gate below, matching the
+	// original check order.
 	if validationErr := validateVulnerabilityLogInput(origVulnID, targetStr, fnd, testCode, exploitable, status, severity); validationErr != nil {
 		return fmt.Sprintf("TOOL_ERROR: %v", validationErr)
 	}
@@ -197,13 +216,11 @@ func logHelperVulnerability(env *agentEnv, currentTarget string, origVulnID stri
 	// queued host. targetStr stays for input validation and response text
 	// only.
 	persistedTarget := matrix.HostScopeTarget(currentTarget)
-	attackTechnique := matrix.ResolveAttackTechnique(env.kg, origVulnID, persistedTarget, fnd)
-	if err := matrix.LogVulnerabilityWithStatus(origVulnID, persistedTarget, fnd, testCode, exploitable, status, severity, matrix.VulnEvidence{CVSSVector: cvssVector, AttackTechnique: attackTechnique}); err != nil {
-		return fmt.Sprintf("TOOL_ERROR: failed to log vulnerability: %v", err)
+	res, ok := persistFinding(env, origVulnID, persistedTarget, fnd, testCode, exploitable, status, severity, matrix.VulnEvidence{CVSSVector: cvssVector})
+	if ok {
+		env.vulnLogged = true
 	}
-
-	env.vulnLogged = true
-	return "Finding logged with resolved status."
+	return res
 }
 
 // logTargetLoopVulnerability logs a new resolved finding, deriving the vuln_id
@@ -225,15 +242,11 @@ func logTargetLoopVulnerability(env *agentEnv, args map[string]any) string {
 	// rows match the helper-queue ids computed from the scheduled target.
 	hostTarget := matrix.HostScopeTarget(targetStr)
 	vulnID := matrix.GenerateVulnID(hostTarget, finding)
-	if validationErr := validateVulnerabilityLogInput(vulnID, hostTarget, finding, testCode, exploitable, status, severity); validationErr != nil {
-		return fmt.Sprintf("TOOL_ERROR: %v", validationErr)
+	res, ok := persistFinding(env, vulnID, hostTarget, finding, testCode, exploitable, status, severity, matrix.VulnEvidence{})
+	if ok {
+		env.kg.RemoveVulnerability(targetStr, finding)
 	}
-	attackTechnique := matrix.ResolveAttackTechnique(env.kg, vulnID, hostTarget, finding)
-	if err := matrix.LogVulnerabilityWithStatus(vulnID, hostTarget, finding, testCode, exploitable, status, severity, matrix.VulnEvidence{AttackTechnique: attackTechnique}); err != nil {
-		return fmt.Sprintf("TOOL_ERROR: failed to log vulnerability: %v", err)
-	}
-	env.kg.RemoveVulnerability(targetStr, finding)
-	return "Finding logged with resolved status."
+	return res
 }
 
 // dispatchQueryKnowledgeGraph answers a knowledge-graph intelligence query.
@@ -423,7 +436,7 @@ func executeToolAcrossSessions(ctx context.Context, env *agentEnv, call fantasy.
 		}
 
 		if err := matrix.LogExecution(targetUsed, resultData); err != nil {
-			log.Warnf("Failed to log execution to SQLite: %v", err)
+			log.Warnf("Failed to log execution to the findings database: %v", err)
 		}
 
 		if helperMode {

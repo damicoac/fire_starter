@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -42,8 +41,6 @@ func NewDOMBasedXSSAnalysis(target string) *DOMBasedXSSAnalysis {
 		Target: target, // Reasonable default concurrency
 	}
 }
-
-// SetThreads sets the number of concurrent execution threads.
 
 var (
 	// Common DOM XSS sinks
@@ -129,42 +126,12 @@ func (m *DOMBasedXSSAnalysis) Execute(ctx context.Context) ([]DOMBasedXSSAnalysi
 	}
 
 	// Step 3: Fetch and analyze external scripts concurrently
-	jobs := make(chan string, len(scriptURLs))
-	for _, s := range scriptURLs {
-		jobs <- s
+	if err := runPool(ctx, m.MaxThreads, scriptURLs, func(job string) {
+		m.fetchAndAnalyzeScript(ctx, job)
+	}); err != nil {
+		return m.results, err
 	}
-	close(jobs)
-
-	var wg sync.WaitGroup
-
-	for range m.MaxThreads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for job := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.fetchAndAnalyzeScript(ctx, job)
-				}
-			}
-		}()
-	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		return m.results, nil
-	case <-ctx.Done():
-		<-done
-		return m.results, ctx.Err()
-	}
+	return m.results, nil
 }
 
 func (m *DOMBasedXSSAnalysis) fetchAndAnalyzeScript(ctx context.Context, scriptURL string) {
@@ -375,18 +342,5 @@ func (m *DOMBasedXSSAnalysis) addInconclusive(scriptURL, detail string) {
 }
 
 func init() {
-	RegisterModule("dom_based_xss_analysis", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting DOMBasedXSSAnalysis on: %s", target))
-
-		tester := NewDOMBasedXSSAnalysis(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("dom_based_xss_analysis", "DOMBasedXSSAnalysis", NewDOMBasedXSSAnalysis)
 }

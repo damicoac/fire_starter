@@ -26,20 +26,22 @@ function glyphOf(status) {
   }
 }
 
-/** Elapsed (running) or total (terminal) duration string, '' when unknown. */
-function elapsedOf(sc, now) {
+/** Elapsed (running) or total (terminal) duration string, '' when unknown.
+ * Shared by the Scans rows and the top-bar status line (chrome.js). */
+export function scanElapsedText(sc, now = Date.now()) {
   const created = Date.parse(sc.created_at);
   if (!Number.isFinite(created)) return '';
-  if (sc.status === 'running') return formatDuration(now - created);
+  if (sc.status === 'running') return formatDuration(Math.max(0, now - created));
   if (sc.finished_at) {
     const fin = Date.parse(sc.finished_at);
-    if (Number.isFinite(fin)) return formatDuration(fin - created);
+    if (Number.isFinite(fin)) return formatDuration(Math.max(0, fin - created));
   }
   return '';
 }
 
-/** Same filter semantics as app.js moveSelection: substring of id + target. */
-function filteredScans(s) {
+/** Scans matching the current filter (substring of id + target); the app.js
+ * keyboard router's moveSelection reads the same list. */
+export function filteredScans(s) {
   const q = (s.scansFilter || '').toLowerCase();
   const all = s.scans || [];
   if (!q) return all;
@@ -124,7 +126,7 @@ function rowHTML(sc, now, s) {
   const status = sc.status || '';
   const color = statusColorVar(status) || '--fg-muted';
   const target = sc.target || '(no target)';
-  const dur = elapsedOf(sc, now);
+  const dur = scanElapsedText(sc, now);
   const sel = sc.id === s.selectedScanId ? ' selected' : '';
   const running = status === 'running';
   return (
@@ -195,7 +197,7 @@ export function render(root) {
   const now = Date.now();
   const sig =
     list.map((sc) =>
-      `${sc.id}:${sc.status}:${elapsedOf(sc, now)}:${sc.id === s.selectedScanId ? 1 : 0}`
+      `${sc.id}:${sc.status}:${scanElapsedText(sc, now)}:${sc.id === s.selectedScanId ? 1 : 0}`
     ).join('|') + `#${s.connDown ? 'down' : 'up'}#${s.scans.length}#${s.scansFilter}`;
   if (sig === prevSig) return;
   prevSig = sig;

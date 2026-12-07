@@ -6,16 +6,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
 
-// PasswordSprayingResult holds the result of the PasswordSpraying module execution.
-type PasswordSprayingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type PasswordSprayingResult = ProbeResult
 
 // PasswordSpraying executes the password_spraying security technique.
 type PasswordSpraying struct {
@@ -259,50 +253,19 @@ func (m *PasswordSpraying) Execute(ctx context.Context) ([]PasswordSprayingResul
 		}
 	}
 
-	jobs := make(chan sprayPair, len(pairs))
-	for _, pair := range pairs {
-		jobs <- pair
-	}
-	close(jobs)
-
-	var wg sync.WaitGroup
-
-	for range m.MaxThreads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for pair := range jobs {
-				m.Mu.Lock()
-				aborted := m.aborted
-				m.Mu.Unlock()
-				if aborted {
-					continue
-				}
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testCredentials(ctx, pair, baseline)
-				}
-			}
-		}()
-	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-ctx.Done():
-		<-done
-		m.appendLockoutInconclusive()
-		return m.results, ctx.Err()
-	}
-
+	err = runPool(ctx, m.MaxThreads, pairs, func(pair sprayPair) {
+		m.Mu.Lock()
+		aborted := m.aborted
+		m.Mu.Unlock()
+		if aborted {
+			return
+		}
+		m.testCredentials(ctx, pair, baseline)
+	})
 	m.appendLockoutInconclusive()
+	if err != nil {
+		return m.results, err
+	}
 	return m.results, nil
 }
 

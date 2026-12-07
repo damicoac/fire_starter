@@ -28,6 +28,17 @@ var (
 	footerStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("248")).Padding(0, 1)
 	activeFilterStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("205")).Bold(true).Padding(0, 1)
 	inactiveFilterStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("248")).Background(lipgloss.Color("237")).Padding(0, 1)
+
+	// selectedRowStyle highlights the selected row in the scans/targets
+	// lists: dark background plus an accent left border.
+	selectedRowStyle = lipgloss.NewStyle().
+				Background(lipgloss.Color("236")).
+				Border(lipgloss.Border{Left: "▎"}, false, false, false, true).
+				BorderForeground(lipgloss.Color("205")).
+				PaddingRight(1)
+
+	// paneTitleStyle is the bold cyan used by every pane header title.
+	paneTitleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86"))
 )
 
 func phaseShortName(phase string) string {
@@ -85,7 +96,7 @@ var severityColors = map[string]lipgloss.Color{
 }
 
 func severityColor(sev string) lipgloss.Color {
-	if c, ok := severityColors[severityLabel(sev)]; ok {
+	if c, ok := severityColors[normalizeLabel(sev)]; ok {
 		return c
 	}
 	return lipgloss.Color("240")
@@ -93,12 +104,14 @@ func severityColor(sev string) lipgloss.Color {
 
 func severityBadge(sev string) string {
 	color := severityColor(sev)
-	return lipgloss.NewStyle().Foreground(badgeTextForeground(color)).Background(color).Bold(true).Padding(0, 1).Render(severityLabel(sev))
+	return lipgloss.NewStyle().Foreground(badgeTextForeground(color)).Background(color).Bold(true).Padding(0, 1).Render(normalizeLabel(sev))
 }
 
-// severityLabel normalizes a severity string for palette lookup and display.
-func severityLabel(sev string) string {
-	return strings.ToLower(strings.TrimSpace(sev))
+// normalizeLabel lowercases and trims a severity or finding-status label
+// for palette lookup and display. It replaces the former per-call
+// statusLabel/severityLabel copies.
+func normalizeLabel(label string) string {
+	return strings.ToLower(strings.TrimSpace(label))
 }
 
 // paneBorder returns the shared pane chrome: rounded border, pink when the
@@ -130,7 +143,7 @@ var statusColors = map[string]lipgloss.Color{
 }
 
 func statusBadge(status string) string {
-	label := strings.ToLower(strings.TrimSpace(status))
+	label := normalizeLabel(status)
 	color := lipgloss.Color("240")
 	if c, ok := statusColors[label]; ok {
 		color = c

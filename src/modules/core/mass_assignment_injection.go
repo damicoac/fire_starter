@@ -11,12 +11,7 @@ import (
 	"time"
 )
 
-type MassAssignmentInjectionResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
-
+type MassAssignmentInjectionResult = ProbeResult
 type MassAssignmentInjection struct {
 	BaseModule
 	Target  string
@@ -288,6 +283,11 @@ func (m *MassAssignmentInjection) sendVerificationRead(ctx context.Context, mark
 		return 0, "", err
 	}
 	req.Header.Set("Accept", "application/json")
+	// Session-aware, matching sendJSON's PostJSON: with configured session
+	// cookies the privileged POST and its marker-verification GET must see
+	// the same authenticated view of the target, or the confirmation read
+	// can 401/redirect against an authenticated POST and flip verdicts.
+	m.AttachSessionCookies(req, InputVector{})
 
 	resp, err := m.Client.Do(req)
 	if err != nil {
@@ -304,31 +304,15 @@ func (m *MassAssignmentInjection) sendVerificationRead(ctx context.Context, mark
 	return resp.StatusCode, string(respBody), nil
 }
 
+// sendJSON POSTs the payload via the shared PostJSON helper (session cookies
+// attached, bounded body); ok=false renders as a probe error so callers keep
+// their failure counting and the executor's error propagation.
 func (m *MassAssignmentInjection) sendJSON(ctx context.Context, payload map[string]any) (int, string, error) {
-	bodyBytes, marshalErr := json.Marshal(payload)
-	if marshalErr != nil {
-		return 0, "", marshalErr
+	_, respBody, statusCode, ok := m.PostJSON(ctx, m.Target, payload)
+	if !ok {
+		return 0, "", fmt.Errorf("mass assignment probe request failed (transport or read error)")
 	}
-
-	req, err := http.NewRequestWithContext(ctx, "POST", m.Target, bytes.NewBuffer(bodyBytes))
-	if err != nil {
-		return 0, "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := m.Client.Do(req)
-	if err != nil {
-		return 0, "", err
-	}
-	defer resp.Body.Close()
-
-	respBody, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
-	if err != nil {
-		// A body-read failure is a probe failure: report it so the caller
-		// counts it instead of judging on a truncated/empty body.
-		return 0, "", err
-	}
-	return resp.StatusCode, string(respBody), nil
+	return statusCode, string(respBody), nil
 }
 
 func hasPrivilegedFieldEcho(responseBody string) bool {
@@ -436,18 +420,5 @@ func significantlyDiffersFromBaseline(baselineBody string, responseBody string) 
 }
 
 func init() {
-	RegisterModule("mass_assignment_injection", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting MassAssignmentInjection on: %s", target))
-
-		tester := NewMassAssignmentInjection(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("mass_assignment_injection", "MassAssignmentInjection", NewMassAssignmentInjection)
 }

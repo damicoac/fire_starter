@@ -45,10 +45,13 @@ const (
 )
 
 type ReflectionContext struct {
-	Type     ReflectionType
-	Location int
+	Type ReflectionType
 }
 
+// ProofOfConcept is the core-module PoC record. matrix.ProofOfConcept
+// (src/matrix/knowledge_graph.go) is its field- and tag-identical
+// layering-bound twin: the pair cannot be merged without an import
+// cycle, so keep the two definitions in sync by construction.
 type ProofOfConcept struct {
 	Description string `json:"description"`
 	Request     string `json:"request"`
@@ -60,7 +63,7 @@ const MaxResponseBodyBytes = 2 * 1024 * 1024 // 2 MB maximum bound to prevent me
 
 // MaxPoCResponseBytes caps the response body stored in a PoC record so
 // evidence stays complete enough to defend a finding without letting a huge
-// response balloon the knowledge graph or the SQLite row.
+// response balloon the knowledge graph or the database row.
 const MaxPoCResponseBytes = 8 * 1024
 
 // ReadBoundedBody reads up to maxBytes from r to prevent OOM memory exhaustion on unbounded streams or huge payloads.
@@ -426,7 +429,9 @@ func (m *OOBManager) GenerateOOBPayload() (string, string) {
 
 // Hits returns a snapshot of the out-of-band callback hits recorded by this
 // manager. When id is non-empty only hits belonging to that interaction id
-// are returned; an empty id returns every recorded hit.
+// are returned; an empty id returns every recorded hit. The empty-id form is
+// a deliberate test seam: OOB tests query all hits without tracking
+// interaction ids.
 func (m *OOBManager) Hits(id string) []OOBHit {
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
@@ -842,8 +847,7 @@ func (b *BaseModule) DiscoverReflection(ctx context.Context, u *url.URL, vector 
 		absoluteIdx := start + idx
 		contextType := b.analyzeContext(body, absoluteIdx, probe)
 		reflections = append(reflections, ReflectionContext{
-			Type:     contextType,
-			Location: absoluteIdx,
+			Type: contextType,
 		})
 		start = absoluteIdx + len(probe)
 	}
@@ -870,6 +874,153 @@ func FetchBody(ctx context.Context, client *http.Client, rawURL string) (string,
 		return "", false
 	}
 	return string(bodyBytes), true
+}
+
+// GetBody performs a session-aware GET (Cookie header merged from
+// SetCookies state) and returns status, bounded body, and ok. ok is false
+// when the request could not be built, sent, or read; callers keep their own
+// status guards (e.g. 200-only gates).
+func (b *BaseModule) GetBody(ctx context.Context, rawURL string) (int, []byte, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return 0, nil, false
+	}
+	b.AttachSessionCookies(req, InputVector{})
+	resp, err := b.Client.Do(req)
+	if err != nil {
+		return 0, nil, false
+	}
+	defer resp.Body.Close()
+
+	body, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
+	if err != nil {
+		return resp.StatusCode, nil, false
+	}
+	return resp.StatusCode, body, true
+}
+
+// PostJSON marshals body and POSTs it as application/json with session
+// cookies, returning the built request (for PoC capture), the bounded
+// response body, the status code, and ok. ok is false when marshalling, the
+// request build, send, or the body read failed.
+func (b *BaseModule) PostJSON(ctx context.Context, rawURL string, body any) (*http.Request, []byte, int, bool) {
+	bodyBytes, err := json.Marshal(body)
+	if err != nil {
+		return nil, nil, 0, false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, nil, 0, false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	b.AttachSessionCookies(req, InputVector{})
+
+	resp, err := b.Client.Do(req)
+	if err != nil {
+		return req, nil, 0, false
+	}
+	defer resp.Body.Close()
+
+	respBody, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
+	if err != nil {
+		return req, nil, resp.StatusCode, false
+	}
+	return req, respBody, resp.StatusCode, true
+}
+
+// recordProbeError appends msg to errs under mu, capped at 8 entries so a
+// target failing on every request cannot balloon the inconclusive summary
+// ("All probes failed; first error: errs[0]").
+func recordProbeError(mu *sync.Mutex, errs *[]string, msg string) {
+	mu.Lock()
+	defer mu.Unlock()
+	if len(*errs) < 8 {
+		*errs = append(*errs, msg)
+	}
+}
+
+// sessionLikeCookie reports whether a cookie name looks session- or
+// authentication-related (markers: session, auth, token, sid, remember,
+// jwt). With excludeCSRF, csrf/xsrf-named cookies are vetoed first: those
+// are anti-CSRF nonces, never evidence of an authenticated session.
+func sessionLikeCookie(name string, excludeCSRF bool) bool {
+	lower := strings.ToLower(name)
+	if excludeCSRF && (strings.Contains(lower, "csrf") || strings.Contains(lower, "xsrf")) {
+		return false
+	}
+	for _, marker := range []string{"session", "auth", "token", "sid", "remember", "jwt"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// appendAllProbesFailedRow appends the shared inconclusive summary row probe
+// modules emit when every dispatched probe failed with a transport or HTTP
+// error (attempted > 0 and failed >= attempted): an unreachable target is
+// never reported as a clean scan. target and detail carry the module's own
+// target and evidence summary — detail strings stay module-specific.
+func appendAllProbesFailedRow(rows *[]ProbeResult, target, detail string, attempted, failed int64) {
+	if attempted > 0 && failed >= attempted {
+		*rows = append(*rows, ProbeResult{
+			Target: target,
+			Status: statusFromEvidence(EvidenceWeak, false),
+			Detail: detail,
+		})
+	}
+}
+
+// runPool runs fn for every job on a bounded worker pool (threads,
+// falling back to 1 when <=0). It returns nil when all jobs ran, or
+// ctx.Err() once in-flight workers observe cancellation. fn must be
+// safe for concurrent use.
+func runPool[T any](ctx context.Context, threads int, jobs []T, fn func(T)) error {
+	ch := make(chan T, len(jobs))
+	for _, j := range jobs {
+		ch <- j
+	}
+	close(ch)
+	var wg sync.WaitGroup
+	for range max(1, threads) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range ch {
+				select {
+				case <-ctx.Done():
+					return
+				default:
+					fn(j)
+				}
+			}
+		}()
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		<-done
+		return ctx.Err()
+	}
+}
+
+// startModuleOOB builds the module out-of-band callback manager from the
+// payload's oob_host (an unset host falls back to the loopback listener
+// address), starts the receiver on a loopback ephemeral port, and reports
+// start/failure through onLog — failureNote carries the caller's
+// module-specific tail of the warning line. It returns nil when the receiver
+// could not be started; callers proceed without OOB payloads.
+func startModuleOOB(payload map[string]any, onLog func(string), failureNote string) *OOBManager {
+	oob := &OOBManager{PublicHost: PayloadString(payload, "oob_host", "")}
+	if startErr := oob.StartOOBReceiver("127.0.0.1:0"); startErr != nil {
+		onLog(fmt.Sprintf("Warning: Failed to start OOB Receiver: %v. %s", startErr, failureNote))
+		return nil
+	}
+	onLog(fmt.Sprintf("OOB Receiver started on %s", oob.Listener.Addr().String()))
+	return oob
 }
 
 // mergeCookieHeaders merges session cookies into a Cookie header without

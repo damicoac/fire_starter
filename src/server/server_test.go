@@ -653,37 +653,6 @@ func TestStopScanLifecycle(t *testing.T) {
 	}
 }
 
-func TestKGLifecycle(t *testing.T) {
-	_, fr, ts := newTestServer(t)
-	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`)
-	sum := decodeSummary(t, resp)
-
-	pre, err := http.Get(ts.URL + "/api/v1/scans/" + sum.ID + "/kg")
-	if err != nil {
-		t.Fatalf("GET kg before: %v", err)
-	}
-	pre.Body.Close()
-	if pre.StatusCode != http.StatusNotFound {
-		t.Fatalf("kg before snapshot status = %d, want 404", pre.StatusCode)
-	}
-
-	payload := `{"targets":[{"url":"http://127.0.0.1"}],"test_cases":[],"findings":[]}`
-	fr.emitLast(api.WorkerEvent{Type: api.EventKG, Data: []byte(payload)})
-
-	post, err := http.Get(ts.URL + "/api/v1/scans/" + sum.ID + "/kg")
-	if err != nil {
-		t.Fatalf("GET kg: %v", err)
-	}
-	defer post.Body.Close()
-	if post.StatusCode != http.StatusOK {
-		t.Fatalf("kg status = %d, want 200", post.StatusCode)
-	}
-	body, _ := io.ReadAll(post.Body)
-	if string(body) != payload {
-		t.Fatalf("kg body = %q, want %q", body, payload)
-	}
-}
-
 func TestReportLifecycle(t *testing.T) {
 	_, fr, ts := newTestServer(t)
 	resp := postScan(t, ts, `{"target":"http://127.0.0.1"}`)

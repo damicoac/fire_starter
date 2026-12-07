@@ -43,17 +43,17 @@ type ToolDefinition struct {
 //go:embed decisions.json
 var embeddedDecisions []byte
 
-// ReadDecisionsFile returns the decisions catalog embedded at build time from
+// readDecisionsFile returns the decisions catalog embedded at build time from
 // src/executor/decisions.json, so packaged binaries keep working without the
-// source tree. The error return keeps the signature stable for callers; the
-// embedded copy itself cannot fail to load.
-func ReadDecisionsFile() ([]byte, error) {
+// source tree. The embedded copy itself cannot fail to load; the error return
+// keeps LoadDecisions' propagation shape intact.
+func readDecisionsFile() ([]byte, error) {
 	return embeddedDecisions, nil
 }
 
 // LoadDecisions reads and parses the decisions configuration into a slice of Decisions.
 func LoadDecisions() ([]Decision, error) {
-	bytes, err := ReadDecisionsFile()
+	bytes, err := readDecisionsFile()
 	if err != nil {
 		return nil, err
 	}

@@ -47,30 +47,19 @@ func buildConfirmedVulnerabilitiesSummary(vulns []matrix.VulnInfo) string {
 }
 
 func buildVulnerabilityReportInput(vulns []matrix.VulnInfo) (string, []matrix.VulnInfo) {
-	var confirmedFindings []matrix.VulnInfo
+	var sb strings.Builder
+	sb.WriteString(buildConfirmedVulnerabilitiesSummary(vulns))
+
 	var informationalFindings []matrix.VulnInfo
 	for _, v := range vulns {
-		switch strings.ToLower(strings.TrimSpace(v.Status)) {
-		case matrix.VulnerabilityStatusConfirmed:
-			confirmedFindings = append(confirmedFindings, v)
-		case matrix.VulnerabilityStatusInformational:
+		if strings.ToLower(strings.TrimSpace(v.Status)) == matrix.VulnerabilityStatusInformational {
 			informationalFindings = append(informationalFindings, v)
 		}
-	}
-
-	var sb strings.Builder
-	if len(confirmedFindings) > 0 {
-		sb.WriteString(confirmedFindingsHeader)
-		for _, v := range confirmedFindings {
-			sb.WriteString(renderConfirmedFinding(v))
-		}
-	} else {
-		sb.WriteString("No confirmed vulnerabilities were detected during the assessment.\n\n")
 	}
 	if len(informationalFindings) > 0 {
 		sb.WriteString("Informational findings to append to the final report:\n\n")
 		for _, v := range informationalFindings {
-			sb.WriteString(fmt.Sprintf("- Target Domain: %s\n  Finding: %s\n  Status: %s\n  Severity: %s\n  Date/Time: %s\n\n", v.TargetDomain, v.Finding, v.Status, v.Severity, v.DateTime.Format(time.RFC3339)))
+			sb.WriteString(renderConfirmedFinding(v))
 		}
 	} else {
 		sb.WriteString("No informational findings were recorded during the assessment.\n")
@@ -395,27 +384,17 @@ func generateFinalReport(ctx context.Context, env *agentEnv) string {
 // in fire_starter_findings.json. Like the markdown report, it carries
 // unredacted evidence by design and is written owner-only.
 type exportFinding struct {
-	VulnID          string    `json:"vuln_id"`
-	TargetDomain    string    `json:"target_domain"`
-	Finding         string    `json:"finding"`
-	Status          string    `json:"status"`
-	Severity        string    `json:"severity"`
-	CVSSVector      string    `json:"cvss_vector"`
-	CVSSScore       float64   `json:"cvss_score"`
-	AttackTechnique string    `json:"attack_technique"`
-	Exploitable     string    `json:"exploitable"`
-	DateTime        string    `json:"date_time"`
-	PoC             exportPoC `json:"poc"`
-}
-
-// exportPoC mirrors core.ProofOfConcept for the stored evidence: the PoC
-// description and request are recovered from test_code, the response and HTTP
-// status come from the schema-v6 evidence columns.
-type exportPoC struct {
-	Description string `json:"description"`
-	Request     string `json:"request"`
-	Response    string `json:"response"`
-	StatusCode  int    `json:"status_code"`
+	VulnID          string                `json:"vuln_id"`
+	TargetDomain    string                `json:"target_domain"`
+	Finding         string                `json:"finding"`
+	Status          string                `json:"status"`
+	Severity        string                `json:"severity"`
+	CVSSVector      string                `json:"cvss_vector"`
+	CVSSScore       float64               `json:"cvss_score"`
+	AttackTechnique string                `json:"attack_technique"`
+	Exploitable     string                `json:"exploitable"`
+	DateTime        string                `json:"date_time"`
+	PoC             matrix.ProofOfConcept `json:"poc"`
 }
 
 // splitPoCTestCode splits the stored test_code into the PoC description and
@@ -451,7 +430,7 @@ func buildExportFinding(v matrix.VulnInfo) exportFinding {
 		AttackTechnique: v.AttackTechnique,
 		Exploitable:     v.Exploitable,
 		DateTime:        v.DateTime.Format(time.RFC3339),
-		PoC: exportPoC{
+		PoC: matrix.ProofOfConcept{
 			Description: description,
 			Request:     request,
 			Response:    v.PoCResponse,

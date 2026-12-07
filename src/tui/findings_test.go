@@ -32,7 +32,7 @@ func findingsTargets() []KGTarget {
 func severitiesOf(rows []findingRow) []string {
 	out := make([]string, len(rows))
 	for i, r := range rows {
-		out[i] = severityLabel(r.Severity)
+		out[i] = normalizeLabel(r.Severity)
 	}
 	return out
 }
@@ -65,6 +65,7 @@ func TestStatusFilterCycle(t *testing.T) {
 	}
 
 	m := Model{kgTargets: findingsTargets(), findingsStatusFilter: "confirmed"}
+	m.refreshFindingRows()
 	all := m.findingsRows()
 	if len(all) != 4 {
 		t.Fatalf("confirmed filter rows = %d, want 4", len(all))
@@ -83,6 +84,7 @@ func TestStatusFilterCycle(t *testing.T) {
 
 func TestFindingsSeverityCellColored(t *testing.T) {
 	m := Model{kgTargets: findingsTargets()}
+	m.refreshFindingRows()
 	rows := m.findingsRows()
 
 	if !strings.Contains(rows[0][0], "38;5;196") { // critical
@@ -138,7 +140,7 @@ func TestRenderFindingDetailShowsFullText(t *testing.T) {
 }
 
 func TestFindingsHeaderBadges(t *testing.T) {
-	header := findingsHeader(findingsTargets(), "confirmed")
+	header := findingsHeader(collectFindings(findingsTargets()), "confirmed")
 	if !strings.Contains(header, "status: confirmed") {
 		t.Fatalf("header missing active filter: %q", header)
 	}
@@ -170,5 +172,6 @@ func TestTableSetRowsClampsCursor(t *testing.T) {
 func m_findingsRowsForTest(t *testing.T) []table.Row {
 	t.Helper()
 	m := Model{kgTargets: findingsTargets()}
+	m.refreshFindingRows()
 	return m.findingsRows()
 }

@@ -3,7 +3,8 @@
 //   mountNetworkMap(containerEl, callbacks) → { update(model), fit(), zoomBy(factor), destroy() }
 //
 // callbacks: { onSelect(host, path), onToggleCollapse(host, path), onControl(name, value) }
-// model: { targets: KGTargetDTO[] (sorted), scope: 'target'|'all', targetIdx: int,
+// model: { targets: KGTargetDTO[] (sorted), kg: KGSnapshot|null (vuln lookups),
+//          scope: 'target'|'all', targetIdx: int,
 //          filter: 'all'|'no3xx'|'no4xx', collapsed: Set<string> (ACTIVE target's full paths),
 //          selectedHost, selectedPath, layout: 'tree'|'radial'|'force', fitRequested? }
 //
@@ -19,7 +20,9 @@
 // the two HTML overlays (tooltip, banner) interpolate ONLY escapeHTML() output
 // or static strings. No eval, no external fetches.
 
-import { escapeHTML, phaseColorVar } from './format.js';
+import { escapeHTML, phaseColorVar, statusBand } from './format.js';
+import { getTargetVulns } from './state.js';
+import { filterMatches, joinSitePath, sortedChildren } from './sitemap-shared.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const MIN_K = 0.15;
@@ -56,63 +59,17 @@ function htmlEl(tag, cls, parent) {
   return n;
 }
 
-/** Mirrors src/tui/sitemap.go siteFilter.matches: structural (0) never matches. */
-function filterMatches(filter, statusCode) {
-  const s = statusCode | 0;
-  if (filter === 'no3xx') return s >= 300 && s < 400;
-  if (filter === 'no4xx') return s >= 400;
-  return false;
-}
-
-/** Mirrors src/tui/sitemap.go joinSitePath. */
-function joinSitePath(parent, segment) {
-  if (parent === '/') return '/' + segment;
-  return parent + '/' + segment;
-}
-
-/** Mirror of matrix.SiteNode.SortedChildren: alphabetical by path key. */
-function sortedChildren(node) {
-  const kids = node && node.children ? Object.entries(node.children) : [];
-  kids.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-  return kids;
-}
-
 function truncLabel(s, max) {
   s = String(s == null ? '' : s);
   return s.length > max ? s.slice(0, max - 1) + '…' : s;
 }
 
-/** HTTP status → dot fill (2xx green / 3xx yellow / 4xx+ red / 0 gray). */
-function statusDotColor(status) {
-  const s = status | 0;
-  if (s === 0) return 'var(--gray-dot)';
-  if (s < 300) return 'var(--green)';
-  if (s < 400) return 'var(--yellow)';
-  return 'var(--red)';
-}
-
-/** Structured vuln records for one target from the KGSnapshot top-level list
- * (KGTargetDTO itself carries only legacy candidate strings). */
-function recordsFor(t, records) {
-  const host = t ? String(t.value || '') : '';
-  const out = [];
-  for (const r of records || []) {
-    if (r && r.TargetDomain === host) out.push(r);
-  }
-  return out;
-}
-
-function vulnCountOf(t, records) {
-  if (!t) return 0;
-  const structured = recordsFor(t, records).length;
-  if (structured > 0) return structured;
-  if (Array.isArray(t.vulnerabilities)) return t.vulnerabilities.length;
-  return 0;
-}
+/** HTTP status → dot fill: 2xx green / 3xx yellow / 4xx+ red / 0 gray. */
+const DOT_VARS = { 0: 'var(--gray-dot)', 2: 'var(--green)', 3: 'var(--yellow)', 4: 'var(--red)' };
 
 /** Red pulse ring when confirmed / critical / high vulns exist on the target. */
-function hasSevereVulns(t, records) {
-  for (const r of recordsFor(t, records)) {
+function hasSevereVulns(t, kg) {
+  for (const r of getTargetVulns(kg, t ? String(t.value || '') : '')) {
     const st = String(r.Status || '').trim().toLowerCase();
     const sev = String(r.Severity || '').trim().toLowerCase();
     if (st === 'confirmed' || sev === 'critical' || sev === 'high') return true;
@@ -276,7 +233,7 @@ export function mountNetworkMap(containerEl, callbacks) {
       selectedHost: m && m.selectedHost != null ? String(m.selectedHost) : '',
       selectedPath: m && m.selectedPath != null ? String(m.selectedPath) : '/',
       layout: m && (m.layout === 'radial' || m.layout === 'force') ? m.layout : 'tree',
-      vulnRecords: m && Array.isArray(m.vulnRecords) ? m.vulnRecords : [],
+      kg: m && m.kg ? m.kg : null,
       fitRequested: !!(m && m.fitRequested),
     };
   }
@@ -397,9 +354,9 @@ export function mountNetworkMap(containerEl, callbacks) {
         rawChildCount: t.site_map && t.site_map.root && t.site_map.root.children
           ? Object.keys(t.site_map.root.children).length : 0,
         w: HOST_W, h: HOST_H, x: 0, y: 0,
-        target: t, pulse: hasSevereVulns(t, curModel.vulnRecords),
+        target: t, pulse: hasSevereVulns(t, curModel.kg),
         ports: Array.isArray(t.open_ports) ? t.open_ports.length : 0,
-        vulns: vulnCountOf(t, curModel.vulnRecords), phase: t.current_phase || '', type: t.type || '',
+        vulns: getTargetVulns(curModel.kg, host).length, phase: t.current_phase || '', type: t.type || '',
         score: t.score | 0, subtitle: '',
       });
       if (rootParent) addLink(g, rootParent, hn.id);
@@ -666,7 +623,7 @@ export function mountNetworkMap(containerEl, callbacks) {
       nd._rect = rect;
       const isEndpoint = !!nd.method || nd.status > 0;
       svgEl('circle', {
-        cx: -nd.w / 2 + 14, cy: 0, r: 3.5, fill: statusDotColor(nd.status),
+        cx: -nd.w / 2 + 14, cy: 0, r: 3.5, fill: DOT_VARS[statusBand(nd.status)],
       }, g);
       let cur = -nd.w / 2 + 24;
       if (nd.method) {

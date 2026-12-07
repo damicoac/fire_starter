@@ -11,13 +11,7 @@ import (
 	"time"
 )
 
-// GraphQLSecurityTestingResult holds one finding row of the
-// graphql_security_testing module execution.
-type GraphQLSecurityTestingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type GraphQLSecurityTestingResult = ProbeResult
 
 // GraphQLSecurityTesting probes GraphQL endpoints for enabled introspection
 // (confirmed vulnerability) and for batching / alias-depth abuse potential
@@ -52,7 +46,6 @@ func (m *GraphQLSecurityTesting) Execute(ctx context.Context) ([]GraphQLSecurity
 	query := map[string]string{
 		"query": "\n    query IntrospectionQuery {\n      __schema {\n        queryType { name }\n        mutationType { name }\n        subscriptionType { name }\n        types { name }\n      }\n    }\n  ",
 	}
-	payload, _ := json.Marshal(query)
 
 	probed := false
 
@@ -63,24 +56,13 @@ func (m *GraphQLSecurityTesting) Execute(ctx context.Context) ([]GraphQLSecurity
 		case <-ctx.Done():
 			return m.results, ctx.Err()
 		default:
-			req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(payload))
-			if err != nil {
-				continue
-			}
-			req.Header.Set("Content-Type", "application/json")
-
-			resp, err := m.Client.Do(req)
-			if err != nil {
-				continue
-			}
-			bodyBytes, readErr := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
-			resp.Body.Close()
-			if readErr != nil {
+			req, bodyBytes, statusCode, ok := m.PostJSON(ctx, endpoint, query)
+			if !ok {
 				continue
 			}
 			probed = true
 
-			if resp.StatusCode == http.StatusOK {
+			if statusCode == http.StatusOK {
 				var parsed struct {
 					Data struct {
 						Schema struct {
@@ -160,20 +142,8 @@ func (m *GraphQLSecurityTesting) testBatching(ctx context.Context, endpoint stri
 	// Test array batching payload
 	payload := `[{"query":"query{__typename}"},{"query":"query{__typename}"}]`
 
-	req, err := http.NewRequestWithContext(ctx, "POST", testURL, bytes.NewBufferString(payload))
-	if err != nil {
-		return 0
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := m.Client.Do(req)
-	if err != nil {
-		return 0
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, readErr := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
-	if readErr != nil {
+	req, bodyBytes, statusCode, ok := m.PostJSON(ctx, testURL, json.RawMessage(payload))
+	if !ok {
 		return 0
 	}
 
@@ -181,7 +151,7 @@ func (m *GraphQLSecurityTesting) testBatching(ctx context.Context, endpoint stri
 	// non-empty data that actually executed the batched query (a __typename
 	// field per entry) and none carrying errors. Array-shaped JSON that is
 	// not a real batch result must not count.
-	if resp.StatusCode == http.StatusOK {
+	if statusCode == http.StatusOK {
 		var results []struct {
 			Data   json.RawMessage `json:"data"`
 			Errors json.RawMessage `json:"errors"`
@@ -233,27 +203,15 @@ func (m *GraphQLSecurityTesting) testAliases(ctx context.Context, endpoint strin
 	// Test alias batching / deep query using aliases
 	payload := `{"query":"query{a1:__typename,a2:__typename,a3:__typename,a4:__typename,a5:__typename}"}`
 
-	req, err := http.NewRequestWithContext(ctx, "POST", testURL, bytes.NewBufferString(payload))
-	if err != nil {
-		return 0
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := m.Client.Do(req)
-	if err != nil {
-		return 0
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, readErr := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
-	if readErr != nil {
+	req, bodyBytes, statusCode, ok := m.PostJSON(ctx, testURL, json.RawMessage(payload))
+	if !ok {
 		return 0
 	}
 
 	// Vulnerable only when the response data object actually carries all
 	// five aliases with non-null values — validation errors echoing the
 	// alias names must not count.
-	if resp.StatusCode == http.StatusOK {
+	if statusCode == http.StatusOK {
 		var parsed struct {
 			Data map[string]any `json:"data"`
 		}
@@ -288,17 +246,5 @@ func (m *GraphQLSecurityTesting) testAliases(ctx context.Context, endpoint strin
 }
 
 func init() {
-	RegisterModule("graphql_security_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting GraphQLSecurityTesting on: %s", target))
-
-		tester := NewGraphQLSecurityTesting(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("graphql_security_testing", "GraphQLSecurityTesting", NewGraphQLSecurityTesting)
 }

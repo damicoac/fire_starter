@@ -138,51 +138,15 @@ func isURLDSN(dsn string) bool {
 	return strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://")
 }
 
-// splitDSNFields splits a keyword-form DSN into fields on unquoted whitespace,
-// keeping quote characters and backslash escapes verbatim.
-func splitDSNFields(dsn string) []string {
-	var fields []string
-	var cur strings.Builder
-	inQuote := byte(0)
-
-	for i := 0; i < len(dsn); i++ {
-		b := dsn[i]
-		if inQuote != 0 {
-			cur.WriteByte(b)
-			if b == '\\' && i+1 < len(dsn) {
-				i++
-				cur.WriteByte(dsn[i])
-				continue
-			}
-			if b == inQuote {
-				inQuote = 0
-			}
-		} else {
-			if b == '\'' || b == '"' {
-				inQuote = b
-				cur.WriteByte(b)
-			} else if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
-				if cur.Len() > 0 {
-					fields = append(fields, cur.String())
-					cur.Reset()
-				}
-			} else {
-				cur.WriteByte(b)
-			}
-		}
-	}
-	if cur.Len() > 0 {
-		fields = append(fields, cur.String())
-	}
-	return fields
-}
-
 // EnsureConnectTimeout appends connect_timeout=5 to dsn when absent, so
 // lib/pq bounds dial + SSL + auth to five seconds instead of the OS TCP
 // timeout: its dialer ignores context deadlines and connect_timeout is the
 // only bound it honors. URL-form DSNs (postgres://) are edited via url.Parse
-// and the query set; keyword-form DSNs (host=...) get the field appended via
-// splitDSNFields. DSNs that already carry connect_timeout are unchanged.
+// and the query set; keyword-form DSNs (host=...) get the field appended
+// verbatim after a lib/pq-accurate parse (parseKeywordDSNFields), so forms
+// like `connect_timeout = 5` are recognized. DSNs that already carry
+// connect_timeout are unchanged; keyword DSNs pq would reject get the field
+// appended leniently.
 func EnsureConnectTimeout(dsn string) string {
 	if strings.TrimSpace(dsn) == "" {
 		return dsn
@@ -200,16 +164,15 @@ func EnsureConnectTimeout(dsn string) string {
 		u.RawQuery = q.Encode()
 		return u.String()
 	}
-	fields := splitDSNFields(dsn)
-	if len(fields) == 0 {
-		return dsn
-	}
-	for _, field := range fields {
-		if strings.HasPrefix(field, "connect_timeout=") {
-			return dsn
+	fields, ok := parseKeywordDSNFields(dsn)
+	if ok {
+		for _, field := range fields {
+			if field.key == "connect_timeout" {
+				return dsn
+			}
 		}
 	}
-	return strings.Join(fields, " ") + " connect_timeout=5"
+	return dsn + " connect_timeout=5"
 }
 
 // redactedDSNSentinel replaces any DSN whose structure cannot be interpreted,

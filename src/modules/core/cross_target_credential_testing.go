@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -37,10 +36,7 @@ type CrossTargetCredential struct {
 // NewCrossTargetCredentialTesting creates the module with a redirect-capturing
 // client so 302 logins are judged on the POST response, not the redirect target.
 func NewCrossTargetCredentialTesting(currentTarget string, targets []string, credentials []CrossTargetCredential) *CrossTargetCredentialTesting {
-	client := NewHTTPClient(10 * time.Second)
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		return http.ErrUseLastResponse // Don't follow redirects to capture cookies
-	}
+	client := NewHTTPClientNoRedirect(10 * time.Second)
 	return &CrossTargetCredentialTesting{
 		BaseModule: BaseModule{
 			Client:     client,
@@ -87,10 +83,7 @@ func (c *CrossTargetCredentialTesting) Execute(ctx context.Context) ([]crossTarg
 
 	client := c.Client
 	if client == nil {
-		client = NewHTTPClient(10 * time.Second)
-		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		}
+		client = NewHTTPClientNoRedirect(10 * time.Second)
 	}
 
 	results := make([]crossTargetResult, 0)
@@ -240,20 +233,7 @@ func (c *CrossTargetCredentialTesting) attemptLogin(ctx context.Context, client 
 	redirectBody := ""
 	if respPost.StatusCode >= 300 && respPost.StatusCode < 400 {
 		if location := respPost.Header.Get("Location"); location != "" {
-			if base, err := url.Parse(targetURL); err == nil {
-				if locURL, err := url.Parse(location); err == nil {
-					if resolved := base.ResolveReference(locURL); resolved != nil {
-						if rreq, err := http.NewRequestWithContext(ctx, http.MethodGet, resolved.String(), nil); err == nil {
-							if rresp, err := client.Do(rreq); err == nil {
-								if rb, err := io.ReadAll(io.LimitReader(rresp.Body, MaxResponseBodyBytes)); err == nil {
-									redirectBody = string(rb)
-								}
-								rresp.Body.Close()
-							}
-						}
-					}
-				}
-			}
+			redirectBody = fetchRedirectTarget(ctx, client, targetURL, location)
 		}
 	}
 

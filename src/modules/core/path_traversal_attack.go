@@ -11,13 +11,7 @@ import (
 	"time"
 )
 
-// PathTraversalAttackResult holds the result of the PathTraversalAttack module execution.
-type PathTraversalAttackResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
-
+type PathTraversalAttackResult = ProbeResult
 type baselineInfo struct {
 	statusCode int
 	bodySize   int

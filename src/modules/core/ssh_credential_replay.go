@@ -62,7 +62,6 @@ type SSHReplayResult struct {
 func NewSSHCredentialReplay(targets []string, credentials []SSHCredential) *SSHCredentialReplay {
 	return &SSHCredentialReplay{
 		BaseModule: BaseModule{
-			Client:     NewHTTPClient(sshHandshakeTimeout),
 			MaxThreads: maxSSHConcurrency,
 		},
 		Targets:     targets,

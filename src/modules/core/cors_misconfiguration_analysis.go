@@ -2,19 +2,12 @@ package core
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 )
 
-// CorsMisconfigurationAnalysisResult holds the result of the CorsMisconfigurationAnalysis module execution.
-type CorsMisconfigurationAnalysisResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type CorsMisconfigurationAnalysisResult = ProbeResult
 
 // CorsMisconfigurationAnalysis executes the cors_misconfiguration_analysis security technique.
 type CorsMisconfigurationAnalysis struct {
@@ -64,52 +57,19 @@ func (m *CorsMisconfigurationAnalysis) Execute(ctx context.Context) ([]CorsMisco
 		originsToTest = append(originsToTest, "https://subdomain.target.com.evil.com")
 	}
 
-	jobs := make(chan string, len(originsToTest))
-	for _, o := range originsToTest {
-		jobs <- o
+	err := runPool(ctx, m.MaxThreads, originsToTest, func(origin string) {
+		m.testOrigin(ctx, origin)
+	})
+
+	m.Mu.Lock()
+	m.summarize()
+	res := make([]CorsMisconfigurationAnalysisResult, len(m.results))
+	copy(res, m.results)
+	m.Mu.Unlock()
+	if err != nil {
+		return res, err
 	}
-	close(jobs)
-
-	var wg sync.WaitGroup
-
-	for i := 0; i < m.MaxThreads; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for origin := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testOrigin(ctx, origin)
-				}
-			}
-		}()
-	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		m.Mu.Lock()
-		m.summarize()
-		res := make([]CorsMisconfigurationAnalysisResult, len(m.results))
-		copy(res, m.results)
-		m.Mu.Unlock()
-		return res, nil
-	case <-ctx.Done():
-		<-done
-		m.Mu.Lock()
-		m.summarize()
-		res := make([]CorsMisconfigurationAnalysisResult, len(m.results))
-		copy(res, m.results)
-		m.Mu.Unlock()
-		return res, ctx.Err()
-	}
+	return res, nil
 }
 
 // summarize appends a closing row so an unreachable target is never reported
@@ -274,18 +234,5 @@ func (m *CorsMisconfigurationAnalysis) testOrigin(ctx context.Context, origin st
 }
 
 func init() {
-	RegisterModule("cors_misconfiguration_analysis", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting CorsMisconfigurationAnalysis on: %s", target))
-
-		tester := NewCorsMisconfigurationAnalysis(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("cors_misconfiguration_analysis", "CorsMisconfigurationAnalysis", NewCorsMisconfigurationAnalysis)
 }

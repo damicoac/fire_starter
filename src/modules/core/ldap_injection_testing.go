@@ -8,12 +8,7 @@ import (
 	"time"
 )
 
-// LDAPInjectionTestingResult holds the result of the LDAPInjectionTesting module execution.
-type LDAPInjectionTestingResult struct {
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
+type LDAPInjectionTestingResult = ProbeResult
 
 // LDAPInjectionTesting executes the ldap_injection_testing security technique.
 type LDAPInjectionTesting struct {
@@ -101,18 +96,5 @@ func (m *LDAPInjectionTesting) Execute(ctx context.Context) ([]LDAPInjectionTest
 }
 
 func init() {
-	RegisterModule("ldap_injection_testing", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
-
-		target := PayloadString(payload, "url", "")
-		onLog(fmt.Sprintf("Starting LDAPInjectionTesting on: %s", target))
-
-		tester := NewLDAPInjectionTesting(target)
-
-		return ModuleWrapper{
-			Module: tester,
-			ExecuteFunc: func(ctx context.Context) (any, error) {
-				return tester.Execute(ctx)
-			},
-		}, nil
-	})
+	registerSimpleModule("ldap_injection_testing", "LDAPInjectionTesting", NewLDAPInjectionTesting)
 }

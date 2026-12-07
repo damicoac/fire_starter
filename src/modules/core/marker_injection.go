@@ -80,61 +80,32 @@ func runMarkerInjection(ctx context.Context, client *http.Client, maxThreads int
 		baselineMarker = func(body string) bool { return spec.isMarker(body, "") }
 	}
 
-	jobs := make(chan string, len(spec.payloads))
-	for _, p := range spec.payloads {
-		jobs <- p
-	}
-	close(jobs)
-
 	var (
-		wg        sync.WaitGroup
 		mu        sync.Mutex
 		attempted atomic.Int64
 		failed    atomic.Int64
 	)
 
-	threads := maxThreads
-	if threads < 1 {
-		threads = 1
-	}
-
-	for range threads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for payload := range jobs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-				}
-				attempted.Add(1)
-				hit, probeFailed := runMarkerProbe(ctx, client, target, spec, baselineMarker, baselineBody, payload)
-				if probeFailed {
-					failed.Add(1)
-				}
-				if hit != nil {
-					mu.Lock()
-					stats.Hits = append(stats.Hits, *hit)
-					mu.Unlock()
-				}
-			}
-		}()
-	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-ctx.Done():
-		<-done
+	if err := runPool(ctx, maxThreads, spec.payloads, func(payload string) {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		attempted.Add(1)
+		hit, probeFailed := runMarkerProbe(ctx, client, target, spec, baselineMarker, baselineBody, payload)
+		if probeFailed {
+			failed.Add(1)
+		}
+		if hit != nil {
+			mu.Lock()
+			stats.Hits = append(stats.Hits, *hit)
+			mu.Unlock()
+		}
+	}); err != nil {
 		stats.Attempted = attempted.Load()
 		stats.Failed = failed.Load()
-		return stats, ctx.Err()
+		return stats, err
 	}
 
 	stats.Attempted = attempted.Load()

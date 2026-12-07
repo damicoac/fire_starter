@@ -39,6 +39,14 @@ type FindingRow struct {
 	Evidence string `json:"evidence"`
 }
 
+// ProbeResult is the common one-row finding shape reported by
+// probe-style modules: {target, status, detail}.
+type ProbeResult struct {
+	Target string `json:"target"`
+	Status string `json:"status"`
+	Detail string `json:"detail,omitempty"`
+}
+
 // ResultProvider is implemented by modules that can report a typed result.
 // The executor consults it after a successful Execute; modules without the
 // provider keep the legacy map[string]any envelope.
@@ -179,4 +187,22 @@ func PayloadInt(payload map[string]any, key string, fallback int) int {
 		}
 	}
 	return fallback
+}
+
+// registerSimpleModule registers the common factory shape: read the
+// target from payload "url", log "Starting <display> on: <target>",
+// construct the module, and wrap its Execute. Factories needing
+// cookies, threads, or custom payload handling keep RegisterModule.
+func registerSimpleModule[M interface {
+	Execute(context.Context) (R, error)
+}, R any](technique, display string, ctor func(target string) M) {
+	RegisterModule(technique, func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
+		target := PayloadString(payload, "url", "")
+		onLog(fmt.Sprintf("Starting %s on: %s", display, target))
+		tester := ctor(target)
+		return ModuleWrapper{
+			Module:      tester,
+			ExecuteFunc: func(ctx context.Context) (any, error) { return tester.Execute(ctx) },
+		}, nil
+	})
 }

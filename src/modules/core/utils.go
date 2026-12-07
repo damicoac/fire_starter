@@ -17,9 +17,10 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
-// DefaultTransport is the shared transport every module client uses; the
-// process configures it once via ConfigureTransport.
-var DefaultTransport http.RoundTripper = newDefaultTransport()
+// defaultTransport is the shared transport every module client uses; the
+// process configures it once via ConfigureTransport. SetDefaultTransport
+// and getDefaultTransport are the access surface.
+var defaultTransport http.RoundTripper = newDefaultTransport()
 
 // newDefaultTransport builds the pristine package default transport. Used for
 // the package var and by resetTransportForTest.
@@ -40,7 +41,7 @@ func newDefaultTransport() http.RoundTripper {
 	}
 }
 
-// defaultTransportMu guards Get/Set of DefaultTransport so test mock swaps do
+// defaultTransportMu guards Get/Set of defaultTransport so test mock swaps do
 // not race with client construction.
 var defaultTransportMu sync.RWMutex
 
@@ -106,7 +107,7 @@ func ConfigureTransport(cfg TransportConfig) error {
 	// aside) are preserved; fall back to net/http's stock transport when a
 	// non-*http.Transport round-tripper is installed.
 	var base *http.Transport
-	if tr, ok := DefaultTransport.(*http.Transport); ok && tr != nil {
+	if tr, ok := defaultTransport.(*http.Transport); ok && tr != nil {
 		base = tr.Clone()
 	} else {
 		base = http.DefaultTransport.(*http.Transport).Clone()
@@ -137,7 +138,7 @@ func ConfigureTransport(cfg TransportConfig) error {
 		},
 	}).DialContext
 
-	DefaultTransport = base
+	defaultTransport = base
 	activeTransportConfig = cfg
 	transportConfigured = true
 	return nil
@@ -147,21 +148,21 @@ func ConfigureTransport(cfg TransportConfig) error {
 // returns a function that restores the previous transport.
 func SetDefaultTransport(rt http.RoundTripper) (restore func()) {
 	defaultTransportMu.Lock()
-	previous := DefaultTransport
-	DefaultTransport = rt
+	previous := defaultTransport
+	defaultTransport = rt
 	defaultTransportMu.Unlock()
 	return func() {
 		defaultTransportMu.Lock()
-		DefaultTransport = previous
+		defaultTransport = previous
 		defaultTransportMu.Unlock()
 	}
 }
 
-// getDefaultTransport reads DefaultTransport under the package lock.
+// getDefaultTransport reads defaultTransport under the package lock.
 func getDefaultTransport() http.RoundTripper {
 	defaultTransportMu.RLock()
 	defer defaultTransportMu.RUnlock()
-	return DefaultTransport
+	return defaultTransport
 }
 
 // resetTransportForTest restores the pristine package default transport and
@@ -170,7 +171,7 @@ func getDefaultTransport() http.RoundTripper {
 // unexported so production code can never re-arm transport configuration.
 func resetTransportForTest() {
 	defaultTransportMu.Lock()
-	DefaultTransport = newDefaultTransport()
+	defaultTransport = newDefaultTransport()
 	activeTransportConfig = TransportConfig{}
 	transportConfigured = false
 	defaultTransportMu.Unlock()
@@ -183,6 +184,17 @@ func NewHTTPClient(timeout time.Duration) *http.Client {
 		Transport: getDefaultTransport(),
 		Jar:       jar,
 	}
+}
+
+// NewHTTPClientNoRedirect returns a client that returns the redirect
+// response itself instead of following it, sharing the package default
+// transport.
+func NewHTTPClientNoRedirect(timeout time.Duration) *http.Client {
+	client := NewHTTPClient(timeout)
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return client
 }
 
 // EnsureHTTPPrefix ensures the target URL starts with http:// or https://.
