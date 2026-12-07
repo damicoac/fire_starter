@@ -933,9 +933,11 @@ func (s *Server) Handler() http.Handler {
 		fmt.Fprint(w, `{"status":"ok"}`)
 	})
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
-	if s.oobBroker != nil {
-		mux.HandleFunc("/oob/", s.oobBroker.ServePublic)
-	}
+	// /oob/ is NOT registered here: the method-less "/oob/" pattern conflicts
+	// with the SPA catch-all "GET /" below (neither is more general under
+	// net/http precedence rules), which panicked Handler() construction in
+	// serve mode. It dispatches through a dedicated mux at the end of this
+	// function instead.
 	mux.HandleFunc("POST /api/v1/scans", s.handleCreateScan)
 	mux.HandleFunc("GET /api/v1/scans", s.handleListScans)
 	mux.HandleFunc("GET /api/v1/scans/{id}", s.handleGetScan)
@@ -1008,7 +1010,28 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 
-	return cors(auth(mux))
+	corsAuth := cors(auth(mux))
+	if s.oobBroker == nil {
+		return corsAuth
+	}
+	oobMux := http.NewServeMux()
+	oobMux.HandleFunc("/oob/", s.oobBroker.ServePublic)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Any verb hitting a canary path is callback evidence, so the broker
+		// must see them all; the dedicated mux keeps that method-agnostic
+		// match without conflicting with "GET /". Non-canonical spellings
+		// (e.g. "//oob/x") fall back to the cleaned path so mangled probes
+		// still land on the broker rather than the SPA.
+		p := r.URL.Path
+		if !strings.HasPrefix(p, "/oob/") {
+			p = cleanURLPath(p)
+		}
+		if strings.HasPrefix(p, "/oob/") {
+			oobMux.ServeHTTP(w, r)
+			return
+		}
+		corsAuth.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) handleCreateScan(w http.ResponseWriter, r *http.Request) {
