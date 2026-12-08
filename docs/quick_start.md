@@ -9,6 +9,7 @@ Fire Starter runs as a terminal-based autonomous security assessment agent. This
 - Credentials for the provider you plan to use:
   - `OPENROUTER_API_KEY`
 - Or a local OpenAI-compatible endpoint when using `-provider local`
+- For loopback targets (e.g. `-target http://127.0.0.1`), set `FIRE_STARTER_ALLOW_LOOPBACK_TARGET=true` — by design such targets are dropped unless this opt-in is set
 
 ## 2. Build
 

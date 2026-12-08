@@ -115,6 +115,7 @@ docker compose -f compose.yaml -f compose.external-db.yaml --profile tls up -d
 ```bash
 docker compose --profile local-llm up -d
 # Pull a model inside the ollama container, then select provider=local, base_url=http://ollama:11434
+# Scanning a loopback target? Set FIRE_STARTER_ALLOW_LOOPBACK_TARGET=true
 ```
 
 ### 2.7 Make Targets

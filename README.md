@@ -40,6 +40,7 @@ The agent performs active security testing and should be run only within approve
 - Provider credentials for the selected backend:
   - `OPENROUTER_API_KEY` for `-provider openrouter`
 - No cloud credential is required when using a local OpenAI-compatible endpoint via `-provider local`
+- For loopback targets (e.g. `-target http://127.0.0.1`), set `FIRE_STARTER_ALLOW_LOOPBACK_TARGET=true` — by design such targets are dropped unless this opt-in is set
 
 ### Build
 

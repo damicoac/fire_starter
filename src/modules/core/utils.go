@@ -129,12 +129,11 @@ func ConfigureTransport(cfg TransportConfig) error {
 		Timeout:   10 * time.Second,
 		KeepAlive: 30 * time.Second,
 		Control: func(network, address string, _ syscall.RawConn) error {
-			host, _, err := net.SplitHostPort(address)
-			if err != nil {
-				return fmt.Errorf("transport dial control: malformed address %q: %w", address, err)
-			}
 			if guard != nil {
-				return guard(context.Background(), network, host)
+				// The guard's contract expects the full host:port address
+				// (it splits the port itself); passing the bare host here
+				// failed every guarded dial with a malformed-address error.
+				return guard(context.Background(), network, address)
 			}
 			return nil
 		},

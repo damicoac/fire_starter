@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -23,6 +24,20 @@ import (
 	"fire_starter/src/executor"
 	core "fire_starter/src/modules/core"
 )
+
+// loopbackTargetsAllowed reports the opt-in FIRE_STARTER_ALLOW_LOOPBACK_TARGET
+// hatch: when set (true/1/yes), scan targets that resolve only to loopback
+// addresses are schedulable instead of silently dropped. The default stays
+// dropped: the guard keeps a scanner from attacking itself via wildcard DNS
+// or misconfigured scope, so enabling it is an explicit operator choice.
+func loopbackTargetsAllowed() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("FIRE_STARTER_ALLOW_LOOPBACK_TARGET"))) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
 
 // GenerateVulnID generates a deterministic hash for a vulnerability based on its target and description.
 func GenerateVulnID(target, finding string) string {
@@ -1251,7 +1266,7 @@ func (kg *KnowledgeGraph) AddIP(ip string) {
 	if ip == "0.0.0.0" || ip == "::" {
 		return
 	}
-	if parsed := net.ParseIP(ip); parsed != nil && parsed.IsLoopback() {
+	if parsed := net.ParseIP(ip); parsed != nil && parsed.IsLoopback() && !loopbackTargetsAllowed() {
 		return
 	}
 	defer kg.triggerUpdate()
@@ -1443,10 +1458,16 @@ func (kg *KnowledgeGraph) AddURL(u string, baseCtx string) {
 			allPlaceholder := true
 			for _, addr := range ips {
 				s := addr.IP.String()
-				if s != "0.0.0.0" && s != "::" && !addr.IP.IsLoopback() {
-					allPlaceholder = false
-					resolvedAllowedIPs = append(resolvedAllowedIPs, s)
+				if s == "0.0.0.0" || s == "::" {
+					continue
 				}
+				// Loopback counts as non-placeholder only under the opt-in
+				// hatch; otherwise a loopback-resolving host stays dropped.
+				if addr.IP.IsLoopback() && !loopbackTargetsAllowed() {
+					continue
+				}
+				allPlaceholder = false
+				resolvedAllowedIPs = append(resolvedAllowedIPs, s)
 			}
 			if allPlaceholder {
 				return
