@@ -78,7 +78,7 @@ Tests cover tab switching, log/status filters, and secrets masking.
 Run a short engagement:
 
 ```bash
-go run ./cmd/fire_starter -target http://127.0.0.1 -max-iters 3 -verbose
+FIRE_STARTER_ALLOW_LOOPBACK_TARGET=true go run ./cmd/fire_starter -target http://127.0.0.1 -max-iters 3 -verbose
 ```
 
 Expected outcomes:
@@ -98,14 +98,22 @@ go version
 
 The project requires `go 1.26.2` or newer.
 
+The § 5 smoke test additionally needs:
+
+- `OPENROUTER_API_KEY` — the default provider (`openrouter`) fails fast without it
+- `FIRE_STARTER_ALLOW_LOOPBACK_TARGET=true` — loopback-resolving targets are dropped by default
+
+Keyless alternative for the smoke command: append `-provider local -base-url http://127.0.0.1:11434` and point the target at a local OpenAI-compatible endpoint (the loopback opt-in still applies).
+
 ## 7. Documentation regression checklist
 
 When docs or website content changes, verify that:
 
 - Commands reference `./cmd/fire_starter`.
 - Flag names match `cmd/fire_starter/main.go`.
+- Loopback-target examples set `FIRE_STARTER_ALLOW_LOOPBACK_TARGET`.
 - Config examples include current fields such as `efficiency_mode` and `target_domains` when relevant.
 - Output artifact names match the code: `fire_starter_report.md`, `fire_starter_replay.md`, `fire_starter_findings.json`, and `fire_starter_findings.sarif`.
 - Module-development docs reference `src/modules/core`, not unsupported runtime paths.
 - TUI tab names and filter labels match `src/tui/model.go`.
-- Website copy matches the current CLI-first architecture.
+- Website copy matches the current embedded-server architecture (TUI and Web UI clients).

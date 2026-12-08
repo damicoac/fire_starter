@@ -25,6 +25,8 @@ Thanks for contributing.
 - `src/tui`: Bubble Tea terminal interface
 - `docs/`: user and developer documentation
 - `website/`: static project marketing site
+- `scripts/`: local development helpers (`start-db.sh` manages a persistent local Postgres)
+- `deploy/`: deployment assets (the Caddyfile for the `--profile tls` reverse proxy)
 - `operation/`: example agent configuration (`agent_config.example.json`)
 
 ## Adding or changing a module
@@ -47,7 +49,7 @@ If behavior, flags, outputs, or module workflows change, update the matching doc
 - `docs/deployment.md`
 - `docs/notes.md`
 - `SECURITY.md`
-- Deployment surfaces — `.env.example`, `compose.yaml`, `Containerfile`, and `Makefile` — when deployment behavior changes
+- Deployment surfaces — `.env.example`, `compose.yaml`, `compose.external-db.yaml`, `Containerfile`, `Makefile`, `deploy-container.sh`, `deploy/Caddyfile`, and `.github/workflows/` — when deployment behavior changes
 - `website/index.html` when the public project description changes
 
 ## Pull requests

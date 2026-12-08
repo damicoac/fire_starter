@@ -56,13 +56,15 @@ go build -o fire_starter ./cmd/fire_starter
 ### Minimal run
 
 ```bash
-./fire_starter -target http://127.0.0.1
+FIRE_STARTER_ALLOW_LOOPBACK_TARGET=true ./fire_starter -target http://127.0.0.1
 ```
+
+Without the `FIRE_STARTER_ALLOW_LOOPBACK_TARGET` opt-in, loopback-resolving targets are dropped by design (see the prerequisites above).
 
 ### Explicit provider and iteration settings
 
 ```bash
-./fire_starter \
+FIRE_STARTER_ALLOW_LOOPBACK_TARGET=true ./fire_starter \
   -target http://127.0.0.1 \
   -provider openrouter \
   -model openai/gpt-4o \
@@ -73,7 +75,7 @@ go build -o fire_starter ./cmd/fire_starter
 ### With a local OpenAI-compatible endpoint
 
 ```bash
-./fire_starter \
+FIRE_STARTER_ALLOW_LOOPBACK_TARGET=true ./fire_starter \
   -target http://127.0.0.1 \
   -provider local \
   -model llama3.1 \
@@ -113,6 +115,8 @@ docker compose up -d --build
 # Open http://127.0.0.1:8765/
 ```
 
+Prefer not to build? CI publishes a prebuilt multi-arch image to `ghcr.io/damicoac/fire_starter` — run it directly or set `FIRE_STARTER_IMAGE=ghcr.io/damicoac/fire_starter:main` in `.env` (see [docs/deployment.md](docs/deployment.md)).
+
 For HTTPS on any cloud VM (`--profile tls`), external managed databases (`compose.external-db.yaml`), local Ollama (`--profile local-llm`), security hardening, and adding custom database backends, see [docs/deployment.md](docs/deployment.md).
 
 | Variable | Default | Purpose |
@@ -122,6 +126,7 @@ For HTTPS on any cloud VM (`--profile tls`), external managed databases (`compos
 | `FIRE_STARTER_API_TOKEN` | _(empty)_ | Bearer token required on non-loopback `-serve` binds (`*_FILE` supported) |
 | `FIRE_STARTER_ALLOW_UNAUTHENTICATED` | `false` | Opt-out for non-loopback `-serve` behind an authenticating proxy/VPN |
 | `PORT` / `FIRE_STARTER_ADDR` | `127.0.0.1:8765` (`0.0.0.0:8765` in container) | Listen address for `-serve` |
+| `FIRE_STARTER_ALLOW_LOOPBACK_TARGET` | `false` | Opt-in to schedule loopback-resolving scan targets (dropped by default) |
 
 See [docs/deployment.md](docs/deployment.md) for the complete environment-variable table, secrets via `*_FILE`, and all deployment topologies.
 

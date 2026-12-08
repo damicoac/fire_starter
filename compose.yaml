@@ -39,19 +39,27 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    # Optional: writable mount when FIRE_STARTER_REPORTS_DIR is set (service is read_only):
+    # volumes:
+    #   - ${FIRE_STARTER_REPORTS_DIR:-./reports}:/reports
     security_opt:
       - no-new-privileges:true
     ports:
       - "${FIRE_STARTER_BIND_HOST:-127.0.0.1}:${FIRE_STARTER_PORT:-8765}:8765"
+      # Optional: publish the dedicated OOB callback listener (pair with FIRE_STARTER_OOB_ADDR, e.g. 0.0.0.0:9090):
+      # - "${FIRE_STARTER_BIND_HOST:-127.0.0.1}:${FIRE_STARTER_OOB_PORT:-9090}:9090"
     environment:
       FIRE_STARTER_DB_BACKEND: "${FIRE_STARTER_DB_BACKEND:-postgres}"
       FIRE_STARTER_DB_URI: "${FIRE_STARTER_DB_URI:-postgres://${POSTGRES_USER:-fire_starter}:${POSTGRES_PASSWORD:-fire_starter_change_me}@postgres:5432/${POSTGRES_DB:-fire_starter}?sslmode=disable}"
+      FIRE_STARTER_DB_WAIT_SECONDS: "${FIRE_STARTER_DB_WAIT_SECONDS:-}"
       FIRE_STARTER_API_TOKEN: "${FIRE_STARTER_API_TOKEN:-}"
       FIRE_STARTER_ALLOW_UNAUTHENTICATED: "${FIRE_STARTER_ALLOW_UNAUTHENTICATED:-false}"
       FIRE_STARTER_MAX_SCANS: "${FIRE_STARTER_MAX_SCANS:-2}"
       FIRE_STARTER_CORS_ORIGIN: "${FIRE_STARTER_CORS_ORIGIN:-}"
       FIRE_STARTER_OOB_HOST: "${FIRE_STARTER_OOB_HOST:-}"
+      FIRE_STARTER_OOB_ADDR: "${FIRE_STARTER_OOB_ADDR:-}"
       FIRE_STARTER_LOG_FORMAT: "${FIRE_STARTER_LOG_FORMAT:-json}"
+      FIRE_STARTER_REPORTS_DIR: "${FIRE_STARTER_REPORTS_DIR:-}"
       FIRE_STARTER_ALLOW_CUSTOM_BASE_URL: "${FIRE_STARTER_ALLOW_CUSTOM_BASE_URL:-}"
       FIRE_STARTER_ALLOWED_BASE_URLS: "${FIRE_STARTER_ALLOWED_BASE_URLS:-http://ollama:11434}"
       FIRE_STARTER_DENY_CIDRS: "${FIRE_STARTER_DENY_CIDRS:-}"

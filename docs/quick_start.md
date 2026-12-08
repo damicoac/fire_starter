@@ -25,7 +25,7 @@ go build -o fire_starter ./cmd/fire_starter
 ### Native Go binary (local TUI + local SQLite)
 
 ```bash
-./fire_starter -target http://127.0.0.1
+FIRE_STARTER_ALLOW_LOOPBACK_TARGET=true ./fire_starter -target http://127.0.0.1
 ```
 
 This starts the interactive TUI immediately and stores findings and target state in `./fire_starter.db` (no Docker or Postgres required).
@@ -46,7 +46,7 @@ Alternatively, point the TUI at an existing server instead of starting one local
 Example with explicit provider settings:
 
 ```bash
-./fire_starter \
+FIRE_STARTER_ALLOW_LOOPBACK_TARGET=true ./fire_starter \
   -target http://127.0.0.1 \
   -provider openrouter \
   -model openai/gpt-4o \
@@ -57,7 +57,7 @@ Example with explicit provider settings:
 Example with a local endpoint:
 
 ```bash
-./fire_starter \
+FIRE_STARTER_ALLOW_LOOPBACK_TARGET=true ./fire_starter \
   -target http://127.0.0.1 \
   -provider local \
   -model llama3.1 \
@@ -110,6 +110,10 @@ Notes:
 - `-verbose`: debug logging
 - `-efficiency=false`: force deeper target completion rules instead of aggressive triage
 - `-fresh`: start a clean assessment: clear the target's persisted engagement state (phase, executed tools, sitemap, findings) before running. Default behavior resumes the previous run.
+- `-serve`: run the headless REST API + Web UI server (no TUI)
+- `-server <url>`: drive a remote fire_starter API server from the TUI (set `FIRE_STARTER_API_TOKEN` when the server requires a bearer token)
+- `-insecure-tls`: skip TLS certificate verification (self-signed lab endpoints only)
+- `-db-backend` / `-db-uri`: database backend and connection URI or SQLite path (needed for the Postgres path in § 7; native runs default to `sqlite://fire_starter.db`)
 
 Full flag reference: [README § CLI flags](../README.md#cli-flags).
 

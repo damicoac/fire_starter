@@ -1,6 +1,6 @@
 # Agent Data Flow and Architecture
 
-Fire Starter uses a CLI-first orchestration model centered around a shared knowledge graph plus pluggable persistence (SQLite by default for the native binary, PostgreSQL in container deployments). The entrypoint in `cmd/fire_starter/main.go` opens the store and starts an embedded REST+SSE API server; the Bubble Tea TUI runs as that server's HTTP/SSE client, and every scan executes in its own worker subprocess while the orchestration layer evaluates targets.
+Fire Starter uses an embedded-server orchestration model centered around a shared knowledge graph plus pluggable persistence (SQLite by default for the native binary, PostgreSQL in container deployments). The entrypoint in `cmd/fire_starter/main.go` opens the store and starts an embedded REST+SSE API server; the Bubble Tea TUI runs as that server's HTTP/SSE client, and every scan executes in its own worker subprocess while the orchestration layer evaluates targets.
 
 ## High-level data flow
 
@@ -78,8 +78,8 @@ Each scan runs in its own worker subprocess (`-scan-worker`, spawned by the serv
 
 It is responsible for:
 
-- provider initialization for OpenAI, Anthropic, Gemini, and local OpenAI-compatible endpoints, with provider aliases (`ollama` routes to an OpenAI-compatible client with `/v1` auto-appended to the base URL; `google` routes to Gemini)
-- target normalization and scope enforcement
+- provider initialization for OpenRouter (default; requires `OPENROUTER_API_KEY`) and local OpenAI-compatible endpoints (`ollama` is an alias for `local`; `/v1` is auto-appended to the base URL when missing)
+- target normalization and scope enforcement — loopback-resolving targets are dropped unless `FIRE_STARTER_ALLOW_LOOPBACK_TARGET=true` is set (`src/matrix/knowledge_graph.go`)
 - loading and scoring tools from the decision matrix
 - driving per-target execution phases
 - persisting vulnerabilities and execution logs

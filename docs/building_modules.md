@@ -46,9 +46,11 @@ Most modules wrap a concrete struct inside `ModuleWrapper`, which gives the exec
 
 `RegisterModule` trims and lowercases the technique key and panics on duplicate registration. Lookup is `GetModuleFactory(technique)`, and `RegisteredModuleTechniques()` backs a startup drift check that hard-fails when `decisions.json` and the registry disagree — a new technique must land in both places in the same change.
 
+Simple modules — those that only need a target URL, an optional thread count, and `ModuleWrapper` wrapping — should use the generic `registerSimpleModule[M, R]` shorthand (`src/modules/core/registry.go`) instead of hand-writing a factory: it reads the target from the `url` payload key (falling back to `target`), applies `threads` through `ThreadConfigurable`, and wraps the constructor's module in a `ModuleWrapper`. Modules that report typed results implement `ResultProvider`, whose `ModuleResult` (`status`, `summary`, `findings`, `data`, `pocs`) replaces the legacy `map[string]any` envelope downstream. The manual `RegisterModule` example below remains valid when you need full control over factory behavior.
+
 ## Recommended implementation pattern
 
-1. Define a module struct that embeds or exposes `BaseModule` behavior when you need shared helpers such as HTTP clients, PoC recording, or cookie injection.
+1. Define a module struct that embeds or exposes `BaseModule` behavior when you need shared helpers such as scoped HTTP clients (see [Scoped HTTP transport](#scoped-http-transport-required)), PoC recording, or cookie injection.
 2. Parse payload values in the factory.
 3. Return a `ModuleWrapper` whose `ExecuteFunc` calls the concrete implementation.
 4. Register the factory from `init()` so it is available at startup.
@@ -85,6 +87,12 @@ func init() {
     })
 }
 ```
+
+## Scoped HTTP transport (required)
+
+All module HTTP egress must construct clients through `NewHTTPClient(timeout)` or `NewHTTPClientNoRedirect(timeout)` (`src/modules/core/utils.go`). These clients share the package-default transport, configured once by `ConfigureTransport(TransportConfig)`, whose connect-time dial guard enforces target scope on the resolved `host:port` of every actual connection — a hostname that re-resolves to an out-of-scope address between check-time payload inspection and connect time is still caught, closing the DNS-rebinding TOCTOU.
+
+Raw `&http.Client{}`, `http.DefaultClient`, or hand-rolled custom transports bypass scope enforcement entirely and are not acceptable for module traffic.
 
 ## Proof-of-concept evidence
 
