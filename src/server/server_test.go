@@ -1204,3 +1204,121 @@ func TestWildcardCorsOrigin(t *testing.T) {
 		t.Fatalf("Access-Control-Allow-Origin = %q, want *", got)
 	}
 }
+
+// TestServerShutdownEndpoint covers POST /api/v1/server/shutdown: the
+// configured callback fires after a 202 answer (a), an unconfigured server
+// answers 500 (b), and a token-configured server rejects unauthenticated
+// calls (c).
+func TestServerShutdownEndpoint(t *testing.T) {
+	t.Run("fires configured callback", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		fired := make(chan struct{})
+		srv, err := New(WithRunner(&fakeRunner{}), WithShutdownRequest(func() { close(fired) }))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ts := httptest.NewServer(srv.Handler())
+		t.Cleanup(ts.Close)
+
+		resp, err := http.Post(ts.URL+"/api/v1/server/shutdown", "application/json", nil)
+		if err != nil {
+			t.Fatalf("POST shutdown: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("status = %d, want 202 (body %s)", resp.StatusCode, body)
+		}
+		if !strings.Contains(string(body), "shutting down") {
+			t.Fatalf("body = %q, want it to mention shutting down", body)
+		}
+		select {
+		case <-fired:
+		case <-time.After(1 * time.Second):
+			t.Fatal("shutdown callback did not fire within 1s")
+		}
+	})
+
+	t.Run("500 when unconfigured", func(t *testing.T) {
+		srv, _, ts := newTestServer(t)
+		resp, err := http.Post(ts.URL+"/api/v1/server/shutdown", "application/json", nil)
+		if err != nil {
+			t.Fatalf("POST shutdown: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500 (body %s)", resp.StatusCode, body)
+		}
+		// The nil callback must never be invoked.
+		if srv.shutdownRequest != nil {
+			t.Fatal("shutdownRequest unexpectedly configured")
+		}
+	})
+
+	t.Run("401 without bearer when token set", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		srv, err := New(WithRunner(&fakeRunner{}), WithToken("sekrit"), WithShutdownRequest(func() {}))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ts := httptest.NewServer(srv.Handler())
+		t.Cleanup(ts.Close)
+
+		resp, err := http.Post(ts.URL+"/api/v1/server/shutdown", "application/json", nil)
+		if err != nil {
+			t.Fatalf("POST shutdown: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", resp.StatusCode)
+		}
+
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/server/shutdown", nil)
+		req.Header.Set("Authorization", "Bearer sekrit")
+		ok, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST shutdown with bearer: %v", err)
+		}
+		ok.Body.Close()
+		if ok.StatusCode != http.StatusAccepted {
+			t.Fatalf("status with bearer = %d, want 202", ok.StatusCode)
+		}
+	})
+}
+
+// TestSSEStreamEndsOnShutdown pins the contract that Shutdown cancels the
+// root context and open SSE pumps exit on it, so httpSrv.Shutdown drains
+// promptly instead of waiting out its deadline for every stream.
+func TestSSEStreamEndsOnShutdown(t *testing.T) {
+	srv, _, ts := newTestServer(t)
+	resp := postScan(t, ts, `{"target":"http://example.internal"}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /scans: %d, want 201", resp.StatusCode)
+	}
+	sum := decodeSummary(t, resp)
+
+	req, err := http.Get(ts.URL + "/api/v1/scans/" + sum.ID + "/events")
+	if err != nil {
+		t.Fatalf("GET events: %v", err)
+	}
+	defer resp.Body.Close()
+	defer req.Body.Close()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, req.Body) // returns on handler close (EOF)
+		done <- err
+	}()
+	go func() {
+		_ = srv.Shutdown(context.Background())
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("stream read: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("SSE stream did not end within 3s of Shutdown")
+	}
+}

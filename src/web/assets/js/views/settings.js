@@ -1,45 +1,52 @@
-// form.js — New Scan modal: 15 fields in the original terminal-client order,
-// prefilled from DEFAULT_SCAN_CONFIG, client-side validation mirroring
-// scanForm.config(), and inline 400/409/503 errors without discarding input.
-// The modal lives in the persistent #modal-new-scan containers, so listeners
-// attach once (module flag) and events are delegated over re-rendered content.
+// settings.js — unified Settings modal: Connection (server URL + API token),
+// Scan (the former New Scan form), and Server Control (two-step graceful
+// shutdown). Absorbs the old form.js and the connect modal from chrome.js.
+// The panel lives in the persistent #modal-settings containers, so listeners
+// attach once (module flag) and events are delegated over re-rendered
+// content; while open the panel DOM is left untouched so in-progress typing
+// and focus survive re-renders (1s ticker, SSE, polls).
 
 import { DEFAULT_SCAN_CONFIG, getState, setState } from '/js/state.js';
 import { escapeHTML } from '/js/format.js';
-import { createScan, followScan } from '/js/actions.js';
+import { createScan, followScan, getApi, testConnect, shutdownServer } from '/js/actions.js';
+import { normalizeBaseURL } from '/js/api.js';
 
 const MAX_INPUT_LEN = 1024; // input cap kept from the terminal client
 
-// Field table — order mirrors the original scanForm.newScanForm.
+// Field table — grouped for the Settings modal; order within each group
+// mirrors the original scanForm.newScanForm. db_uri is gone: the server
+// force-overrides it (WithEnforceDBURI("")), so the field was dead weight.
 const FIELDS = [
-  { key: 'target', label: 'Target', type: 'text', required: true },
-  { key: 'provider', label: 'Provider', type: 'text', list: 'provider-list' },
-  { key: 'model', label: 'Model', type: 'text' },
-  { key: 'base_url', label: 'Base URL', type: 'text' },
-  { key: 'max_iters', label: 'Max Iters', type: 'number' },
-  { key: 'efficiency_mode', label: 'Efficiency Mode', type: 'bool' },
-  { key: 'fresh_run', label: 'Fresh Run', type: 'bool' },
-  { key: 'verbose', label: 'Verbose', type: 'bool' },
-  { key: 'tls_skip_verify', label: 'TLS Skip Verify', type: 'bool' },
-  { key: 'oob_public_host', label: 'OOB Public Host', type: 'text' },
-  { key: 'db_uri', label: 'DB URI', type: 'text' },
-  { key: 'target_domains', label: 'Target Domains', type: 'text', placeholder: 'comma separated' },
-  { key: 'ip_whitelist', label: 'IP Whitelist', type: 'text', placeholder: 'comma separated' },
-  { key: 'rules_of_engagement', label: 'Rules of Engagement', type: 'textarea' },
-  { key: 'credentials', label: 'Credentials', type: 'text', placeholder: 'user:pass, user:pass' },
+  { key: 'target', label: 'Target', type: 'text', required: true, group: 'Target' },
+  { key: 'provider', label: 'Provider', type: 'text', list: 'provider-list', group: 'Engine' },
+  { key: 'model', label: 'Model', type: 'text', group: 'Engine' },
+  { key: 'base_url', label: 'LLM Provider URL', type: 'text', group: 'Engine' },
+  { key: 'max_iters', label: 'Max Iters', type: 'number', group: 'Engine' },
+  { key: 'target_domains', label: 'Target Domains', type: 'text', placeholder: 'comma separated', group: 'Scope' },
+  { key: 'ip_whitelist', label: 'IP Whitelist', type: 'text', placeholder: 'comma separated', group: 'Scope' },
+  { key: 'rules_of_engagement', label: 'Rules of Engagement', type: 'textarea', group: 'Scope' },
+  { key: 'efficiency_mode', label: 'Efficiency Mode', type: 'bool', group: 'Run options' },
+  { key: 'fresh_run', label: 'Fresh Run', type: 'bool', group: 'Run options' },
+  { key: 'verbose', label: 'Verbose', type: 'bool', group: 'Run options' },
+  { key: 'tls_skip_verify', label: 'TLS Skip Verify', type: 'bool', group: 'Run options' },
+  { key: 'oob_public_host', label: 'OOB Public Host', type: 'text', group: 'Advanced' },
+  { key: 'credentials', label: 'Credentials', type: 'text', placeholder: 'user:pass, user:pass', group: 'Advanced' },
 ];
 
 const PROVIDERS = ['openrouter', 'local'];
+const SHUTDOWN_CONFIRM_MS = 3000;
 
 let mounted = false;
 let lastOpen = false;
-let draft = null;      // 15 editable keys; rebuilt from defaults when null
+let draft = null;        // editable scan-form keys; rebuilt from defaults when null
 let errMsg = '';
 let submitting = false;
+let confirmArmed = false; // shutdown two-step state
+let confirmTimer = null;
 
 // ── draft helpers ──────────────────────────────────────────────────────────
 
-/** Flatten DEFAULT_SCAN_CONFIG into the 15 editable draft fields. */
+/** Flatten DEFAULT_SCAN_CONFIG into the editable draft fields. */
 function defaultDraft() {
   const d = DEFAULT_SCAN_CONFIG;
   return {
@@ -53,7 +60,6 @@ function defaultDraft() {
     verbose: !!d.verbose,
     tls_skip_verify: !!d.tls_skip_verify,
     oob_public_host: d.oob_public_host || '',
-    db_uri: d.db_uri || '',
     target_domains: (d.target_domains || []).join(','),
     ip_whitelist: (d.ip_whitelist || []).join(','),
     rules_of_engagement: d.rules_of_engagement || '',
@@ -89,7 +95,6 @@ function buildConfig() {
     verbose: false,
     tls_skip_verify: false,
     oob_public_host: '',
-    db_uri: '',
     target_domains: [],
     ip_whitelist: [],
     rules_of_engagement: '',
@@ -115,7 +120,6 @@ function buildConfig() {
   cfg.tls_skip_verify = !!draft.tls_skip_verify;
 
   cfg.oob_public_host = get('oob_public_host');
-  cfg.db_uri = get('db_uri');
   cfg.target_domains = splitList(get('target_domains'));
   cfg.ip_whitelist = splitList(get('ip_whitelist'));
   cfg.rules_of_engagement = get('rules_of_engagement');
@@ -140,8 +144,69 @@ function errorHTML(extraHTML = '') {
 
 function showError(msg, extraHTML = '') {
   errMsg = msg;
-  const el = document.querySelector('#modal-new-scan-panel .form-err');
+  // The panel holds several .form-err blocks (connection, form, shutdown);
+  // scan-form validation belongs in the form's own.
+  const el = document.querySelector('#modal-settings-panel #new-scan-form .form-err');
   if (el) el.innerHTML = errorHTML(extraHTML);
+}
+
+// ── connection section (moved from chrome.js submitConnect) ────────────────
+
+function submitConnect() {
+  const urlInput = document.getElementById('connect-url');
+  if (!urlInput) return;
+  const tokenInput = document.getElementById('connect-token');
+  const status = document.getElementById('connect-status');
+  if (status) status.textContent = '';
+
+  const normalized = normalizeBaseURL(urlInput.value);
+  if (normalized === null) {
+    if (status) status.textContent = 'Invalid URL (must start http:// or https://)';
+    return;
+  }
+
+  const api = getApi();
+  api.setBaseURL(normalized);
+  if (tokenInput) api.setToken(tokenInput.value);
+
+  // testConnect() (actions): lists scans, toasts + closes this modal on
+  // success, writes the failure to #connect-status otherwise.
+  try {
+    const p = testConnect();
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch {
+    /* surfaced by the coordinator */
+  }
+}
+
+// ── server control (two-step graceful shutdown) ────────────────────────────
+
+function disarmShutdown() {
+  confirmArmed = false;
+  if (confirmTimer) {
+    clearTimeout(confirmTimer);
+    confirmTimer = null;
+  }
+  const btn = document.getElementById('shutdown-btn');
+  if (btn) btn.textContent = 'Shutdown Server';
+}
+
+function onShutdownClick() {
+  if (!confirmArmed) {
+    confirmArmed = true;
+    const btn = document.getElementById('shutdown-btn');
+    if (btn) btn.textContent = 'Confirm Shutdown';
+    confirmTimer = setTimeout(disarmShutdown, SHUTDOWN_CONFIRM_MS);
+    return;
+  }
+  disarmShutdown();
+  const btn = document.getElementById('shutdown-btn');
+  if (btn) btn.disabled = true;
+  shutdownServer().catch((err) => {
+    if (btn) btn.disabled = false;
+    const status = document.getElementById('shutdown-status');
+    if (status) status.textContent = (err && err.message) || String(err);
+  });
 }
 
 // ── events ─────────────────────────────────────────────────────────────────
@@ -149,7 +214,7 @@ function showError(msg, extraHTML = '') {
 function onInput(e) {
   const el = e.target;
   const k = el.dataset && el.dataset.field;
-  if (!k || !draft || !(k in draft)) return;
+  if (!k || !draft || !(k in draft)) return; // connect inputs carry no data-field
   draft[k] = el.type === 'checkbox' ? el.checked : el.value;
 }
 
@@ -159,7 +224,7 @@ async function onSubmit(e) {
   e.preventDefault();
   if (submitting) return;
 
-  const panel = document.getElementById('modal-new-scan-panel');
+  const panel = document.getElementById('modal-settings-panel');
   syncDraftFromDOM(panel);
   errMsg = '';
 
@@ -195,6 +260,14 @@ function onClick(e) {
     setState({ activeModal: null }, 'form:cancel');
     return;
   }
+  if (e.target.closest('#connect-test')) {
+    submitConnect();
+    return;
+  }
+  if (e.target.closest('#shutdown-btn')) {
+    onShutdownClick();
+    return;
+  }
   const followBtn = e.target.closest('#follow-existing');
   if (followBtn && followBtn.dataset.id) {
     setState({ activeModal: null }, 'form:follow-existing');
@@ -204,7 +277,7 @@ function onClick(e) {
 
 export function mount() {
   if (mounted) return;
-  const backdrop = document.getElementById('modal-new-scan');
+  const backdrop = document.getElementById('modal-settings');
   if (!backdrop) return;
   mounted = true;
   backdrop.addEventListener('submit', onSubmit); // bubbles from the form
@@ -245,26 +318,75 @@ function fieldRow(f) {
   );
 }
 
+/** Render the scan form fields with a `<h3 class="settings-h">` header
+ * whenever the field's group changes. */
+function groupedFieldRows() {
+  let html = '';
+  let group = '';
+  for (const f of FIELDS) {
+    if (f.group !== group) {
+      group = f.group;
+      html += `<h3 class="settings-h">${escapeHTML(group)}</h3>`;
+    }
+    html += fieldRow(f);
+  }
+  return html;
+}
+
 function populate(panel) {
+  const st = getState();
+  const api = getApi();
+  const connectHint = st.authRequired ? 'API token required to access this server.' : '';
   panel.innerHTML =
-    '<h2>New Scan</h2>' +
-    '<form id="new-scan-form" class="form-grid" novalidate>' +
-      FIELDS.map(fieldRow).join('') +
+    `<h2>Settings</h2>` +
+
+    `<h3 class="settings-h">Connection</h3>` +
+    `<div class="form-grid">` +
+      `<div class="form-row">` +
+        `<label class="f-label" for="connect-url">Server URL</label>` +
+        `<input type="text" id="connect-url" value="${escapeHTML(api.baseURL || '')}"` +
+               ` placeholder="http://host:port (blank = same-origin)" autocomplete="url" spellcheck="false">` +
+      `</div>` +
+      `<div class="form-row">` +
+        `<label class="f-label" for="connect-token">API Token</label>` +
+        `<input type="password" id="connect-token" value="${escapeHTML(api.token || '')}"` +
+               ` placeholder="Optional bearer token (required for remote/cloud servers)" autocomplete="off" spellcheck="false">` +
+      `</div>` +
+    `</div>` +
+    `<div class="form-actions">` +
+      `<button class="btn" type="button" id="connect-test">Test &amp; Save</button>` +
+    `</div>` +
+    `<div class="form-err" id="connect-status">${escapeHTML(connectHint)}</div>` +
+
+    `<h3 class="settings-h">Scan</h3>` +
+    `<form id="new-scan-form" class="form-grid" novalidate>` +
+      groupedFieldRows() +
       `<datalist id="provider-list">${PROVIDERS.map((p) => `<option value="${p}"></option>`).join('')}</datalist>` +
-      '<div class="form-actions">' +
-        '<button type="button" class="btn" id="form-cancel">Cancel</button>' +
-        `<button type="submit" class="btn btn-primary" id="form-submit"${submitting ? ' disabled' : ''}>Submit</button>` +
-      '</div>' +
+      `<div class="form-actions">` +
+        `<button type="button" class="btn" id="form-cancel">Close</button>` +
+        `<button type="submit" class="btn btn-primary" id="form-submit"${submitting ? ' disabled' : ''}>Start Scan</button>` +
+      `</div>` +
       `<div class="form-err">${errorHTML()}</div>` +
-    '</form>';
+    `</form>` +
+
+    `<h3 class="settings-h">Server Control</h3>` +
+    `<div class="form-grid">` +
+      `<div class="form-row">` +
+        `<span class="f-muted">Gracefully stops all running scans and shuts the server down.</span>` +
+      `</div>` +
+    `</div>` +
+    `<div class="form-actions">` +
+      `<button type="button" class="btn btn-danger" id="shutdown-btn">Shutdown Server</button>` +
+    `</div>` +
+    `<div class="form-err" id="shutdown-status"></div>`;
 }
 
 export function renderModal() {
-  const backdrop = document.getElementById('modal-new-scan');
-  const panel = document.getElementById('modal-new-scan-panel');
+  const backdrop = document.getElementById('modal-settings');
+  const panel = document.getElementById('modal-settings-panel');
   if (!backdrop || !panel) return;
 
-  const open = getState().activeModal === 'new-scan';
+  const open = getState().activeModal === 'settings';
   backdrop.hidden = !open;
 
   if (!open) {
@@ -284,7 +406,13 @@ export function renderModal() {
     // typing focus and caret survive unrelated state changes (ticker, SSE).
     if (!draft) draft = defaultDraft();
     errMsg = '';
+    disarmShutdown();
     populate(panel);
+    const focus = getState().settingsFocus;
+    const el = focus === 'connection'
+      ? panel.querySelector('#connect-url')
+      : panel.querySelector('#nf-target');
+    if (el) el.focus();
   }
   lastOpen = true;
 }

@@ -83,7 +83,8 @@ const initialState = {
   reportScrollTopPending: false,
 
   // Modals
-  activeModal: null,      // null | 'new-scan' | 'help' | 'connect'
+  activeModal: null,      // null | 'settings' | 'help'
+  settingsFocus: '',      // 'connection' | 'scan' | '' — section to focus when Settings opens
 };
 
 let state = initialState;

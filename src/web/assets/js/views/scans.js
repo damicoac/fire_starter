@@ -1,7 +1,10 @@
 // scans.js — Scans tab: registry list with live
 // status glyphs, durations, filter, and per-row quick actions. Selection is
 // preserved across the 2s poll by scan id; rows re-render only when the
-// rendered signature (ids/statuses/durations/selection) changes.
+// rendered signature (ids/statuses/selection) changes. The live duration
+// text is NOT part of the signature: updateDurations patches the duration
+// span in place on every render so row DOM stays stable while a scan runs
+// (a re-render every tick would swallow clicks landing on the old node).
 
 import { getState, setState } from '/js/state.js';
 import { escapeHTML, formatDuration, scanGlyph, scanStatusColorVar } from '/js/format.js';
@@ -72,7 +75,7 @@ function ensureSkeleton(root) {
       return;
     }
     if (e.target.closest('#scan-new')) {
-      setState({ activeModal: 'new-scan' }, 'scan:new');
+      setState({ activeModal: 'settings', settingsFocus: 'scan' }, 'scan:new');
       return;
     }
     if (e.target.closest('#scan-refresh')) {
@@ -113,7 +116,7 @@ function rowHTML(sc, now, s) {
       `<span style="color:var(${color})">${escapeHTML(status)}</span>` +
       `<span style="overflow:hidden;text-overflow:ellipsis">${escapeHTML(target)}</span>` +
       (sc.model ? `<span class="f-muted">${escapeHTML(sc.model)}</span>` : '') +
-      (dur ? `<span class="f-muted">${escapeHTML(dur)}</span>` : '') +
+      `<span class="row-dur f-muted">${escapeHTML(dur)}</span>` +
       '<span class="row-actions">' +
         '<button class="btn" data-act="follow">Follow</button>' +
         (running ? '<button class="btn" data-act="stop">Stop</button>' : '') +
@@ -144,6 +147,21 @@ export function mount(root) {
   ensureSkeleton(root);
 }
 
+/** Patch only the duration text of existing rows so row DOM is never
+ * replaced while a scan runs (clicks survive the 1s ticks). Runs on every
+ * render, changed or not. */
+function updateDurations(listEl, list, now) {
+  const byId = new Map(list.map((sc) => [sc.id, sc]));
+  for (const row of listEl.querySelectorAll('.list-row')) {
+    const sc = byId.get(row.dataset.id);
+    if (!sc) continue;
+    const el = row.querySelector('.row-dur');
+    if (!el) continue;
+    const text = scanElapsedText(sc, now) || '';
+    if (el.textContent !== text) el.textContent = text;
+  }
+}
+
 export function render(root) {
   if (root) lastRoot = root;
   const listEl = ensureSkeleton(root);
@@ -156,11 +174,12 @@ export function render(root) {
   const now = Date.now();
   const sig =
     list.map((sc) =>
-      `${sc.id}:${sc.status}:${scanElapsedText(sc, now)}:${sc.id === s.selectedScanId ? 1 : 0}`
+      `${sc.id}:${sc.status}:${sc.id === s.selectedScanId ? 1 : 0}`
     ).join('|') + `#${s.connDown ? 'down' : 'up'}#${s.scans.length}#${s.scansFilter}`;
-  if (sig === prevSig) return;
+  const changed = sig !== prevSig;
   prevSig = sig;
-  listEl.innerHTML = listHTML(list, now, s);
+  if (changed) listEl.innerHTML = listHTML(list, now, s);
+  updateDurations(listEl, list, now);
 }
 
 /** Focus the filter input — wired to the `/` key by the app.js router. */

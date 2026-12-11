@@ -190,6 +190,16 @@ func main() {
 	effOOBHost := resolveOOBHost(cfg.OOBPublicHost)
 	effOOBAddr := resolveOOBAddr()
 
+	// Unified shutdown trigger: SIGINT/SIGTERM and POST /api/v1/server/
+	// shutdown funnel through one idempotent, non-blocking channel send.
+	shutdownReq := make(chan string, 1)
+	requestShutdown := func(cause string) {
+		select {
+		case shutdownReq <- cause:
+		default:
+		}
+	}
+
 	opts := []server.Option{
 		server.WithHost(bindHost),
 		server.WithToken(token),
@@ -226,6 +236,7 @@ func main() {
 		log.Fatalf("OOB broker: %v", berr)
 	}
 	opts = append(opts, server.WithOOBBroker(broker))
+	opts = append(opts, server.WithShutdownRequest(func() { requestShutdown("api") }))
 
 	srv, err := server.New(opts...)
 	if err != nil {
@@ -260,12 +271,29 @@ func main() {
 	log.Infof("Web UI available at %s/", apiBaseURL)
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-	<-sig
+	var cause string
+	select {
+	case s := <-sig:
+		cause = fmt.Sprintf("signal %v", s)
+		log.Infof("%s received — shutting down gracefully (press Ctrl+C again to force)", cause)
+	case cause = <-shutdownReq:
+		log.Infof("shutdown requested via %s", cause)
+	}
+	// Second signal forces exit (defers are skipped deliberately).
+	go func() {
+		<-sig
+		log.Error("second signal received — forcing exit")
+		os.Exit(130)
+	}()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(shutdownCtx) // stops all worker subprocesses and OOB broker
-	_ = httpSrv.Shutdown(shutdownCtx)
+	if err := srv.Shutdown(shutdownCtx); err != nil { // stops all worker subprocesses and OOB broker
+		log.Errorf("stopping scans: %v", err)
+	}
+	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+		log.Errorf("http drain: %v", err)
+	}
 }
 
 func configureLogging() {

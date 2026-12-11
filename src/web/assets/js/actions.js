@@ -10,8 +10,8 @@ let stopStream = null; // abort fn of the live SSE stream
 
 api.onAuthError = () => {
   const s = getState();
-  if (!s.authRequired || s.activeModal !== 'connect') {
-    setState({ authRequired: true, activeModal: 'connect' }, 'auth');
+  if (!s.authRequired || s.activeModal !== 'settings') {
+    setState({ authRequired: true, activeModal: 'settings', settingsFocus: 'connection' }, 'auth');
   }
 };
 
@@ -174,10 +174,19 @@ export async function testConnect() {
     toast(e.message || String(e), true);
     throw e;
   }
-  setState({ connDown: false, authRequired: false, activeModal: null }, 'connect');
+  setState({ connDown: false, authRequired: false, activeModal: null }, 'settings:connected');
   toast('Connected');
   await refreshScans();
   return true;
+}
+
+/** Ask the server to shut down gracefully (Settings modal two-step).
+ * Resolves on 2xx: toasts and closes the modal. Rejects with ApiError so
+ * the modal can show the error inline. */
+export async function shutdownServer() {
+  await api.shutdownServer();
+  toast('Server shutting down…');
+  setState({ activeModal: null }, 'shutdown');
 }
 
 /** Abort the live SSE stream (shutdown path). */

@@ -1,8 +1,8 @@
-// chrome.js — top bar (2-line status strip), tab bar, footer ShortHelp legend,
-// and the help + connect modals (plan §6).
-// Zero dependencies. The coordinator calls mountChrome() once, then
-// renderChrome() / renderHelpModal() / renderConnectModal() on every state
-// change; tickChrome() advances the braille spinner frame once per second.
+// chrome.js — top bar (2-line status strip), tab bar, and footer ShortHelp
+// legend, plus the help modal (the unified Settings modal lives in
+// settings.js). Zero dependencies. The coordinator calls mountChrome() once,
+// then renderChrome() / renderHelpModal() on every state change;
+// tickChrome() advances the braille spinner frame once per second.
 
 import {
   getState, setState, TABS, getSeverityCounts, getPhaseCounts,
@@ -11,8 +11,6 @@ import {
   escapeHTML, formatDuration, PHASE_ORDER, PHASE_SHORT,
   phaseColorVar, scanGlyph, scanStatusFgClass, severitySummaryBadgesHTML,
 } from '/js/format.js';
-import { normalizeBaseURL } from '/js/api.js';
-import { getApi, testConnect } from '/js/actions.js';
 import { scanElapsedText } from './scans.js';
 
 const TAB_LABELS = {
@@ -78,7 +76,6 @@ const HELP_GROUPS = [
 ];
 
 let mounted = false;
-let connectOpen = false;
 
 /** Advance the braille spinner frame; the coordinator calls this from its 1s
  * ticker right before renderChrome(). */
@@ -89,7 +86,7 @@ export function tickChrome() {
 // ── Small HTML helpers ─────────────────────────────────────────────────────
 
 function serverButtonHTML() {
-  return `<button class="top-server-btn" type="button">⚙ Server</button>`;
+  return `<button class="top-server-btn" type="button">⚙ Settings</button>`;
 }
 
 // ── Top bar line 1 (mirror of Model.topBarView) ──
@@ -116,31 +113,21 @@ function severityBadgesHTML(kg) {
   });
 }
 
-function topLine1HTML(st) {
-  const parts = [];
-  const navOpen = document.getElementById('app') && document.getElementById('app').classList.contains('nav-open');
-  parts.push('<span class="top-brand"><button class="nav-toggle" type="button" title="Toggle sidebar" aria-label="Toggle navigation" aria-expanded="' + (navOpen ? 'true' : 'false') + '"><span class="nav-ico">' + NAV_ICONS.menu + '</span></button><span class="top-title">🔥 Fire Starter</span></span>');
-
-  const sel = selectedScan(st);
-  if (sel) {
-    parts.push(scanStatusHTML(sel));
-  } else if (st.finishedReportLine) {
-    parts.push('<span class="top-dim">Finished</span>');
-  } else {
-    parts.push(
-      `<span class="spinner">${SPINNER_FRAMES[spinnerIdx]}</span> <span class="top-dim">Working…</span>`,
-    );
-  }
-
-  if (st.connDown) parts.push('<span class="top-warn">⚠ server unreachable</span>');
-  parts.push(`<span class="top-dim">⏱ ${escapeHTML(formatDuration(Math.max(0, Date.now() - SESSION_START)))}</span>`);
-
-  const targets = st.kg && st.kg.targets ? Object.keys(st.kg.targets).length : 0;
-  parts.push(`<span class="top-dim">Targets ${targets}</span>`);
-  parts.push(severityBadgesHTML(st.kg));
-  parts.push('<span class="top-actions">' + serverButtonHTML(st) +
-    '<button class="top-help-btn" type="button" title="Help (?)">? Help</button></span>');
-  return parts.join('<span class="top-sep">│</span>');
+// Static line-1 skeleton: built ONCE at mount. Every span it contains is
+// either static (brand, nav toggle, actions) or addressed by id and updated
+// in place by renderChrome() — the buttons are never replaced, so clicks
+// survive the 1s ticks.
+function topLine1SkeletonHTML() {
+  const app = document.getElementById('app');
+  const navOpen = !!(app && app.classList.contains('nav-open'));
+  return '<span class="top-brand"><button class="nav-toggle" type="button" title="Toggle sidebar" aria-label="Toggle navigation" aria-expanded="' + (navOpen ? 'true' : 'false') + '"><span class="nav-ico">' + NAV_ICONS.menu + '</span></button><span class="top-title">🔥 Fire Starter</span></span>' +
+    '<span id="top-status"></span>' +
+    '<span class="top-warn" id="top-connwarn" hidden>⚠ server unreachable</span>' +
+    '<span class="top-dim" id="top-session"></span>' +
+    '<span class="top-dim" id="top-targets"></span>' +
+    '<span id="top-sev"></span>' +
+    '<span class="top-actions">' + serverButtonHTML() +
+    '<button class="top-help-btn" type="button" title="Help (?)">? Help</button></span>';
 }
 
 // ── Top bar line 2 (mirror of phaseBreakdown) ────
@@ -172,30 +159,6 @@ function helpPanelHTML() {
     '<div class="form-actions"><button class="btn" type="button" id="help-close">Close</button></div>';
 }
 
-function connectPanelHTML() {
-  const st = getState();
-  const api = getApi();
-  const hint = st.authRequired ? 'API token required to access this server.' : '';
-  return `
-    <h2>⚙ Server Connection</h2>
-    <div class="form-grid">
-      <div class="form-row">
-        <label class="f-label" for="connect-url">Server URL</label>
-        <input type="text" id="connect-url" value="${escapeHTML(api.baseURL || '')}"
-               placeholder="http://host:port (blank = same-origin)" autocomplete="url" spellcheck="false">
-      </div>
-      <div class="form-row">
-        <label class="f-label" for="connect-token">API Token</label>
-        <input type="password" id="connect-token" value="${escapeHTML(api.token || '')}"
-               placeholder="Optional bearer token (required for remote/cloud servers)" autocomplete="off" spellcheck="false">
-      </div>
-    </div>
-    <div class="form-actions">
-      <button class="btn" type="button" id="connect-test">Connect &amp; Test</button>
-    </div>
-    <div class="form-err" id="connect-status">${escapeHTML(hint)}</div>`;
-}
-
 /** Toggle + populate the help overlay. Called by the coordinator on every
  * state change; visible iff activeModal === 'help'. */
 export function renderHelpModal() {
@@ -205,60 +168,6 @@ export function renderHelpModal() {
   const open = getState().activeModal === 'help';
   backdrop.hidden = !open;
   if (open) panel.innerHTML = helpPanelHTML();
-}
-
-/** Toggle + populate the connect modal. While already open the panel DOM is
- * left untouched so in-progress typing and focus survive re-renders; input
- * values are seeded from state only on the hidden→visible transition. */
-export function renderConnectModal() {
-  const backdrop = document.getElementById('modal-connect');
-  const panel = document.getElementById('modal-connect-panel');
-  if (!backdrop || !panel) return;
-  const open = getState().activeModal === 'connect';
-  if (!open) {
-    backdrop.hidden = true;
-    connectOpen = false;
-    return;
-  }
-  if (connectOpen) return;
-  panel.innerHTML = connectPanelHTML();
-  backdrop.hidden = false;
-  connectOpen = true;
-}
-
-// ── Connect modal actions ──────────────────────────────────────────────────
-
-function submitConnect() {
-  const urlInput = document.getElementById('connect-url');
-  if (!urlInput) return;
-  const tokenInput = document.getElementById('connect-token');
-  const status = document.getElementById('connect-status');
-  if (status) status.textContent = '';
-
-  const normalized = normalizeBaseURL(urlInput.value);
-  if (normalized === null) {
-    if (status) status.textContent = 'Invalid URL (must start http:// or https://)';
-    return;
-  }
-
-  const api = getApi();
-  api.setBaseURL(normalized);
-  if (tokenInput) api.setToken(tokenInput.value);
-
-  // testConnect() (coordinator): lists scans, toasts + closes this modal on
-  // success, writes the failure to #connect-status otherwise.
-  try {
-    const p = testConnect();
-    if (p && typeof p.catch === 'function') p.catch(() => {});
-  } catch {
-    /* surfaced by the coordinator */
-  }
-}
-
-function onConnectPanelClick(e) {
-  if (e.target.closest('#connect-test')) {
-    submitConnect();
-  }
 }
 
 // ── Mount + render ─────────────────────────────────────────────────────────
@@ -295,7 +204,8 @@ export function mountChrome() {
     });
   }
 
-  // ⚙ Server button (re-rendered on every render → delegated listener).
+  // ⚙ Settings button + nav toggle + help (line 1 is now static → the
+  // delegated listener is belt-and-suspenders; the buttons are never replaced).
   const topLine1 = document.getElementById('top-line1');
   if (topLine1) {
     topLine1.addEventListener('click', (e) => {
@@ -315,13 +225,13 @@ export function mountChrome() {
         return;
       }
       if (!e.target.closest('.top-server-btn')) return;
-      setState({ activeModal: 'connect' }, 'click:server');
+      setState({ activeModal: 'settings', settingsFocus: 'connection' }, 'click:server');
     });
   }
 
-  // Backdrop click dismissal (help + connect; click on the backdrop itself,
+  // Backdrop click dismissal (help; click on the backdrop itself,
   // not the panel inside it).
-  for (const id of ['modal-help', 'modal-connect']) {
+  for (const id of ['modal-help']) {
     const backdrop = document.getElementById(id);
     if (!backdrop) continue;
     backdrop.addEventListener('click', (e) => {
@@ -341,12 +251,6 @@ export function mountChrome() {
     });
   }
 
-  // Connect modal panel: delegated click handler.
-  const connectPanel = document.getElementById('modal-connect-panel');
-  if (connectPanel) {
-    connectPanel.addEventListener('click', onConnectPanelClick);
-  }
-
   // Footer ShortHelp legend (static).
   const footer = document.getElementById('footer-bar');
   if (footer) {
@@ -356,17 +260,47 @@ export function mountChrome() {
       '<span class="key">g</span> summaries · <span class="key">?</span> help';
   }
 
+  const line1 = document.getElementById('top-line1');
+  if (line1 && !line1.dataset.skeleton) {
+    line1.dataset.skeleton = '1';
+    line1.innerHTML = topLine1SkeletonHTML();
+  }
+
   renderChrome();
 }
 
 /** Re-render the chrome from state: top bar lines + active tab highlight.
  * Called on every state change (and by the coordinator's 1s ticker, after
- * tickChrome(), so elapsed times and the spinner frame stay live). */
+ * tickChrome(), so elapsed times and the spinner frame stay live). Line 1's
+ * buttons are static — only text spans are patched — so clicks never land on
+ * detached nodes. */
 export function renderChrome() {
   const st = getState();
 
-  const line1 = document.getElementById('top-line1');
-  if (line1) line1.innerHTML = topLine1HTML(st);
+  const statusEl = document.getElementById('top-status');
+  if (statusEl) {
+    const sel = selectedScan(st);
+    let statusHTML;
+    if (sel) statusHTML = scanStatusHTML(sel);
+    else if (st.finishedReportLine) statusHTML = '<span class="top-dim">Finished</span>';
+    else statusHTML = `<span class="spinner">${SPINNER_FRAMES[spinnerIdx]}</span> <span class="top-dim">Working…</span>`;
+    if (statusEl.innerHTML !== statusHTML) statusEl.innerHTML = statusHTML;
+  }
+  const warnEl = document.getElementById('top-connwarn');
+  if (warnEl) warnEl.hidden = !st.connDown;
+  const sessionEl = document.getElementById('top-session');
+  if (sessionEl) sessionEl.textContent = '⏱ ' + formatDuration(Math.max(0, Date.now() - SESSION_START));
+  const targetsEl = document.getElementById('top-targets');
+  if (targetsEl) {
+    const targets = st.kg && st.kg.targets ? Object.keys(st.kg.targets).length : 0;
+    targetsEl.textContent = 'Targets ' + targets;
+  }
+  const sevEl = document.getElementById('top-sev');
+  if (sevEl) {
+    const sevHTML = severityBadgesHTML(st.kg);
+    if (sevEl.innerHTML !== sevHTML) sevEl.innerHTML = sevHTML;
+  }
+
   const line2 = document.getElementById('top-line2');
   if (line2) line2.innerHTML = topLine2HTML(st);
 

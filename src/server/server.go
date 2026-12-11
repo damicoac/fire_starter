@@ -116,6 +116,7 @@ type Server struct {
 	baseURLPolicySet   bool
 	allowedBaseURLs    []string
 	defaultOOBHost     string
+	shutdownRequest    func() // invoked via POST /api/v1/server/shutdown; nil disables it
 	oobBroker          *OOBBroker
 	extraWorkerEnv     []string
 	rootCtx            context.Context
@@ -182,6 +183,14 @@ func WithBaseURLPolicy(allowCustom bool, allowedPrefixes []string) Option {
 // request does not specify one.
 func WithDefaultOOBHost(host string) Option {
 	return func(s *Server) { s.defaultOOBHost = strings.TrimSpace(host) }
+}
+
+// WithShutdownRequest sets the callback invoked by POST
+// /api/v1/server/shutdown. It must be non-blocking: the HTTP handler
+// responds before the callback runs (it is launched in a goroutine).
+// A nil fn makes the endpoint answer 500 "shutdown not configured".
+func WithShutdownRequest(fn func()) Option {
+	return func(s *Server) { s.shutdownRequest = fn }
 }
 
 // WithOOBBroker attaches a multiplexed OOB callback broker to the server
@@ -948,6 +957,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/scans/{id}/findings.json", s.handleFindingsJSON)
 	mux.HandleFunc("GET /api/v1/scans/{id}/findings.sarif", s.handleFindingsSARIF)
 	mux.HandleFunc("GET /api/v1/scans/{id}/events", s.handleEvents)
+	mux.HandleFunc("POST /api/v1/server/shutdown", s.handleServerShutdown)
 	if s.webHandler != nil {
 		mux.Handle("GET /", s.webHandler)
 	}
@@ -1260,6 +1270,19 @@ func eventFrame(ev api.WorkerEvent) (string, []byte) {
 	}
 }
 
+// handleServerShutdown asks the process to shut down gracefully. The
+// response is written before the callback runs so the client always gets
+// a complete answer, then main's signal/serve teardown proceeds exactly
+// as if the user had pressed Ctrl+C.
+func (s *Server) handleServerShutdown(w http.ResponseWriter, _ *http.Request) {
+	if s.shutdownRequest == nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "shutdown not configured"})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "shutting down"})
+	go s.shutdownRequest()
+}
+
 // handleEvents serves the per-scan SSE stream: replay (buffered logs, then
 // latest KG, then terminal event if any) followed by live events. The
 // connection stays open after terminal events. Every write is bounded by a
@@ -1352,6 +1375,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-s.rootCtx.Done():
+			return // Shutdown cancels the root ctx: close streams so httpSrv.Shutdown drains promptly
 		case <-ticker.C:
 			if time.Since(lastWrite) < sseKeepaliveInterval {
 				continue // events kept the stream alive; no comment needed

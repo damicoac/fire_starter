@@ -95,6 +95,11 @@ export class ApiClient {
     await this.#fetchJSON('DELETE', `/api/v1/scans/${encodeURIComponent(id)}`);
   }
 
+  /** Ask the server process to shut down gracefully. */
+  async shutdownServer() {
+    await this.#fetchJSON('POST', '/api/v1/server/shutdown');
+  }
+
   async getReport(id) {
     let resp;
     try {

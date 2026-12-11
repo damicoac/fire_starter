@@ -10,7 +10,7 @@ import * as targets from '/js/views/targets.js';
 import * as sitemap from '/js/views/sitemap.js';
 import * as findings from '/js/views/findings.js';
 import * as report from '/js/views/report.js';
-import * as form from '/js/views/form.js';
+import * as settings from '/js/views/settings.js';
 import { followScan, stopScan, deleteScan, refreshScans, loadReport, abortStream, getApi, focusTab } from '/js/actions.js';
 
 const views = { scans, logs, targets, sitemap, findings, report };
@@ -81,8 +81,7 @@ function armTicker() {
 function renderAll() {
   chrome.renderChrome();
   chrome.renderHelpModal();
-  chrome.renderConnectModal();
-  form.renderModal();
+  settings.renderModal();
   const s = getState();
   const want = s.activeTab || 'scans';
   if (!TABS.includes(want)) {
@@ -228,7 +227,7 @@ function onKeyDown(e) {
       else if (tab === 'targets' && views.targets.focusFilter) views.targets.focusFilter();
       e.preventDefault();
       break;
-    case 'n': setState({ activeModal: 'new-scan' }, 'key:n'); break;
+    case 'n': setState({ activeModal: 'settings', settingsFocus: 'scan' }, 'key:n'); break;
     case 'd': if (tab === 'scans' && s.selectedScanId) deleteScan(s.selectedScanId); break;
     case 'r': refreshScans(); break;
     case '?': setState({ activeModal: 'help' }, 'key:?'); break;
@@ -248,7 +247,7 @@ function onKeyDown(e) {
 
 function boot() {
   chrome.mountChrome();
-  form.mount();
+  settings.mount();
   activate(getState().activeTab || 'scans');
   chrome.renderChrome();
   renderAll('boot');

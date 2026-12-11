@@ -177,7 +177,6 @@ html, body {
   overflow: hidden;
 }
 .top-line { display: flex; align-items: center; gap: 8px; overflow: hidden; }
-.top-sep { color: var(--fg-muted); }
 .top-title { color: var(--pink); font-size: 16px; font-weight: 800; }
 .top-dim { color: var(--fg-dim); }
 .top-muted { color: var(--fg-muted); }
@@ -650,6 +649,18 @@ table.data-table tr.list-row.selected td { background: var(--row-selected); }
 .form-row input[type="checkbox"] { accent-color: var(--pink); width: 15px; height: 15px; }
 .form-actions { display: flex; gap: 8px; margin-top: 16px; justify-content: flex-end; }
 .form-err { color: var(--red); margin-top: 8px; min-height: 1.2em; white-space: pre-wrap; }
+
+/* ── Settings modal section headers ───────────────────────── */
+.settings-h {
+  margin: 18px 0 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  color: var(--fg-dim);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
 
 /* ── Toasts ──────────────────────────────────────────────── */
 #toast-holder {
