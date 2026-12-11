@@ -1,4 +1,4 @@
-// scans.js — Scans tab (port of src/tui/scans.go): registry list with live
+// scans.js — Scans tab: registry list with live
 // status glyphs, durations, filter, and per-row quick actions. Selection is
 // preserved across the 2s poll by scan id; rows re-render only when the
 // rendered signature (ids/statuses/durations/selection) changes.

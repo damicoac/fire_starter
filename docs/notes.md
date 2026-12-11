@@ -2,7 +2,7 @@
 
 ## Repository trajectory
 
-The codebase has evolved from a streamable HTTP server concept into an embedded-server orchestration model (API server + TUI/Web UI clients). Documentation previously lagged this shift and referenced old run paths.
+The codebase has evolved from a streamable HTTP server concept into an embedded-server orchestration model (API server + Web UI client). Documentation previously lagged this shift and referenced old run paths.
 
 ## Current architecture (validated)
 

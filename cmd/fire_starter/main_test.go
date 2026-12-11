@@ -40,16 +40,13 @@ func TestResolveServeAddrEnvPrecedence(t *testing.T) {
 	}
 }
 
-func TestResolveReportsDirByMode(t *testing.T) {
+func TestResolveReportsDirDefault(t *testing.T) {
 	t.Setenv("FIRE_STARTER_REPORTS_DIR", "")
-	if got := resolveReportsDir(false); got != "reports" {
-		t.Errorf("TUI mode default reportsDir = %q, want reports", got)
-	}
-	if got := resolveReportsDir(true); got != "" {
-		t.Errorf("serve mode default reportsDir = %q, want empty (stateless)", got)
+	if got := resolveReportsDir(); got != "" {
+		t.Errorf("default reportsDir = %q, want empty (stateless)", got)
 	}
 	t.Setenv("FIRE_STARTER_REPORTS_DIR", "/data/reports")
-	if got := resolveReportsDir(true); got != "/data/reports" {
+	if got := resolveReportsDir(); got != "/data/reports" {
 		t.Errorf("env reportsDir = %q, want /data/reports", got)
 	}
 }

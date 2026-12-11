@@ -125,7 +125,8 @@ export function appendLogs(entries) {
 }
 
 // ── Pure derived selectors ────────────────────────────────────────────────
-// Ports of the TUI's parseKG ordering (score desc, value asc) and findings
+// Derived-selector invariants (unchanged since the terminal era): parseKG
+// ordering (score desc, value asc) and findings
 // aggregation. All take the raw KGSnapshot wire shape:
 //   { v, targets: {value: KGTargetDTO}, vulnerability_records: [...] }
 // KGTargetDTO: { value, type, score, current_phase, open_ports, tokens,

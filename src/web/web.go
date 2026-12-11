@@ -1,6 +1,6 @@
 // Package web embeds the zero-dependency web client (HTML/CSS/JS) served by
-// fire_starter -serve. It imports only stdlib so src/server can depend on it
-// without cycles.
+// the fire_starter server at `/`. It imports only stdlib so src/server can
+// depend on it without cycles.
 package web
 
 import (

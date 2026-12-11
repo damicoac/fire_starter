@@ -5,19 +5,19 @@ import (
 )
 
 // KGSnapshot is the wire shape of the worker's kg events (v1). It mirrors
-// only the fields the TUI consumes from matrix.KnowledgeGraph's
+// only the fields the Web UI consumes from matrix.KnowledgeGraph's
 // ToJSONWithoutTestCases output; the site map travels as raw JSON and is
-// decoded into matrix.SiteMap by the TUI, which owns that type. api
+// decoded by the Web UI's sitemap view. api
 // deliberately does NOT import src/matrix (that would invert the layering:
-// matrix is a lower layer than api). The kg_test.go and tui-side drift
-// tests fail when matrix's json tags change without this DTO following.
+// matrix is a lower layer than api). kg_test.go fails when matrix's json
+// tags change without this DTO following.
 type KGSnapshot struct {
 	V                    int                    `json:"v"`
 	Targets              map[string]KGTargetDTO `json:"targets"`
 	VulnerabilityRecords []KGVulnerabilityDTO   `json:"vulnerability_records"`
 }
 
-// KGTargetDTO mirrors matrix.Target's TUI-consumed fields. SiteMap is a
+// KGTargetDTO mirrors matrix.Target's Web-UI-consumed fields. SiteMap is a
 // passthrough: bytes in, bytes out — matrix's type stays authoritative.
 type KGTargetDTO struct {
 	Value           string            `json:"value"`

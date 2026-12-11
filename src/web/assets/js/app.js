@@ -1,6 +1,6 @@
 // app.js — main coordinator: mounts chrome + tab views + modals, runs the
 // registry poller and UI ticker, and owns the global keyboard router
-// (port of src/tui/keys.go + web additions v/a/0).
+// (TUI-era keymap kept for muscle-memory parity + web additions v/a/0).
 
 import { getState, setState, subscribe, getAllFindings, TABS, LOG_FILTERS, FINDINGS_STATUS_CYCLE } from '/js/state.js';
 import * as chrome from '/js/views/chrome.js';
@@ -41,7 +41,7 @@ async function pollOnce() {
   await refreshScans();
   const s = getState();
   // Initial-load ergonomics: follow the first running scan when nothing is
-  // followed yet (same as the TUI's poll behavior). Once per page load:
+  // followed yet (same as the original poll behavior). Once per page load:
   // after the user deliberately unfollows/deletes, polls must not re-grab.
   if (!s.followedScanId && !autoFollowDone) {
     const running = s.scans.find((sc) => sc.status === 'running');
@@ -177,7 +177,7 @@ function onKeyDown(e) {
     return;
   }
   if (modalOpen) {
-    // any further key dismisses the help overlay; other modals keep focus
+    // '?' toggles the help overlay; 'q' also closes it; other modals keep focus
     if (s.activeModal === 'help' && (e.key === '?' || e.key === 'q')) {
       setState({ activeModal: null }, 'key:esc');
     }
@@ -236,7 +236,7 @@ function onKeyDown(e) {
     case 'a': if (tab === 'sitemap') sitemap.toggleScope(); break;
     case '0': if (tab === 'sitemap') sitemap.fitGraph(); break;
     case 'q':
-      // no quit on the web — mirror TUI by closing any open UI
+      // no quit on the web — q only closes any open UI (terminal-era habit)
       if (s.activeModal) setState({ activeModal: null }, 'key:q');
       break;
     default:

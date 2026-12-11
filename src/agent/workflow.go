@@ -194,7 +194,7 @@ func newAgentEnv(target string, cfg Config, onKGUpdate func(*matrix.KnowledgeGra
 	kg := matrix.NewKnowledgeGraph()
 	kg.ConfigTarget = target
 	// Install the update callback BEFORE restoring persisted state or seeding
-	// scope so observers (TUI) see the initial population too.
+	// scope so observers (the Web UI) see the initial population too.
 	kg.SetOnUpdate(onKGUpdate)
 
 	env := &agentEnv{

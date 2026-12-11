@@ -33,7 +33,7 @@ func TestParseLogLineMarkers(t *testing.T) {
 				t.Fatalf("category = %q, want %q", entry.Category, tc.category)
 			}
 			// Raw-text contract: plain timestamp prefix + the untouched line,
-			// no ANSI escape bytes anywhere (presentation lives in the TUI).
+			// no ANSI escape bytes anywhere (presentation lives in the Web UI).
 			if entry.Text != "13:45:07 "+tc.line {
 				t.Fatalf("text = %q, want plain timestamp + raw line", entry.Text)
 			}

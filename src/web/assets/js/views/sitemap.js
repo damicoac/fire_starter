@@ -1,5 +1,5 @@
 // sitemap.js — dual-mode Sitemap tab: interactive SVG Network Map (graph)
-// or the faithful TUI tree explorer, sharing the same selection / collapse /
+// or the faithful tree explorer, sharing the same selection / collapse /
 // filter state so toggling `v` preserves everything.
 
 import { getState, setState, getSortedTargets, getTargetVulns, SITEMAP_FILTERS } from '/js/state.js';
@@ -15,7 +15,7 @@ let prevSig = '';
 let graphFitted = false;
 let prevTreeKg = null; // snapshot identity for the tree cheap-path signature
 
-// ── helpers (ports of src/tui/sitemap.go; tree utils shared via
+// ── helpers (shared sitemap semantics; tree utils shared via
 //    /js/sitemap-shared.js with the netmap engine) ──────────────────────────
 
 /** status-tag CSS class for a node's HTTP status band (styles.css .st0–.st4). */

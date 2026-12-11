@@ -35,13 +35,13 @@ const NAV_ICONS = {
   menu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>',
 };
 
-// Session elapsed reference — mirrors the TUI's m.start (model.go:935).
+// Session elapsed reference — session starts at page load.
 const SESSION_START = Date.now();
 
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 let spinnerIdx = 0;
 
-// FullHelp groups (src/tui/keys.go:59-66) plus the web-only additions column.
+// Help overlay groups (terminal-era FullHelp layout) plus the web-only additions column.
 const HELP_GROUPS = [
   {
     title: 'Global',
@@ -92,7 +92,7 @@ function serverButtonHTML() {
   return `<button class="top-server-btn" type="button">⚙ Server</button>`;
 }
 
-// ── Top bar line 1 (mirror of Model.topBarView, src/tui/model.go:918-956) ──
+// ── Top bar line 1 (mirror of Model.topBarView) ──
 
 function selectedScan(st) {
   const id = st.selectedScanId || st.followedScanId;
@@ -143,7 +143,7 @@ function topLine1HTML(st) {
   return parts.join('<span class="top-sep">│</span>');
 }
 
-// ── Top bar line 2 (mirror of phaseBreakdown, src/tui/model.go:243-259) ────
+// ── Top bar line 2 (mirror of phaseBreakdown) ────
 
 function topLine2HTML(st) {
   const counts = getPhaseCounts(st.kg);

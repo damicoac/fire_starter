@@ -24,7 +24,7 @@ COPY --from=build --chown=10001:10001 /out/fire_starter /app/fire_starter
 WORKDIR /data
 USER 10001:10001
 
-# Container mode defaults to headless Server + Web UI backed by PostgreSQL.
+# Container mode runs the REST API + Web UI server backed by PostgreSQL.
 # PORT defaults to 8765 and can be overridden via -e PORT=... or -e FIRE_STARTER_ADDR=...
 # Override FIRE_STARTER_DB_BACKEND / FIRE_STARTER_DB_URI to use another backend.
 ENV FIRE_STARTER_DB_BACKEND=postgres \
@@ -36,4 +36,3 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
   CMD ["/app/fire_starter", "-healthcheck"]
 
 ENTRYPOINT ["/app/fire_starter"]
-CMD ["-serve"]

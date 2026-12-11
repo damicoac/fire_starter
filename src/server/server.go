@@ -1,6 +1,7 @@
 // Package server hosts the fire_starter REST API and the scan-registry that
-// manages one worker subprocess per scan. The TUI (src/tui) is a pure HTTP
-// client of this API; nothing here imports the TUI.
+// manages one worker subprocess per scan. The embedded Web UI (src/web) and
+// any REST/SSE clients are pure HTTP clients of this API; nothing here
+// imports UI code.
 package server
 
 import (
@@ -810,8 +811,8 @@ func (s *Server) DeleteScan(id string) error {
 }
 
 // ListScans returns all scans, newest first. Summaries omit Result: the
-// report body only ships on the single-scan endpoint, keeping the 2s TUI
-// poll payload small.
+// report body only ships on the single-scan endpoint, keeping the 2s
+// Web UI poll payload small.
 func (s *Server) ListScans() []api.ScanSummary {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -1148,7 +1148,7 @@ func TestAddTestCaseInformationalDoesNotClobberResolvedRow(t *testing.T) {
 // targets' tokens and credentials (both target-attributed secrets) and omit
 // session cookies entirely — SessionCookies is keyed by sessionID, so
 // per-target scoping is impossible and omission is the only sound option.
-// Whole-graph dumps (report/TUI surface) keep everything.
+// Whole-graph dumps (report/Web UI surface) keep everything.
 func TestScopedDumpOmitsCrossTargetSecrets(t *testing.T) {
 	kg := NewKnowledgeGraph()
 	defer kg.Close()

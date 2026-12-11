@@ -126,7 +126,8 @@ export class ApiClient {
    *   onTerminalError(msg)    — 404 (scan gone); reconnect stops
    * Returns stop() which aborts the current connection. Reconnects use
    * exponential backoff (1s doubling to a 30s cap, reset to 1s after any
-   * delivered event) exactly like src/tui/client.go.
+   * delivered event) — the server replays missed events, so reconnects are
+   * lossless.
    */
   streamScan(id, gen, handlers) {
     const ctrl = new AbortController();
@@ -176,8 +177,7 @@ export class ApiClient {
         if (stopped || ctrl.signal.aborted) return;
         if (!ok) return; // terminal event seen: close cleanly, no reconnect
         // Connection dropped without a terminal event: if frames arrived,
-        // reset to the base delay; otherwise double per failed attempt
-        // (mirrors src/tui/client.go).
+        // reset to the base delay; otherwise double per failed attempt.
         await sleepBackoff();
       }
     };

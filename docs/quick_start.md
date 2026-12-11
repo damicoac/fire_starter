@@ -1,6 +1,6 @@
 # Quick Start
 
-Fire Starter runs as a terminal-based autonomous security assessment agent. This guide covers the fastest path from clone to first authorized run.
+Fire Starter runs as a self-hosted web application wrapping an autonomous security assessment agent. This guide covers the fastest path from clone to first authorized run.
 
 ## 1. Prerequisites
 
@@ -22,13 +22,13 @@ go build -o fire_starter ./cmd/fire_starter
 
 ## 3. Run a first engagement
 
-### Native Go binary (local TUI + local SQLite)
+### Native Go binary (local Web UI + local SQLite)
 
 ```bash
 FIRE_STARTER_ALLOW_LOOPBACK_TARGET=true ./fire_starter -target http://127.0.0.1
 ```
 
-This starts the interactive TUI immediately and stores findings and target state in `./fire_starter.db` (no Docker or Postgres required).
+This starts the REST API + embedded Web UI on `http://127.0.0.1:8765/` (override with `-addr`), auto-starts the scan because `-target` names one, and blocks until Ctrl+C. Open the URL in a browser; findings and target state are stored in `./fire_starter.db` (no Docker or Postgres required).
 
 ### Containerized Server + Web UI + PostgreSQL
 
@@ -40,8 +40,6 @@ docker compose up -d --build
 ```
 
 See [deployment.md](deployment.md) for cloud VM HTTPS (`--profile tls`), external managed databases, and custom database backends.
-
-Alternatively, point the TUI at an existing server instead of starting one locally: `./fire_starter -server http://127.0.0.1:8765` (set `FIRE_STARTER_API_TOKEN` when the server requires a bearer token).
 
 Example with explicit provider settings:
 
@@ -110,34 +108,30 @@ Notes:
 - `-verbose`: debug logging
 - `-efficiency=false`: force deeper target completion rules instead of aggressive triage
 - `-fresh`: start a clean assessment: clear the target's persisted engagement state (phase, executed tools, sitemap, findings) before running. Default behavior resumes the previous run.
-- `-serve`: run the headless REST API + Web UI server (no TUI)
-- `-server <url>`: drive a remote fire_starter API server from the TUI (set `FIRE_STARTER_API_TOKEN` when the server requires a bearer token)
 - `-insecure-tls`: skip TLS certificate verification (self-signed lab endpoints only)
 - `-db-backend` / `-db-uri`: database backend and connection URI or SQLite path (needed for the Postgres path in § 7; native runs default to `sqlite://fire_starter.db`)
 
 Full flag reference: [README § CLI flags](../README.md#cli-flags).
 
-## 6. TUI controls
+## 6. Web UI controls
 
-The workbench has six tabs — Scans, Logs, Targets, Sitemap, Findings, Report — switched with `1`–`6` or `Tab` / `Shift+Tab`. The mouse wheel scrolls the focused pane and clicking the tab bar switches tabs.
+The workbench has six tabs — Scans, Logs, Targets, Sitemap, Findings, Report — switched with `1`–`6` or `Tab` / `Shift+Tab`. You can also switch tabs by clicking the tab bar.
 
-- `Up` / `Down` or `k` / `j`: scroll the focused pane or move the selection
-- `?`: show the full help overlay (any key or mouse event dismisses it)
-- `f`: cycle log category filters (`All`, `Tools`, `Chat`, `Errors`)
-- `g`: toggle collapsing tool execution summaries
-- Scans: `n` starts a new scan, `Enter` follows it, `x` stops a scan, `d` deletes a scan, `r` refreshes the list, `/` filters the scan list
-- Targets: `m` reveals masked credentials in the inspector; `/` filters the target list (`Esc` clears the filter or quits)
-- Sitemap: `Space` / `l` / `Enter` expands, `h` collapses or jumps to the parent, `x` cycles status filters (`All`, `No 3xx`, `No 4xx+`), `t` cycles targets
+- `j` / `k` or `Down` / `Up`: move the selection or scroll the focused pane
+- `?`: show the full help overlay (`?` toggles it; `q` or `Esc` closes it)
+- Any tab: `n` opens the new-scan form, `f` cycles log category filters (`All`, `Tools`, `Chat`, `Errors`), `g` toggles collapsing tool execution summaries, `m` reveals masked credentials, `r` refreshes the scan list
+- Scans: `Enter` / `l` follow the selected scan, `x` stops a scan, `d` deletes a scan, `/` focuses the scan filter box
+- Targets: `/` focuses the target filter box (`Esc` clears it)
+- Sitemap: `Space` / `l` / `Enter` / `→` expands, `h` / `←` collapses or jumps to the parent, `x` cycles status filters (`All`, `No 3xx`, `No 4xx+`), `t` cycles targets, `v` toggles the tree / network-map view, `a` toggles scope highlighting, `0` fits the graph
 - Findings: `s` cycles finding status filters (`all`, `confirmed`, `candidate`, `informational`, `disproven`)
-- `q` or `Ctrl+C`: quit
+- There is no quit key: `q` only closes modals — stop the server with Ctrl+C
 
-## 7. What gets written to disk
+## 7. What gets written where
 
 A completed run produces:
 
-- `fire_starter_report.md`: final markdown report with confirmed vulnerability findings, informational section, and a knowledge graph dump
+- the final markdown report (confirmed vulnerability findings, informational section, and a knowledge graph dump) plus machine-readable JSON/SARIF exports stored in the per-scan record in the configured database — view/download them in the Web UI; they are mirrored to disk only when `-reports-dir` / `FIRE_STARTER_REPORTS_DIR` is set (stateless by default; `FIRE_STARTER_REPORTS_DIR=none` also disables)
 - findings, execution logs, and vulnerability lifecycle records (`candidate`, `confirmed`, `informational`, `disproven`) persist in the configured database — native runs use `./fire_starter.db` (SQLite, zero setup); container runs use PostgreSQL. `scripts/start-db.sh` is an optional helper for running the native binary against a local Postgres, not a requirement
-- `fire_starter_findings.json` and `fire_starter_findings.sarif`: machine-readable exports written when at least one confirmed or informational finding exists
 - `fire_starter_replay.md`: replay verdict report written by `-replay`
 
 ## 8. Troubleshooting

@@ -238,7 +238,7 @@ type OOBManager struct {
 	OnLog func(string)
 
 	// Multiplexed server broker fields (populated when running as a worker
-	// subprocess under -serve with FIRE_STARTER_OOB_BROKER_URL set).
+	// subprocess with FIRE_STARTER_OOB_BROKER_URL set).
 	brokerURL    string
 	brokerToken  string
 	brokerPrefix string
@@ -290,7 +290,7 @@ func hostHasPort(host string) bool {
 }
 
 func (m *OOBManager) StartOOBReceiver(listenAddr string) error {
-	// When running under -serve with a shared OOB broker and a non-loopback
+	// When running with a shared OOB broker and a non-loopback
 	// public host, delegate OOB callbacks to the server's multiplexed listener
 	// instead of binding a per-scan ephemeral/conflicting port.
 	m.Mu.Lock()

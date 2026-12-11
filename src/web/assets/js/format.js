@@ -1,11 +1,10 @@
 // Shared formatters + XSS-safe renderers for the Fire Starter web client.
-// Ported 1:1 from the TUI presentation layer:
-//   - src/tui/logger.go   RenderLogEntry (marker precedence, badges, quotes,
-//                         collapsible tool summaries)
-//   - src/tui/model.go    formatDuration
-//   - src/tui/targets.go  phaseOrder / phaseShortName
-//   - src/tui/styles.go   phase/severity/status palettes + badge contrast rule
-//   - src/tui/findings.go severityRank / severityRankOf
+// Presentation semantics carried over 1:1 from the terminal-client era:
+//   - renderLogEntry  (marker precedence, badges, quotes, collapsible tool summaries)
+//   - formatDuration
+//   - phaseOrder / phaseShortName
+//   - phase/severity/status palettes + badge contrast rule
+//   - severityRank / severityRankOf
 // Every dynamic string passes through escapeHTML() before template insertion;
 // renderers return HTML strings and never touch the DOM.
 
@@ -24,7 +23,7 @@ function ownGet(map, key) {
   return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
 }
 
-/* ── Durations (src/tui/model.go formatDuration) ──────────── */
+/* ── Durations ────────────────────────────────────────────── */
 
 export function formatDuration(ms) {
   const s = Math.round((Number(ms) || 0) / 1000);
@@ -116,7 +115,7 @@ export function severitySummaryBadgesHTML(counts, { lowercase = false, emptyHTML
   return total === 0 ? emptyHTML : out.join(' ');
 }
 
-// ANSI-256 palettes from src/tui/styles.go.
+// ANSI-256 palettes (terminal-era, kept for parity).
 const PHASE_ANSI = {
   "pre-engagement": 245,
   "reconnaissance": 33,
@@ -332,7 +331,7 @@ function unquoteGoString(src) {
   return null; // unterminated literal
 }
 
-/* ── Log entry rendering (src/tui/logger.go RenderLogEntry) ─ */
+/* ── Log entry rendering (renderLogEntry) ─────────────────── */
 
 function spliceBadge(line, marker, badge) {
   const idx = line.indexOf(marker);

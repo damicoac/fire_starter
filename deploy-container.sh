@@ -120,7 +120,7 @@ fi
   -p "127.0.0.1:${PORT}:8765" \
   -e FIRE_STARTER_DB_URI="$DB_URI" \
   "${ENV_PASSTHROUGH[@]+${ENV_PASSTHROUGH[@]}}" \
-  fire-starter:latest -serve "${EXTRA_ARGS[@]+${EXTRA_ARGS[@]}}"
+  fire-starter:latest "${EXTRA_ARGS[@]+${EXTRA_ARGS[@]}}"
 
 # Wait for /readyz (confirms both HTTP server and DB connectivity)
 ok=0

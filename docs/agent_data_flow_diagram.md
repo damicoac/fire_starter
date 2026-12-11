@@ -1,6 +1,6 @@
 # Agent Data Flow and Architecture
 
-Fire Starter uses an embedded-server orchestration model centered around a shared knowledge graph plus pluggable persistence (SQLite by default for the native binary, PostgreSQL in container deployments). The entrypoint in `cmd/fire_starter/main.go` opens the store and starts an embedded REST+SSE API server; the Bubble Tea TUI runs as that server's HTTP/SSE client, and every scan executes in its own worker subprocess while the orchestration layer evaluates targets.
+Fire Starter uses an embedded-server orchestration model centered around a shared knowledge graph plus pluggable persistence (SQLite by default for the native binary, PostgreSQL in container deployments). The entrypoint in `cmd/fire_starter/main.go` opens the store and starts an embedded REST+SSE API server; the embedded Web UI (browser) is that server's HTTP/SSE client, and every scan executes in its own worker subprocess while the orchestration layer evaluates targets.
 
 ## High-level data flow
 
@@ -8,7 +8,7 @@ Fire Starter uses an embedded-server orchestration model centered around a share
 flowchart TD
     CLI[CLI Entrypoint]
     Server[server.Server\nREST + SSE]
-    TUI[Bubble Tea TUI]
+    WEB["Web UI (browser)"]
     Worker[Scan Worker\nSubprocess]
     Orchestrator[RunAgent Orchestrator]
     KnowledgeGraph[(Knowledge Graph\nIn-Memory State)]
@@ -27,8 +27,8 @@ flowchart TD
     CLI --> Server
     Server --> Worker
     Worker --> Orchestrator
-    TUI -. REST .-> Server
-    Server -. SSE .-> TUI
+    WEB -. REST .-> Server
+    Server -. SSE .-> WEB
     CLI --> Replay
     CLI --> MCP
     MCP --> Tools
@@ -57,20 +57,18 @@ flowchart TD
 - loads a JSON config file when `-config` is provided
 - applies CLI flag overrides
 - opens the persistence store (SQLite `fire_starter.db` by default for the native binary, PostgreSQL in containers, or in-memory)
-- constructs `server.Server` and starts the REST+SSE API server — embedded on a random loopback port (`127.0.0.1:0`) in the default mode, bound to `-addr` in `-serve` mode
-- when `-target` or the config file names a target, auto-starts one scan through the same API path (`srv.StartScan(...)`) the TUI uses
-- in the default mode, starts the Bubble Tea program, which drives that server as an HTTP/SSE client
+- constructs `server.Server` and starts the REST+SSE API server bound to `-addr` (default `127.0.0.1:8765`)
+- when `-target` or the config file names a target, auto-starts one scan through the same API path (`srv.StartScan(...)`) the Web UI uses
+- serves until SIGINT/SIGTERM, then shuts down scans and listeners
 
-Each scan runs in its own worker subprocess (`-scan-worker`, spawned by the server), so a crashing scan cannot take down the server or the TUI. All modes share this config loading; the complete flag list lives in [README § CLI flags](../README.md#cli-flags):
+Each scan runs in its own worker subprocess (`-scan-worker`, spawned by the server), so a crashing scan cannot take down the server. All modes share this config loading; the complete flag list lives in [README § CLI flags](../README.md#cli-flags):
 
 | Mode | Flag | Behavior |
 | --- | --- | --- |
-| Embedded TUI (default) | — | API server on `127.0.0.1:0` plus the TUI as its HTTP/SSE client; a configured target auto-starts one scan |
-| Headless server | `-serve` | REST API + embedded Web UI on `-addr` (default `127.0.0.1:8765`), no TUI |
-| Remote TUI client | `-server <url>` | The TUI drives a remote fire_starter API server |
+| Server (default) | — | REST API + embedded Web UI on `-addr` (default `127.0.0.1:8765`); a configured target auto-starts one scan; blocks until Ctrl+C |
 | Replay | `-replay <db>` | Replays stored PoC requests against live targets (no LLM), writes `fire_starter_replay.md` |
 | MCP server | `-mcp` | Model Context Protocol server over STDIO (JSON-RPC 2.0) |
-| Healthcheck | `-healthcheck` | Probes the local `-serve` `/healthz` endpoint and exits 0/1 |
+| Healthcheck | `-healthcheck` | Probes the local `/healthz` endpoint and exits 0/1 |
 
 ## 2. Orchestration layer
 
@@ -155,8 +153,8 @@ At the end of a run, the workflow:
 6. writes `fire_starter_report.md` (0600)
 7. when at least one confirmed or informational finding exists, also writes `fire_starter_findings.json` and `fire_starter_findings.sarif`
 
-## 7. TUI data flow
+## 7. Web UI data flow
 
-The TUI in `src/tui` is an HTTP/SSE client of the API server. `tui.Client` lists, creates, stops, and deletes scans (`ListScans`, `CreateScan`, `StopScan`, `DeleteScan`), fetches the finished report (`GetReport`), and subscribes to the per-scan SSE stream (`Stream`). The stream translates server events into TUI messages — log entries, knowledge-graph updates, scan completion, and errors — and reconnects with exponential backoff; the server replays missed events, so reconnects are lossless. A periodic registry poll refreshes the scan list.
+The browser app (`src/web/assets/js/api.js`) is an HTTP/SSE client of the API server. It lists, creates, stops, and deletes scans, fetches the finished report, and subscribes to the per-scan SSE stream with reconnect/backoff (the server replays missed events, so reconnects are lossless). A 2s registry poll refreshes the scan list.
 
-The UI provides a 6-tab layout (Scans, Logs, Targets, Sitemap, Findings, Report) with log category filtering (`All`, `Tools`, `Chat`, `Errors`), summary collapsing, and interactive target inspection. Replay, MCP, and `-serve` modes run without a TUI.
+The UI provides a 6-tab layout (Scans, Logs, Targets, Sitemap, Findings, Report) with log category filtering (`All`, `Tools`, `Chat`, `Errors`), summary collapsing, and interactive target inspection. Replay and MCP modes run without the server.

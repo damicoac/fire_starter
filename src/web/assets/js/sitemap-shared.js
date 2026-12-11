@@ -1,9 +1,9 @@
 // sitemap-shared.js — sitemap tree/filter semantics shared by the netmap SVG
 // engine (netmap.js) and the Sitemap tree view (views/sitemap.js). Pure ports
-// of src/tui/sitemap.go and matrix.SiteNode.SortedChildren.
+// of the terminal-era sitemap semantics and matrix.SiteNode.SortedChildren.
 // Zero dependencies.
 
-/** Mirrors src/tui/sitemap.go siteFilter.matches: structural (0) never
+/** siteFilter.matches: structural (0) never
  * matches; no3xx hides 300≤s<400, no4xx hides s≥400. */
 export function filterMatches(filter, statusCode) {
   const s = statusCode | 0;
@@ -12,7 +12,7 @@ export function filterMatches(filter, statusCode) {
   return false;
 }
 
-/** Mirrors src/tui/sitemap.go joinSitePath. */
+/** joinSitePath. */
 export function joinSitePath(parent, segment) {
   if (parent === '/') return '/' + segment;
   return parent + '/' + segment;

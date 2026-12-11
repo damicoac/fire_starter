@@ -1175,7 +1175,7 @@ func (kg *KnowledgeGraph) toJSONInternal(target string, includeTestCases bool, r
 	}
 
 	type KGWrapper struct {
-		// V stamps the worker/TUI snapshot protocol version onto
+		// V stamps the worker/API snapshot protocol version onto
 		// ToJSONWithoutTestCases payloads (api.KGSnapshot's wire
 		// contract); report dumps carry no version and omit the field.
 		V                    int                       `json:"v,omitempty"`

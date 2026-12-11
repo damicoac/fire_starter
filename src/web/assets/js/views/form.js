@@ -1,4 +1,4 @@
-// form.js — New Scan modal (port of src/tui/form.go): 15 fields in TUI order,
+// form.js — New Scan modal: 15 fields in the original terminal-client order,
 // prefilled from DEFAULT_SCAN_CONFIG, client-side validation mirroring
 // scanForm.config(), and inline 400/409/503 errors without discarding input.
 // The modal lives in the persistent #modal-new-scan containers, so listeners
@@ -8,9 +8,9 @@ import { DEFAULT_SCAN_CONFIG, getState, setState } from '/js/state.js';
 import { escapeHTML } from '/js/format.js';
 import { createScan, followScan } from '/js/actions.js';
 
-const MAX_INPUT_LEN = 1024; // TUI textinput.CharLimit
+const MAX_INPUT_LEN = 1024; // input cap kept from the terminal client
 
-// Field table — order mirrors scanForm.newScanForm (src/tui/form.go:55-69).
+// Field table — order mirrors the original scanForm.newScanForm.
 const FIELDS = [
   { key: 'target', label: 'Target', type: 'text', required: true },
   { key: 'provider', label: 'Provider', type: 'text', list: 'provider-list' },

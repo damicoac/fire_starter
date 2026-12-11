@@ -1,5 +1,5 @@
-/* Fire Starter web client — dark-only TUI-faithful theme.
- * Colors map 1:1 from src/tui/styles.go (ANSI-256 → hex). */
+/* Fire Starter web client — dark-only theme, palette faithful to the
+ * original terminal client (ANSI-256 → hex). */
 
 :root {
   /* Surfaces */

@@ -69,10 +69,6 @@ Tests cover replay verdict classification (`unchanged`, `changed`, `unreachable`
 
 Tests cover JSON-RPC request handling and the connection scope guard.
 
-### TUI (`src/tui/model_test.go`)
-
-Tests cover tab switching, log/status filters, and secrets masking.
-
 ## 5. Manual smoke test
 
 Run a short engagement:
@@ -83,9 +79,9 @@ FIRE_STARTER_ALLOW_LOOPBACK_TARGET=true go run ./cmd/fire_starter -target http:/
 
 Expected outcomes:
 
-- The TUI starts successfully.
+- The server starts and `http://127.0.0.1:8765/` serves the Web UI (six tabs render in a browser); the process blocks until Ctrl+C.
 - Logs show provider/model/target startup details.
-- The agent attempts tool selection and execution.
+- The agent attempts tool selection and execution; the scan is observable live in the browser.
 - The run writes report/database artifacts when it finishes.
 
 ## 6. Environment checks
@@ -113,7 +109,7 @@ When docs or website content changes, verify that:
 - Flag names match `cmd/fire_starter/main.go`.
 - Loopback-target examples set `FIRE_STARTER_ALLOW_LOOPBACK_TARGET`.
 - Config examples include current fields such as `efficiency_mode` and `target_domains` when relevant.
-- Output artifact names match the code: `fire_starter_report.md`, `fire_starter_replay.md`, `fire_starter_findings.json`, and `fire_starter_findings.sarif`.
+- Output artifact names match the code: `fire_starter_replay.md` on disk; report/exports stored in the scan record (`fire_starter_report.md`, `fire_starter_findings.json`, `fire_starter_findings.sarif` via the API).
 - Module-development docs reference `src/modules/core`, not unsupported runtime paths.
-- TUI tab names and filter labels match `src/tui/model.go`.
-- Website copy matches the current embedded-server architecture (TUI and Web UI clients).
+- Web UI tab names and filter labels match `src/web/assets/js/state.js` (`TABS`, `LOG_FILTERS`, `FINDINGS_STATUS_CYCLE`).
+- Website copy matches the current embedded-server architecture (Web UI client).

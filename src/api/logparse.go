@@ -31,8 +31,9 @@ func NormalizeLogLine(line string) (string, bool) {
 
 // ParseLogLine classifies one normalized log line into a LogEntry carrying
 // the RAW line text (no ANSI, no badges) plus a plain timestamp prefix.
-// Category drives the TUI's filter tabs; presentation (badges, colors,
-// quote/summary blocks) lives in src/tui/logger.go's RenderLogEntry so the
+// Category drives the Web UI's log filters; presentation (badges, colors,
+// quote/summary blocks) lives in src/web/assets/js/format.js
+// (renderLogEntry) so the
 // worker protocol stays machine-readable — external REST consumers stop
 // receiving ANSI bytes.
 func ParseLogLine(line string, now time.Time) LogEntry {

@@ -4,12 +4,12 @@ Fire Starter supports two first-class operating modes from the exact same pure-G
 
 | Mode | Default UI | Default Database | Best For |
 |---|---|---|---|
-| **Native Go binary** (`./fire_starter`) | Bubble Tea TUI | Local SQLite (`sqlite://fire_starter.db`) | Fast local assessments with zero external dependencies |
-| **Container** (`Containerfile` / `compose.yaml`) | Headless REST/SSE API + Embedded Web UI | PostgreSQL (`FIRE_STARTER_DB_BACKEND=postgres`) | Local container stacks and cloud-agnostic VM / container hosts |
+| **Native Go binary** (`./fire_starter`) | Embedded Web UI at `http://127.0.0.1:8765/` | Local SQLite (`sqlite://fire_starter.db`) | Fast local assessments with zero external dependencies |
+| **Container** (`Containerfile` / `compose.yaml`) | REST/SSE API + Embedded Web UI | PostgreSQL (`FIRE_STARTER_DB_BACKEND=postgres`) | Local container stacks and cloud-agnostic VM / container hosts |
 
 ---
 
-## 1. Local Deployment (Native Go Binary — TUI + Local SQLite)
+## 1. Local Deployment (Native Go Binary — Web UI + Local SQLite)
 
 No Docker or PostgreSQL setup is required:
 
@@ -24,16 +24,12 @@ make build          # or: CGO_ENABLED=0 go build -o fire_starter ./cmd/fire_star
   ./fire_starter -db-uri sqlite:///path/to/engagement.db -target http://127.0.0.1
   ./fire_starter -db-uri postgres://user:pass@localhost:5432/fire_starter?sslmode=disable
   ```
-- Drive a remote containerized server from the local TUI:
-  ```bash
-  FIRE_STARTER_API_TOKEN=<token> ./fire_starter -server https://scanner.example.com
-  ```
 
 ---
 
 ## 2. Containerized Deployment (Server + Web UI + PostgreSQL)
 
-The container image ([Containerfile](../Containerfile)) runs as a non-root user (`10001:10001`), is compatible with read-only root filesystems, bakes in `FIRE_STARTER_DB_BACKEND=postgres`, and defaults to `-serve -addr 0.0.0.0:8765`.
+The container image ([Containerfile](../Containerfile)) runs as a non-root user (`10001:10001`), is compatible with read-only root filesystems, bakes in `FIRE_STARTER_DB_BACKEND=postgres`, and listens on `0.0.0.0:8765` (`PORT` / `FIRE_STARTER_ADDR` override).
 
 ### 2.1 Local Container Stack (Docker Compose or Podman Compose)
 
@@ -199,7 +195,7 @@ Secret-bearing variables also support the Docker/container `*_FILE` convention (
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `FIRE_STARTER_ADDR` / `PORT` | `127.0.0.1:8765` (`0.0.0.0:8765` in container) | Listen address for `-serve` (`PORT` binds `0.0.0.0:$PORT`) |
+| `FIRE_STARTER_ADDR` / `PORT` | `127.0.0.1:8765` (`0.0.0.0:8765` in container) | Listen address (`PORT` binds `0.0.0.0:$PORT`) |
 | `FIRE_STARTER_BIND_HOST` / `FIRE_STARTER_PORT` | `127.0.0.1` / `8765` | Compose publish address — maps `${FIRE_STARTER_BIND_HOST}:${FIRE_STARTER_PORT}` on the host to the container's `8765` ([compose.yaml](../compose.yaml)) |
 | `FIRE_STARTER_DB_BACKEND` | `sqlite` natively / `postgres` in container | Explicit backend selector (`sqlite`, `postgres`, `memory`, …) |
 | `FIRE_STARTER_DB_URI` / `DATABASE_URL` | `sqlite://fire_starter.db` natively / required for `postgres` | Database connection URI (`*_FILE` supported) |
@@ -210,7 +206,7 @@ Secret-bearing variables also support the Docker/container `*_FILE` convention (
 | `FIRE_STARTER_CORS_ORIGIN` | _(empty)_ | Opt-in `Access-Control-Allow-Origin` |
 | `FIRE_STARTER_OOB_HOST` | _(empty)_ | Public host[:port] for blind OOB callbacks (`/oob/{id}`) |
 | `FIRE_STARTER_OOB_ADDR` | _(empty)_ | Optional dedicated listen address for OOB callbacks (e.g. `0.0.0.0:9090`) — forwarded by Compose, which requires publishing the port (see the commented example in `compose.yaml`) |
-| `FIRE_STARTER_REPORTS_DIR` | `reports` in TUI mode / empty (stateless) in `-serve`; `none` disables | Optional local disk mirror for report files (`-reports-dir` flag overrides); in Compose the service is `read_only`, so pair it with the commented writable volume in `compose.yaml` and point the in-container value at the mount (e.g. `/reports`) |
+| `FIRE_STARTER_REPORTS_DIR` | stateless (empty) by default; `none` disables | Optional local disk mirror for report files (`-reports-dir` flag overrides); in Compose the service is `read_only`, so pair it with the commented writable volume in `compose.yaml` and point the in-container value at the mount (e.g. `/reports`) |
 | `FIRE_STARTER_LOG_FORMAT` | `text` (`json` in Compose) | `text` or `json` structured logs |
 | `FIRE_STARTER_ALLOW_CUSTOM_BASE_URL` | `true` on loopback / `false` on non-loopback | Controls whether API callers may set arbitrary provider `base_url` |
 | `FIRE_STARTER_ALLOWED_BASE_URLS` | _(empty)_ natively; `http://ollama:11434` in the Compose stack | Comma-separated allowlist of permitted custom `base_url` prefixes |

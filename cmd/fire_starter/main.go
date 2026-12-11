@@ -21,8 +21,6 @@ import (
 	core "fire_starter/src/modules/core"
 	"fire_starter/src/scope"
 	"fire_starter/src/server"
-	"fire_starter/src/tui"
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/log"
 )
 
@@ -40,21 +38,19 @@ var (
 	mcpMode      = flag.Bool("mcp", false, "Run in Model Context Protocol (MCP) server mode via STDIO")
 	insecureTLS  = flag.Bool("insecure-tls", false, "Skip TLS certificate verification (for self-signed lab endpoints only)")
 	oobHost      = flag.String("oob-host", "", "Public host[:port] of this scanner reachable by targets for out-of-band (OOB) callbacks (env: FIRE_STARTER_OOB_HOST)")
-	oobAddr      = flag.String("oob-addr", "", "Optional dedicated listen address for the multiplexed OOB callback listener in -serve mode (env: FIRE_STARTER_OOB_ADDR); empty serves callbacks on /oob/{id} on the main HTTP port")
+	oobAddr      = flag.String("oob-addr", "", "Optional dedicated listen address for the multiplexed OOB callback listener (env: FIRE_STARTER_OOB_ADDR); empty serves callbacks on /oob/{id} on the main HTTP port")
 	fresh        = flag.Bool("fresh", false, "start a clean assessment: clear persisted engagement state (phase, tools, sitemap, findings) for the target before running")
 	replayPath   = flag.String("replay", "", "Database URI or local SQLite path to replay stored PoC requests from (no LLM required)")
 	dbBackend    = flag.String("db-backend", "", "Database backend (sqlite, postgres, memory; env: FIRE_STARTER_DB_BACKEND)")
 	dbURI        = flag.String("db-uri", "", "Database connection URI or local SQLite path (env: FIRE_STARTER_DB_URI / DATABASE_URL)")
-	serveMode    = flag.Bool("serve", false, "run the headless REST API + Web UI server (no TUI)")
-	serveAddr    = flag.String("addr", "127.0.0.1:8765", "listen address for -serve (env: FIRE_STARTER_ADDR or PORT)")
-	serverURL    = flag.String("server", "", "drive a remote fire_starter API server from the TUI, e.g. http://127.0.0.1:8765")
+	serveAddr    = flag.String("addr", "127.0.0.1:8765", "listen address (env: FIRE_STARTER_ADDR or PORT)")
 	apiToken     = flag.String("api-token", "", "API bearer token required for non-loopback binds (env: FIRE_STARTER_API_TOKEN or FIRE_STARTER_API_TOKEN_FILE)")
-	allowUnauth  = flag.Bool("allow-unauthenticated", false, "allow non-loopback -serve without an API token (use only behind an authenticating proxy/VPN; env: FIRE_STARTER_ALLOW_UNAUTHENTICATED)")
+	allowUnauth  = flag.Bool("allow-unauthenticated", false, "allow non-loopback binds without an API token (use only behind an authenticating proxy/VPN; env: FIRE_STARTER_ALLOW_UNAUTHENTICATED)")
 	corsOrigin   = flag.String("cors-origin", "", "Allow cross-origin API requests from this origin (env: FIRE_STARTER_CORS_ORIGIN)")
 	maxScansFlag = flag.Int("max-scans", 2, "maximum concurrent API-driven scans (env: FIRE_STARTER_MAX_SCANS)")
-	reportsDir   = flag.String("reports-dir", "", "optional directory to mirror scan reports on disk in -serve mode (env: FIRE_STARTER_REPORTS_DIR; empty keeps container stateless)")
+	reportsDir   = flag.String("reports-dir", "", "optional directory to mirror scan reports on disk (env: FIRE_STARTER_REPORTS_DIR; empty keeps runs stateless — artifacts stay in the database)")
 	logFormat    = flag.String("log-format", "", "log format: text or json (env: FIRE_STARTER_LOG_FORMAT)")
-	healthcheck  = flag.Bool("healthcheck", false, "probe the local -serve /healthz endpoint and exit 0 if healthy, 1 otherwise")
+	healthcheck  = flag.Bool("healthcheck", false, "probe the local /healthz endpoint and exit 0 if healthy, 1 otherwise")
 	scanWorker   = flag.Bool("scan-worker", false, "internal: run one scan as a worker subprocess (used by the API server)")
 )
 
@@ -169,25 +165,10 @@ func main() {
 		allowUnauthEffective = parseEnvBool("FIRE_STARTER_ALLOW_UNAUTHENTICATED")
 	}
 
-	// Remote TUI-only client mode.
-	if *serverURL != "" {
-		client := &tui.Client{BaseURL: strings.TrimRight(*serverURL, "/"), Token: token}
-		p := tea.NewProgram(tui.NewAppModel(client), tea.WithAltScreen(), tea.WithMouseCellMotion())
-		if _, err := p.Run(); err != nil {
-			fmt.Printf("Alas, there's been an error: %v", err)
-			os.Exit(1)
-		}
-		return
-	}
-
-	// Embedded (native Go binary default -> TUI + local SQLite) or headless
-	// (-serve -> REST API + Web UI, Postgres in containers).
-	addr := "127.0.0.1:0"
-	bindHost := "127.0.0.1"
-	if *serveMode {
-		addr = resolveServeAddr()
-		bindHost = bindHostFromAddr(addr)
-	}
+	// Unified server mode: REST API + embedded Web UI on one port (default
+	// 127.0.0.1:8765, FIRE_STARTER_ADDR / PORT override).
+	addr := resolveServeAddr()
+	bindHost := bindHostFromAddr(addr)
 
 	effectiveDSN := strings.TrimSpace(cfg.DBURI)
 	if effectiveDSN == "" {
@@ -205,7 +186,7 @@ func main() {
 
 	maxScans := resolveMaxScans()
 	cors := resolveCORSOrigin()
-	effReportsDir := resolveReportsDir(*serveMode)
+	effReportsDir := resolveReportsDir()
 	effOOBHost := resolveOOBHost(cfg.OOBPublicHost)
 	effOOBAddr := resolveOOBAddr()
 
@@ -220,33 +201,31 @@ func main() {
 		server.WithDefaultOOBHost(effOOBHost),
 	}
 
-	if *serveMode {
-		// Prevent API clients from redirecting scan workers to arbitrary DBs,
-		// and keep the DB URI in the worker environment instead of writing
-		// credentials to the temporary scan config JSON file.
-		opts = append(opts, server.WithEnforceDBURI(""))
-		extraEnv := []string{"FIRE_STARTER_DB_URI=" + effectiveDSN}
+	// Prevent API clients from redirecting scan workers to arbitrary DBs,
+	// and keep the DB URI in the worker environment instead of writing
+	// credentials to the temporary scan config JSON file.
+	opts = append(opts, server.WithEnforceDBURI(""))
+	extraEnv := []string{"FIRE_STARTER_DB_URI=" + effectiveDSN}
 
-		// Base URL policy: allow custom base_url on loopback dev binds by
-		// default; require explicit opt-in or allowlist on non-loopback binds.
-		allowCustomBase, allowedBaseURLs := resolveBaseURLPolicy(bindHost)
-		opts = append(opts, server.WithBaseURLPolicy(allowCustomBase, allowedBaseURLs))
+	// Base URL policy: allow custom base_url on loopback dev binds by
+	// default; require explicit opt-in or allowlist on non-loopback binds.
+	allowCustomBase, allowedBaseURLs := resolveBaseURLPolicy(bindHost)
+	opts = append(opts, server.WithBaseURLPolicy(allowCustomBase, allowedBaseURLs))
 
-		// Cloud metadata egress protection on non-loopback binds (or whenever
-		// FIRE_STARTER_DENY_CIDRS is explicitly configured).
-		if denyEnv := resolveDenyCIDRsEnv(bindHost); denyEnv != "" {
-			extraEnv = append(extraEnv, "FIRE_STARTER_DENY_CIDRS="+denyEnv)
-		}
-		opts = append(opts, server.WithExtraWorkerEnv(extraEnv))
-
-		// Multiplexed OOB callback broker so concurrent scans never fight over
-		// ephemeral ports behind a reverse proxy or firewall.
-		broker, berr := server.NewOOBBroker(effOOBAddr)
-		if berr != nil {
-			log.Fatalf("OOB broker: %v", berr)
-		}
-		opts = append(opts, server.WithOOBBroker(broker))
+	// Cloud metadata egress protection on non-loopback binds (or whenever
+	// FIRE_STARTER_DENY_CIDRS is explicitly configured).
+	if denyEnv := resolveDenyCIDRsEnv(bindHost); denyEnv != "" {
+		extraEnv = append(extraEnv, "FIRE_STARTER_DENY_CIDRS="+denyEnv)
 	}
+	opts = append(opts, server.WithExtraWorkerEnv(extraEnv))
+
+	// Multiplexed OOB callback broker so concurrent scans never fight over
+	// ephemeral ports behind a reverse proxy or firewall.
+	broker, berr := server.NewOOBBroker(effOOBAddr)
+	if berr != nil {
+		log.Fatalf("OOB broker: %v", berr)
+	}
+	opts = append(opts, server.WithOOBBroker(broker))
 
 	srv, err := server.New(opts...)
 	if err != nil {
@@ -254,7 +233,7 @@ func main() {
 	}
 
 	// Back-compat: -target X or a config-file target auto-starts one scan
-	// through the same API path the TUI uses.
+	// through the same API path the Web UI uses.
 	if cfg.Target != "" {
 		if _, err := srv.StartScan(context.Background(), cfg); err != nil {
 			log.Warnf("Failed to auto-start scan: %v", err)
@@ -277,20 +256,11 @@ func main() {
 	}()
 	apiBaseURL := fmt.Sprintf("http://%s", ln.Addr())
 
-	if *serveMode {
-		log.Infof("fire_starter API listening on %s (db=%s)", apiBaseURL, store.Backend())
-		log.Infof("Web UI available at %s/", apiBaseURL)
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-		<-sig
-	} else {
-		client := &tui.Client{BaseURL: apiBaseURL, Token: token}
-		p := tea.NewProgram(tui.NewAppModel(client), tea.WithAltScreen(), tea.WithMouseCellMotion())
-		if _, err := p.Run(); err != nil {
-			fmt.Printf("Alas, there's been an error: %v", err)
-			os.Exit(1)
-		}
-	}
+	log.Infof("fire_starter API listening on %s (db=%s)", apiBaseURL, store.Backend())
+	log.Infof("Web UI available at %s/", apiBaseURL)
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	<-sig
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -392,7 +362,7 @@ func resolveCORSOrigin() string {
 	return strings.TrimSpace(os.Getenv("FIRE_STARTER_CORS_ORIGIN"))
 }
 
-func resolveReportsDir(isServe bool) string {
+func resolveReportsDir() string {
 	if flagSet("reports-dir") {
 		return strings.TrimSpace(*reportsDir)
 	}
@@ -402,12 +372,8 @@ func resolveReportsDir(isServe bool) string {
 		}
 		return v
 	}
-	// Native local TUI mode mirrors reports into ./reports; headless -serve
-	// runs statelessly by default (artifacts live in the database Store).
-	if isServe {
-		return ""
-	}
-	return "reports"
+	// Stateless by default: artifacts live in the database Store.
+	return ""
 }
 
 func resolveOOBHost(cfgHost string) string {

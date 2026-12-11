@@ -21,8 +21,7 @@ Thanks for contributing.
 - `src/modules/core`: built-in security testing modules and shared module helpers
 - `src/scope`: deny-by-default scope guard for payloads and dial attempts
 - `src/mcp`: MCP STDIO server exposing modules and engagement state to MCP clients
-- `src/web`: embedded Web UI served in `-serve` mode
-- `src/tui`: Bubble Tea terminal interface
+- `src/web`: embedded Web UI served at `/` alongside the REST/SSE API
 - `docs/`: user and developer documentation
 - `website/`: static project marketing site
 - `scripts/`: local development helpers (`start-db.sh` manages a persistent local Postgres)

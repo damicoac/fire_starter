@@ -8,10 +8,10 @@
 //          filter: 'all'|'no3xx'|'no4xx', collapsed: Set<string> (ACTIVE target's full paths),
 //          selectedHost, selectedPath, layout: 'tree'|'radial'|'force', fitRequested? }
 //
-// Filter/collapse semantics mirror src/tui/sitemap.go exactly:
+// Filter/collapse semantics (invariant since the terminal-client era):
 //   - siteFilter.matches(status): no3xx hides 300≤s<400, no4xx hides s≥400;
 //     structural nodes (status 0) never match. A hidden child disappears
-//     together with its whole subtree (the TUI walk simply skips it).
+//     together with its whole subtree (the walk simply skips it).
 //   - a collapsed full-path renders the node itself with a +N badge
 //     (N = filter-passing descendants) but no children.
 //

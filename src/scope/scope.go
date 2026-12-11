@@ -50,7 +50,7 @@ func (e *ViolationError) Error() string {
 }
 
 // DefaultCloudMetadataDenyCIDRs lists cloud instance metadata and link-local
-// ranges blocked by default on non-loopback -serve deployments to prevent SSRF
+// ranges blocked by default on non-loopback deployments to prevent SSRF
 // into cloud host metadata services.
 var DefaultCloudMetadataDenyCIDRs = []string{
 	"169.254.169.254/32",

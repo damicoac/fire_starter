@@ -5,7 +5,7 @@ COMPOSE       ?= $(CONTAINER_BIN) compose
 
 .PHONY: build run test vet clean build-image up up-tls up-external-db down logs
 
-## Native Go binary (local TUI + local SQLite database, zero Docker required)
+## Native Go binary (local Web UI server + local SQLite database, zero Docker required)
 build:
 	CGO_ENABLED=0 go build -trimpath -o $(BINARY) ./cmd/fire_starter
 

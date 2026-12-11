@@ -1,7 +1,6 @@
 // Package api holds the wire types shared by the REST server (src/server),
-// the worker-subprocess protocol, and the TUI client (src/tui). It is the
-// only channel through which the TUI may see agent configuration: src/tui
-// must not import src/agent.
+// the worker-subprocess protocol, and the embedded Web UI (src/web). API
+// clients consume these types over HTTP: no Go UI client imports src/agent.
 package api
 
 import (
@@ -23,7 +22,7 @@ type Credential struct {
 // ScanConfig is the JSON body of POST /api/v1/scans: exactly the agent's
 // config fields, mirrored field-for-field with identical names and json
 // tags. It is deliberately a distinct struct (not an alias of
-// agent.Config) so clients (the TUI form) can build configs without
+// agent.Config) so clients (the Web UI form) can build configs without
 // importing src/agent; FromAgent/ToAgent shuttle between the two, and the
 // drift-alarm test fails the build when someone adds an agent.Config
 // field without mirroring it here.
@@ -121,7 +120,7 @@ func (c ScanConfig) ToAgent() (agent.Config, error) {
 
 // DefaultScanConfig returns the agent's default configuration in wire form
 // (built via FromAgent so the two default sets cannot diverge), used to
-// prefill the TUI's scan form and to seed POST /api/v1/scans decoding.
+// prefill the Web UI's scan form and to seed POST /api/v1/scans decoding.
 func DefaultScanConfig() ScanConfig { return FromAgent(agent.DefaultConfig()) }
 
 // LogCategory classifies a log line for display and filtering.

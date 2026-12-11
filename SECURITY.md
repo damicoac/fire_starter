@@ -22,6 +22,6 @@ Reports are most helpful when they describe issues in:
 - provider or credential handling
 - report generation or persistence
 - module execution safety boundaries
-- TUI or logging paths that may expose sensitive data
+- Web UI or logging paths that may expose sensitive data
 
 Please avoid sending real secrets or third-party data in reports unless explicitly requested through a secure channel.

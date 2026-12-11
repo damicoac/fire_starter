@@ -138,7 +138,7 @@ func mergeNodes(dst, src *SiteNode) {
 // SortedChildren returns the child nodes sorted alphabetically by path.
 //
 // It reads the Children map without acquiring any lock: callers must operate
-// on a snapshot obtained via SiteMap.Clone (the TUI path already clones) or
+// on a snapshot obtained via SiteMap.Clone (the Web UI path already clones) or
 // otherwise guarantee exclusive access to the node.
 func (sn *SiteNode) SortedChildren() []*SiteNode {
 	if sn == nil || len(sn.Children) == 0 {
