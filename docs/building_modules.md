@@ -12,7 +12,7 @@ Fire Starter loads executable techniques through the module registry in `src/mod
 2. Create a Go implementation in `src/modules/core/`.
 3. Register the technique with `RegisterModule(...)`.
 4. Accept payload input through helpers such as `PayloadString` and `PayloadInt`.
-   - `PayloadString` trims whitespace and falls back when the key is missing, nil, empty, or non-string.
+   - `PayloadString` trims whitespace and falls back only when the key is missing, the value is nil, or the trimmed value is empty; non-string values are stringified with `fmt.Sprint` instead of falling back (e.g. `42` → `"42"`).
    - `PayloadInt` accepts `int`/`int64`/`int32`/`uint`/`json.Number`/`float64` (clamped to the int32 range) and numeric strings; anything else falls back.
 5. Return structured results from `Execute(ctx)`.
 6. Add `_test.go` coverage for the new factory and execution behavior.

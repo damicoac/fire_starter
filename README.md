@@ -146,7 +146,7 @@ See [docs/deployment.md](docs/deployment.md) for the complete environment-variab
 | `-target <ip-or-url>` | Target IP or URL to test | |
 | `-provider <name>` | LLM provider (openrouter, local) | |
 | `-model <model-id>` | Model ID to use | |
-| `-base-url <url>` | Custom base URL for the provider | |
+| `-base-url <url>` | Custom provider base URL; `/v1` (local/ollama) or `/api/v1` (openrouter) is appended when missing, and the provider default (`http://127.0.0.1:11434/v1` local, `https://openrouter.ai/api/v1` openrouter) applies when unset | |
 | `-max-iters <n>` | Maximum execution loop iterations | |
 | `-verbose` | Enable verbose logging | |
 | `-efficiency` | Enable efficiency mode to skip low value targets (default true, use `-efficiency=false` to disable) | |
@@ -211,6 +211,7 @@ Example config:
   "tls_skip_verify": false,
   "oob_public_host": "",
   "fresh_run": false,
+  "report_path": "",
   "ip_whitelist": [
     "192.168.1.100",
     "192.168.1.101"
@@ -231,6 +232,7 @@ Notes:
 - `max_iterations` is still accepted as a legacy alias for `max_iters` when loading JSON.
 - If `ip_whitelist` is empty, discovery is not IP-restricted.
 - `db_uri`, `tls_skip_verify`, `oob_public_host`, and `fresh_run` are the config-file counterparts of the run behaviors above; explicit flags override config values. Empty `db_uri` resolves via `FIRE_STARTER_DB_URI`, then `DATABASE_URL`, then the default DSN (`sqlite://fire_starter.db`).
+- `report_path` sets where the final markdown report is written (default `fire_starter_report.md`); server-managed scans override it to `reports/<scan-id>/report.md` so concurrent scans don't overwrite each other.
 
 ## Runtime outputs
 

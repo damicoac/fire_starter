@@ -120,10 +120,10 @@ docker compose --profile local-llm up -d
 
 ### 2.7 Make Targets
 
-[Makefile](../Makefile) shortcuts (`COMPOSE ?= docker compose` selects the compose binary):
+[Makefile](../Makefile) shortcuts (`CONTAINER_BIN ?= docker` selects the container runtime and `COMPOSE ?= $(CONTAINER_BIN) compose` follows it — set `CONTAINER_BIN=podman` to switch both, matching `deploy-container.sh` and `scripts/start-db.sh`):
 
 - Native: `make build`, `make run`, `make test`, `make vet`, `make clean`
-- Containers: `make build-image`, `make up`, `make up-tls`, `make up-external-db`, `make down`, `make logs`
+- Containers: `make build-image`, `make up`, `make up-tls`, `make up-external-db`, `make down`, `make logs`. Note: `make build-image` works with Apple `container` (`build -f`/`-t` are supported), but the Compose targets additionally need the optional `container-compose` plugin — [`./deploy-container.sh`](#23-single-container-via-deploy-containersh) runs without it.
 
 ### 2.8 API Surface & Authentication
 
@@ -203,7 +203,7 @@ Secret-bearing variables also support the Docker/container `*_FILE` convention (
 | `FIRE_STARTER_BIND_HOST` / `FIRE_STARTER_PORT` | `127.0.0.1` / `8765` | Compose publish address — maps `${FIRE_STARTER_BIND_HOST}:${FIRE_STARTER_PORT}` on the host to the container's `8765` ([compose.yaml](../compose.yaml)) |
 | `FIRE_STARTER_DB_BACKEND` | `sqlite` natively / `postgres` in container | Explicit backend selector (`sqlite`, `postgres`, `memory`, …) |
 | `FIRE_STARTER_DB_URI` / `DATABASE_URL` | `sqlite://fire_starter.db` natively / required for `postgres` | Database connection URI (`*_FILE` supported) |
-| `FIRE_STARTER_DB_WAIT_SECONDS` | `15` for remote DBs / `0` for SQLite | Startup wait/retry window for DB availability — forwarded by Compose; raise it when `compose.external-db.yaml` points at a slow remote database |
+| `FIRE_STARTER_DB_WAIT_SECONDS` | `15` for remote DBs / `0` for SQLite and `memory` | Startup wait/retry window for DB availability — forwarded by Compose; raise it when `compose.external-db.yaml` points at a slow remote database |
 | `FIRE_STARTER_API_TOKEN` | _(empty)_ | Bearer token required on non-loopback binds (`*_FILE` supported) |
 | `FIRE_STARTER_ALLOW_UNAUTHENTICATED` | `false` | Opt-out for non-loopback binds behind an authenticating proxy/VPN |
 | `FIRE_STARTER_MAX_SCANS` | `2` | Maximum concurrent scans |
