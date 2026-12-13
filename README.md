@@ -157,7 +157,7 @@ See [docs/deployment.md](docs/deployment.md) for the complete environment-variab
 | `-addr <host:port>` | listen address | `FIRE_STARTER_ADDR` / `PORT` |
 | `-api-token <token>` | API bearer token required for non-loopback binds | `FIRE_STARTER_API_TOKEN` / `FIRE_STARTER_API_TOKEN_FILE` |
 | `-allow-unauthenticated` | allow non-loopback binds without an API token (use only behind an authenticating proxy/VPN) | `FIRE_STARTER_ALLOW_UNAUTHENTICATED` |
-| `-cors-origin <origin>` | Allow cross-origin API requests from this origin | `FIRE_STARTER_CORS_ORIGIN` |
+| `-cors-origin <origin>` | Allow cross-origin API requests from this origin (loopback spellings of the same host:port are always allowed) | `FIRE_STARTER_CORS_ORIGIN` |
 | `-max-scans <n>` | maximum concurrent API-driven scans | `FIRE_STARTER_MAX_SCANS` |
 | `-reports-dir <dir>` | optional directory to mirror scan reports on disk | `FIRE_STARTER_REPORTS_DIR` |
 | `-log-format <fmt>` | log format: text or json | `FIRE_STARTER_LOG_FORMAT` |

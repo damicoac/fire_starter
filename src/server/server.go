@@ -936,8 +936,9 @@ func (s *Server) summaryLocked(sc *scan, includeResult bool) api.ScanSummary {
 
 // Handler returns the HTTP handler. When a web client handler is configured
 // it serves GET / (catch-all); specific /healthz and /api/v1/... patterns
-// always win over it. When a CORS origin is configured, matching
-// cross-origin requests get the CORS response headers and /api/ preflights
+// always win over it. Matching cross-origin requests — a configured
+// -cors-origin, or a loopback sibling of the request destination (see
+// loopbackSiblingOrigin) — get the CORS response headers and /api/ preflights
 // are answered 204 (browser preflights never carry credentials).
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -990,18 +991,26 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 
-	// cors wraps the handler only when an origin was configured; the default
-	// (empty) emits zero CORS headers.
+	// cors wraps the handler and answers /api/ preflights. An origin gets the
+	// CORS headers when it matches -cors-origin ("*" = any origin), or when it
+	// is a loopback sibling of the request's destination
+	// (loopbackSiblingOrigin): the dashboard served from one loopback spelling
+	// of this server (e.g. http://127.0.0.1:8765) may point its connection at
+	// another (http://localhost:8765), which is cross-origin to the browser
+	// even though both spellings are this same process. Anything else gets
+	// zero CORS headers.
 	cors := func(next http.Handler) http.Handler {
-		if s.corsOrigin == "" {
-			return next
-		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			origin := r.Header.Get("Origin")
-			allowed := s.corsOrigin == "*" || (origin != "" && origin == s.corsOrigin)
-			// Origin-dependent responses vary per Origin whenever a specific
-			// origin is configured (with "*" every response is identical).
-			if s.corsOrigin != "*" {
+			allowed := s.corsOrigin == "*" ||
+				(origin != "" && origin == s.corsOrigin) ||
+				(origin != "" && loopbackSiblingOrigin(origin, r.Host, r.TLS != nil))
+			// Origin-dependent responses must be marked Vary: Origin so shared
+			// caches never hand a no-CORS response to a sibling origin or vice
+			// versa. A specific -cors-origin makes every response vary
+			// (established behavior); the loopback rule makes only requests
+			// carrying an Origin vary. With "*" every response is identical.
+			if s.corsOrigin != "*" && (s.corsOrigin != "" || origin != "") {
 				w.Header().Add("Vary", "Origin")
 			}
 			if allowed {
@@ -1046,6 +1055,63 @@ func (s *Server) Handler() http.Handler {
 		}
 		corsAuth.ServeHTTP(w, r)
 	})
+}
+
+// loopbackSiblingOrigin reports whether origin is a loopback URL whose scheme
+// and effective port match the request destination (host + isTLS). Browsers
+// compute Origin from the serving page's URL, so such an Origin can only come
+// from a page this very server served (or a local tool); requests between the
+// loopback spellings of the same host:port are first-party traffic, not a
+// grant to third parties. Foreign hosts, other ports, scheme mismatches, and
+// the literal "null" origin are all rejected.
+func loopbackSiblingOrigin(origin, host string, isTLS bool) bool {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	scheme := "http"
+	if isTLS {
+		scheme = "https"
+	}
+	if u.Scheme != scheme || !isLoopbackHost(u.Hostname()) {
+		return false
+	}
+	return effectivePort(u.Port(), scheme) == effectivePort(hostPortOnly(host), scheme)
+}
+
+// isLoopbackHost reports whether host is a loopback name or address:
+// localhost (case-insensitive, including dot-suffixed forms), 127.0.0.0/8,
+// or ::1.
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(host)
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+// effectivePort maps an absent port to the scheme default so "http://x" and
+// "http://x:80" compare equal.
+func effectivePort(port, scheme string) string {
+	if port != "" {
+		return port
+	}
+	if scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
+// hostPortOnly extracts the port from an authority-form Host value
+// ("127.0.0.1:8765", "[::1]:8765", "localhost"); "" when there is none.
+func hostPortOnly(host string) string {
+	if _, p, err := net.SplitHostPort(strings.TrimSpace(host)); err == nil {
+		return p
+	}
+	return ""
 }
 
 func (s *Server) handleCreateScan(w http.ResponseWriter, r *http.Request) {

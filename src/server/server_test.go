@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -1202,6 +1203,103 @@ func TestWildcardCorsOrigin(t *testing.T) {
 	resp.Body.Close()
 	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "*" {
 		t.Fatalf("Access-Control-Allow-Origin = %q, want *", got)
+	}
+}
+
+// TestLoopbackSiblingCORS covers the automatic allowance for loopback
+// spellings of the same server: a dashboard page served from one loopback
+// host:port (127.0.0.1 spelling) pointing its connection at another
+// (localhost spelling) gets the CORS headers without any -cors-origin
+// configuration, while foreign hosts, ports, and schemes stay denied.
+func TestLoopbackSiblingCORS(t *testing.T) {
+	srv, err := New(WithRunner(&fakeRunner{}))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatalf("parse %q: %v", ts.URL, err)
+	}
+	port := u.Port()
+	if port == "" {
+		t.Fatalf("test server URL %q has no port", ts.URL)
+	}
+
+	get := func(origin string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/scans", nil)
+		if err != nil {
+			t.Fatalf("GET request: %v", err)
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET: %v", err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+
+	// a) Sibling spelling: page served from localhost:port, request to the
+	//    127.0.0.1 spelling — allowed without any configuration.
+	sibling := "http://localhost:" + port
+	resp := get(sibling)
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != sibling {
+		t.Fatalf("sibling origin Access-Control-Allow-Origin = %q, want %q", got, sibling)
+	}
+	if vary := resp.Header.Get("Vary"); vary != "Origin" {
+		t.Fatalf("sibling origin Vary = %q, want Origin", vary)
+	}
+
+	// b) Other loopback spellings of the same port are allowed too.
+	for _, origin := range []string{"http://127.0.0.1:" + port, "http://[::1]:" + port} {
+		if got := get(origin).Header.Get("Access-Control-Allow-Origin"); got != origin {
+			t.Fatalf("origin %q: Access-Control-Allow-Origin = %q, want %q", origin, got, origin)
+		}
+	}
+
+	// c) Preflight with Authorization is answered 204 with the grant.
+	pre, err := http.NewRequest(http.MethodOptions, ts.URL+"/api/v1/scans", nil)
+	if err != nil {
+		t.Fatalf("OPTIONS request: %v", err)
+	}
+	pre.Header.Set("Origin", sibling)
+	pre.Header.Set("Access-Control-Request-Method", "POST")
+	pre.Header.Set("Access-Control-Request-Headers", "Authorization, Content-Type")
+	resp, err = http.DefaultClient.Do(pre)
+	if err != nil {
+		t.Fatalf("OPTIONS: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("sibling preflight: status = %d, want 204", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != sibling {
+		t.Fatalf("sibling preflight Access-Control-Allow-Origin = %q, want %q", got, sibling)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Headers"); got != "Authorization, Content-Type" {
+		t.Fatalf("sibling preflight Access-Control-Allow-Headers = %q", got)
+	}
+
+	// d) Rejections: foreign host, wrong port, scheme mismatch, "null".
+	for _, origin := range []string{
+		"http://evil.example:" + port,
+		"http://localhost:9999",
+		"https://localhost:" + port,
+		"null",
+	} {
+		if got := get(origin).Header.Get("Access-Control-Allow-Origin"); got != "" {
+			t.Fatalf("origin %q got Access-Control-Allow-Origin = %q, want none", origin, got)
+		}
+	}
+
+	// e) No Origin header: zero CORS headers (same-origin requests).
+	if got := get("").Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("no-Origin request got Access-Control-Allow-Origin = %q, want none", got)
 	}
 }
 
