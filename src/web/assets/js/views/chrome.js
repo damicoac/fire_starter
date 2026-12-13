@@ -8,7 +8,7 @@ import {
   getState, setState, TABS, getSeverityCounts, getPhaseCounts,
 } from '/js/state.js';
 import {
-  escapeHTML, formatDuration, PHASE_ORDER, PHASE_SHORT,
+  badgeHTML, escapeHTML, formatDuration, PHASE_ORDER, PHASE_SHORT,
   phaseColorVar, scanGlyph, scanStatusFgClass, severitySummaryBadgesHTML,
 } from '/js/format.js';
 import { scanElapsedText } from './scans.js';
