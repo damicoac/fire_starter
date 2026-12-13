@@ -12,11 +12,11 @@ type Credential struct {
 }
 
 type Config struct {
-	Target            string       `json:"target"`
-	TargetDomains     []string     `json:"target_domains"`
-	Provider          string       `json:"provider"`
-	Model             string       `json:"model"`
-	BaseURL           string       `json:"base_url"`
+	Target        string   `json:"target"`
+	TargetDomains []string `json:"target_domains"`
+	Provider      string   `json:"provider"`
+	Model         string   `json:"model"`
+	BaseURL       string   `json:"base_url"`
 	// APIKey is the LLM provider API key. Empty falls back to the
 	// OPENROUTER_API_KEY env var (openrouter) or unauthenticated access
 	// (local).
