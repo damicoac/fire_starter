@@ -12,6 +12,7 @@ export const DEFAULT_SCAN_CONFIG = {
   provider: "openrouter",
   model: "openai/gpt-4o",
   base_url: "",
+  api_key: "",
   max_iters: 50,
   verbose: false,
   efficiency_mode: true,

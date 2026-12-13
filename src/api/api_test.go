@@ -19,6 +19,7 @@ func fullyPopulatedConfig() agent.Config {
 		Provider:          "openrouter",
 		Model:             "openai/gpt-4o",
 		BaseURL:           "https://llm.example/v1",
+		APIKey:            "sk-or-v1-configkey",
 		MaxIters:          42,
 		Verbose:           true,
 		EfficiencyMode:    true,

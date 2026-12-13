@@ -17,6 +17,10 @@ type Config struct {
 	Provider          string       `json:"provider"`
 	Model             string       `json:"model"`
 	BaseURL           string       `json:"base_url"`
+	// APIKey is the LLM provider API key. Empty falls back to the
+	// OPENROUTER_API_KEY env var (openrouter) or unauthenticated access
+	// (local).
+	APIKey            string       `json:"api_key"`
 	MaxIters          int          `json:"max_iters"`
 	Verbose           bool         `json:"verbose"`
 	EfficiencyMode    bool         `json:"efficiency_mode"`

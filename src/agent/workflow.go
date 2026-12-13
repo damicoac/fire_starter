@@ -29,9 +29,12 @@ func initializeModel(ctx context.Context, cfg Config) (fantasy.LanguageModel, er
 
 	switch strings.ToLower(cfg.Provider) {
 	case "openrouter":
-		apiKey := strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY"))
+		apiKey := strings.TrimSpace(cfg.APIKey)
 		if apiKey == "" {
-			return nil, fmt.Errorf("provider openrouter requires OPENROUTER_API_KEY to be set")
+			apiKey = strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY"))
+		}
+		if apiKey == "" {
+			return nil, fmt.Errorf("provider openrouter requires an API key: set api_key in the scan config or OPENROUTER_API_KEY")
 		}
 		provider, err = openai.New(
 			openai.WithBaseURL(normalizeBaseURL(cfg.Provider, cfg.BaseURL)),
@@ -42,9 +45,11 @@ func initializeModel(ctx context.Context, cfg Config) (fantasy.LanguageModel, er
 			}),
 		)
 	case "local", "ollama":
-		provider, err = openai.New(
-			openai.WithBaseURL(normalizeBaseURL(cfg.Provider, cfg.BaseURL)),
-		)
+		opts := []openai.Option{openai.WithBaseURL(normalizeBaseURL(cfg.Provider, cfg.BaseURL))}
+		if key := strings.TrimSpace(cfg.APIKey); key != "" {
+			opts = append(opts, openai.WithAPIKey(key))
+		}
+		provider, err = openai.New(opts...)
 	default:
 		return nil, fmt.Errorf("unsupported provider: %s (supported: openrouter, local)", cfg.Provider)
 	}

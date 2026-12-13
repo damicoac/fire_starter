@@ -32,6 +32,7 @@ var (
 	provider     = flag.String("provider", "", "LLM provider (openrouter, local)")
 	modelName    = flag.String("model", "", "Model ID to use")
 	baseURL      = flag.String("base-url", "", "Custom base URL for the provider")
+	apiKey       = flag.String("api-key", "", "API key for the LLM provider (overrides config; OPENROUTER_API_KEY env is the fallback)")
 	maxIters     = flag.Int("max-iters", 0, "Maximum execution loop iterations")
 	verbose      = flag.Bool("verbose", false, "Enable verbose logging")
 	efficiency   = flag.Bool("efficiency", true, "Enable efficiency mode to skip low value targets (default true, use -efficiency=false to disable)")
@@ -460,6 +461,9 @@ func applyFlagOverrides(cfg agent.Config) agent.Config {
 	}
 	if *baseURL != "" {
 		cfg.BaseURL = *baseURL
+	}
+	if *apiKey != "" {
+		cfg.APIKey = *apiKey
 	}
 	if *maxIters > 0 {
 		cfg.MaxIters = *maxIters

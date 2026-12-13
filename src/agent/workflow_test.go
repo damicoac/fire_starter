@@ -1591,11 +1591,25 @@ func TestInitializeModelProviders(t *testing.T) {
 		}
 	})
 
+	t.Run("openrouter config key without env", func(t *testing.T) {
+		t.Setenv("OPENROUTER_API_KEY", "")
+		m, err := initializeModel(ctx, Config{Provider: "openrouter", Model: "openai/gpt-4o", APIKey: "sk-or-v1-cfg"})
+		if err != nil {
+			t.Fatalf("initializeModel openrouter with config api_key: %v", err)
+		}
+		if m == nil {
+			t.Fatalf("initializeModel openrouter with config api_key returned nil model")
+		}
+	})
+
 	t.Run("openrouter without key errors", func(t *testing.T) {
 		t.Setenv("OPENROUTER_API_KEY", "")
 		_, err := initializeModel(ctx, Config{Provider: "openrouter"})
 		if err == nil || !strings.Contains(err.Error(), "OPENROUTER_API_KEY") {
 			t.Fatalf("want OPENROUTER_API_KEY error, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "api_key") {
+			t.Fatalf("error should point at the api_key config field, got %v", err)
 		}
 	})
 

@@ -3,6 +3,7 @@
   "provider": "openrouter",
   "model": "openai/gpt-4o",
   "base_url": "",
+  "api_key": "",
   "max_iters": 50,
   "verbose": false,
   "ip_whitelist": [

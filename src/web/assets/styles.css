@@ -633,6 +633,7 @@ table.data-table tr.list-row.selected td { background: var(--row-selected); }
 .form-row { display: flex; align-items: center; gap: 10px; }
 .form-row label.f-label { flex: 0 0 150px; color: var(--fg-dim); text-align: right; }
 .form-row .req { color: var(--pink); }
+.f-hint { margin: -4px 0 0 160px; color: var(--fg-muted); font-size: 11px; }
 .form-row input[type="text"], .form-row input[type="number"], .form-row input[type="password"],
 .form-row textarea {
   font: inherit;

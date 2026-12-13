@@ -358,6 +358,9 @@ func (s *Server) validateBaseURL(raw string) error {
 func redactConfigJSON(cfg agent.Config) string {
 	cp := cfg
 	cp.DBURI = matrix.RedactDSN(cfg.DBURI)
+	if cfg.APIKey != "" {
+		cp.APIKey = "****"
+	}
 	if len(cfg.Credentials) > 0 {
 		cp.Credentials = make([]agent.Credential, len(cfg.Credentials))
 		for i, c := range cfg.Credentials {

@@ -1322,3 +1322,41 @@ func TestSSEStreamEndsOnShutdown(t *testing.T) {
 		t.Fatal("SSE stream did not end within 3s of Shutdown")
 	}
 }
+
+// TestRedactConfigJSON pins the persisted-config masking: the LLM provider
+// API key joins db_uri and credentials as never-plaintext in the stored
+// ConfigJSON.
+func TestRedactConfigJSON(t *testing.T) {
+	cfg := agent.Config{
+		Target:   "http://target.example",
+		Provider: "openrouter",
+		Model:    "openai/gpt-4o",
+		APIKey:   "sk-or-v1-live-key",
+		DBURI:    "postgres://scanner:s3cr3t@127.0.0.1:5433/engagement?sslmode=disable",
+		Credentials: []agent.Credential{
+			{Username: "alice", Password: "hunter2"},
+		},
+	}
+
+	out := redactConfigJSON(cfg)
+	var got map[string]any
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("redactConfigJSON output not JSON: %v", err)
+	}
+	if got["api_key"] != "****" {
+		t.Fatalf("api_key = %v, want ****", got["api_key"])
+	}
+	creds, ok := got["credentials"].([]any)
+	if !ok || len(creds) == 0 {
+		t.Fatalf("credentials missing from redacted config: %s", out)
+	}
+	c0, ok := creds[0].(map[string]any)
+	if !ok || c0["password"] != "****" {
+		t.Fatalf("credentials[0].password = %v, want ****", c0["password"])
+	}
+	for _, secret := range []string{"sk-or-v1-live-key", "s3cr3t", "hunter2"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("secret %q leaked in redacted config: %s", secret, out)
+		}
+	}
+}

@@ -32,6 +32,7 @@ type ScanConfig struct {
 	Provider          string       `json:"provider"`
 	Model             string       `json:"model"`
 	BaseURL           string       `json:"base_url"`
+	APIKey            string       `json:"api_key"`
 	MaxIters          int          `json:"max_iters"`
 	Verbose           bool         `json:"verbose"`
 	EfficiencyMode    bool         `json:"efficiency_mode"`
@@ -76,6 +77,7 @@ func FromAgent(cfg agent.Config) ScanConfig {
 		Provider:          cfg.Provider,
 		Model:             cfg.Model,
 		BaseURL:           cfg.BaseURL,
+		APIKey:            cfg.APIKey,
 		MaxIters:          cfg.MaxIters,
 		Verbose:           cfg.Verbose,
 		EfficiencyMode:    cfg.EfficiencyMode,
@@ -104,6 +106,7 @@ func (c ScanConfig) ToAgent() (agent.Config, error) {
 		Provider:          c.Provider,
 		Model:             c.Model,
 		BaseURL:           c.BaseURL,
+		APIKey:            c.APIKey,
 		MaxIters:          c.MaxIters,
 		Verbose:           c.Verbose,
 		EfficiencyMode:    c.EfficiencyMode,

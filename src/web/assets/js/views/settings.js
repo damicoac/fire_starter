@@ -20,7 +20,8 @@ const FIELDS = [
   { key: 'target', label: 'Target', type: 'text', required: true, group: 'Target' },
   { key: 'provider', label: 'Provider', type: 'text', list: 'provider-list', group: 'Engine' },
   { key: 'model', label: 'Model', type: 'text', group: 'Engine' },
-  { key: 'base_url', label: 'LLM Provider URL', type: 'text', group: 'Engine' },
+  { key: 'base_url', label: 'LLM Provider URL', type: 'text', group: 'Engine', hint: 'OpenAI-compatible endpoint the scan engine calls for model access (e.g. https://openrouter.ai/api/v1). Blank = provider default. This is NOT the fire_starter server.' },
+  { key: 'api_key', label: 'LLM API Key', type: 'password', group: 'Engine', placeholder: 'sk-... (optional)', hint: 'API key for the LLM provider above. Blank = server env OPENROUTER_API_KEY. This is NOT the fire_starter API token.' },
   { key: 'max_iters', label: 'Max Iters', type: 'number', group: 'Engine' },
   { key: 'target_domains', label: 'Target Domains', type: 'text', placeholder: 'comma separated', group: 'Scope' },
   { key: 'ip_whitelist', label: 'IP Whitelist', type: 'text', placeholder: 'comma separated', group: 'Scope' },
@@ -54,6 +55,7 @@ function defaultDraft() {
     provider: d.provider || '',
     model: d.model || '',
     base_url: d.base_url || '',
+    api_key: d.api_key || '',
     max_iters: String(d.max_iters),
     efficiency_mode: !!d.efficiency_mode,
     fresh_run: !!d.fresh_run,
@@ -89,6 +91,7 @@ function buildConfig() {
     provider: '',
     model: '',
     base_url: '',
+    api_key: '',
     max_iters: 0,
     efficiency_mode: false,
     fresh_run: false,
@@ -107,6 +110,7 @@ function buildConfig() {
   cfg.provider = get('provider');
   cfg.model = get('model');
   cfg.base_url = get('base_url');
+  cfg.api_key = get('api_key');
 
   const iters = get('max_iters');
   if (iters !== '') {
@@ -292,12 +296,13 @@ function fieldRow(f) {
   const label = f.required
     ? `${f.label} <span class="req">*</span>`
     : f.label;
+  const hint = f.hint ? `<div class="f-hint">${escapeHTML(f.hint)}</div>` : '';
   if (f.type === 'bool') {
     return (
       `<div class="form-row">` +
         `<label class="f-label" for="${id}">${label}</label>` +
         `<input type="checkbox" id="${id}" data-field="${f.key}"${draft[f.key] ? ' checked' : ''}>` +
-      `</div>`
+      `</div>` + hint
     );
   }
   if (f.type === 'textarea') {
@@ -305,16 +310,17 @@ function fieldRow(f) {
       `<div class="form-row">` +
         `<label class="f-label" for="${id}">${label}</label>` +
         `<textarea id="${id}" data-field="${f.key}" maxlength="${MAX_INPUT_LEN}" rows="2">${escapeHTML(String(draft[f.key] ?? ''))}</textarea>` +
-      `</div>`
+      `</div>` + hint
     );
   }
   const list = f.list ? ` list="${f.list}"` : '';
   const ph = f.placeholder ? ` placeholder="${f.placeholder}"` : '';
+  const ac = f.type === 'password' ? ' autocomplete="off"' : '';
   return (
     `<div class="form-row">` +
       `<label class="f-label" for="${id}">${label}</label>` +
-      `<input type="${f.type}" id="${id}" data-field="${f.key}" maxlength="${MAX_INPUT_LEN}"${list}${ph} value="${escapeHTML(String(draft[f.key] ?? ''))}">` +
-    `</div>`
+      `<input type="${f.type}" id="${id}" data-field="${f.key}" maxlength="${MAX_INPUT_LEN}"${list}${ph}${ac} value="${escapeHTML(String(draft[f.key] ?? ''))}">` +
+    `</div>` + hint
   );
 }
 
@@ -347,11 +353,13 @@ function populate(panel) {
         `<input type="text" id="connect-url" value="${escapeHTML(api.baseURL || '')}"` +
                ` placeholder="http://host:port (blank = same-origin)" autocomplete="url" spellcheck="false">` +
       `</div>` +
+      `<div class="f-hint">Where this dashboard finds the fire_starter REST API. Blank = same origin. Not the LLM endpoint.</div>` +
       `<div class="form-row">` +
         `<label class="f-label" for="connect-token">API Token</label>` +
         `<input type="password" id="connect-token" value="${escapeHTML(api.token || '')}"` +
                ` placeholder="Optional bearer token (required for remote/cloud servers)" autocomplete="off" spellcheck="false">` +
       `</div>` +
+      `<div class="f-hint">Bearer token for the fire_starter server itself, only when it requires one. Not the LLM API key.</div>` +
     `</div>` +
     `<div class="form-actions">` +
       `<button class="btn" type="button" id="connect-test">Test &amp; Save</button>` +
