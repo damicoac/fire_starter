@@ -1,12 +1,24 @@
 // api.js — HTTP + SSE transport for the Fire Starter REST API.
 // Zero dependencies. Token lives in sessionStorage (never localStorage,
-// never URL query strings); baseURL may be "" for same-origin embedding.
+// never URL query strings); baseURL defaults to the page origin (or
+// DEFAULT_BASE_URL when opened outside a server); a saved URL overrides.
 
 const TOKEN_KEY = 'fire_starter_token';
 const BASE_KEY = 'fire_starter_base_url';
 
+/** Default server connection: the page's own origin when the dashboard
+ * is served over http(s) (the embedded case — always same-origin, so no
+ * CORS), else the server's default listen address. */
+export const DEFAULT_BASE_URL = 'http://localhost:8765';
+
+export function defaultBaseURL() {
+  return location.protocol === 'http:' || location.protocol === 'https:'
+    ? location.origin
+    : DEFAULT_BASE_URL;
+}
+
 /** Normalize a user-typed server URL to origin form without trailing slash.
- * "" stays "" (same-origin). */
+ * "" stays "" (reset to the default connection). */
 export function normalizeBaseURL(input) {
   const s = String(input || '').trim().replace(/\/+$/, '');
   if (s === '') return '';
@@ -24,7 +36,7 @@ class ApiError extends Error {
 
 export class ApiClient {
   constructor() {
-    this.baseURL = localStorage.getItem(BASE_KEY) || '';
+    this.baseURL = localStorage.getItem(BASE_KEY) ?? defaultBaseURL();
     this.token = sessionStorage.getItem(TOKEN_KEY) || '';
     this.onAuthError = null; // (status) => void
   }
@@ -36,7 +48,7 @@ export class ApiClient {
   }
 
   setBaseURL(url) {
-    this.baseURL = url || '';
+    this.baseURL = url || defaultBaseURL();
     if (this.baseURL) localStorage.setItem(BASE_KEY, this.baseURL);
     else localStorage.removeItem(BASE_KEY);
   }

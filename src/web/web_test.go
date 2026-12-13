@@ -367,13 +367,14 @@ import path from 'node:path';
 const dir = process.env.FS_JS_DIR;
 const load = (rel) => import(pathToFileURL(path.join(dir, rel)).href);
 
-// Stub browser storage before importing api.js
+// Stub browser storage and location before importing api.js
 const store = () => {
   const m = new Map();
   return { getItem: (k) => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) };
 };
 globalThis.localStorage = store();
 globalThis.sessionStorage = store();
+globalThis.location = { protocol: 'http:', origin: 'http://127.0.0.1:8765' };
 
 const fmt = await load('format.js');
 const dom = await load('dom.js');
@@ -459,6 +460,20 @@ await new Promise((r) => realSetTimeout(r, 20));
 
 assert.deepEqual(sleeps.slice(0, 3), [1000, 2000, 1000], 'expected 1s -> 2s -> 1s backoff sequence');
 assert.equal(terminalCalls.length, 0, 'aborted stream must not fire onTerminalError');
+
+// 5. Default connection: page origin when nothing saved, saved URL wins,
+//    blank save resets to the default, non-http(s) page falls back.
+assert.equal(new ApiClient().baseURL, 'http://127.0.0.1:8765');
+localStorage.setItem('fire_starter_base_url', 'http://example.com:9999');
+assert.equal(new ApiClient().baseURL, 'http://example.com:9999');
+localStorage.removeItem('fire_starter_base_url');
+const defApi = new ApiClient();
+defApi.setBaseURL('');
+assert.equal(defApi.baseURL, 'http://127.0.0.1:8765'); // blank save resets to the default
+globalThis.location = { protocol: 'file:', origin: 'null' };
+localStorage.removeItem('fire_starter_base_url'); // blank save persists the default explicitly
+assert.equal(new ApiClient().baseURL, 'http://localhost:8765');
+globalThis.location = { protocol: 'http:', origin: 'http://127.0.0.1:8765' };
 `
 	cmd := exec.Command(nodeBin, "--input-type=module", "-e", script)
 	cmd.Env = append(cmd.Environ(), "FS_JS_DIR="+jsDir)

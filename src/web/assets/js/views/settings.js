@@ -350,10 +350,10 @@ function populate(panel) {
     `<div class="form-grid">` +
       `<div class="form-row">` +
         `<label class="f-label" for="connect-url">Server URL</label>` +
-        `<input type="text" id="connect-url" value="${escapeHTML(api.baseURL || '')}"` +
-               ` placeholder="http://host:port (blank = same-origin)" autocomplete="url" spellcheck="false">` +
+        `<input type="text" id="connect-url" value="${escapeHTML(api.baseURL)}"` +
+               ` placeholder="http://host:port (empty = default)" autocomplete="url" spellcheck="false">` +
       `</div>` +
-      `<div class="f-hint">Where this dashboard finds the fire_starter REST API. Blank = same origin. Not the LLM endpoint.</div>` +
+      `<div class="f-hint">Where this dashboard finds the fire_starter REST API. Defaults to this page's origin, or http://localhost:8765 when opened outside the server. Not the LLM endpoint.</div>` +
       `<div class="form-row">` +
         `<label class="f-label" for="connect-token">API Token</label>` +
         `<input type="password" id="connect-token" value="${escapeHTML(api.token || '')}"` +
