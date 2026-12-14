@@ -56,31 +56,31 @@ function counterPill(label, n, colorVar, darkText) {
 }
 
 function targetRowHTML(t, kg) {
-  const sep = '<span class="f-muted">│</span>';
   const hostColor = t.type === 'ip' ? '--green' : '--blue';
-  const parts = [
-    phaseBadgeHTML(t.current_phase),
-    `<span class="f-bold" style="color:var(${hostColor})">${escapeHTML(t.value)}</span>`,
-    `<span class="f-muted">score ${Number(t.score) || 0}</span>`,
-    counterPill('P', (t.open_ports || []).length, '--blue', false),
-    counterPill('V', getTargetVulns(kg, t.value).length, '--red', false),
-    counterPill('C', (t.credentials || []).length, '--yellow', true),
-    counterPill('T', (t.tokens || []).length, '--purple', false),
-  ];
-  return parts.join(` ${sep} `) +
-    '<span class="row-actions"><button class="btn" data-act="map">Map →</button></span>';
+  return (
+    '<div class="row-main">' +
+      phaseBadgeHTML(t.current_phase) +
+      `<span class="tgt-host f-bold" style="color:var(${hostColor})">${escapeHTML(t.value)}</span>` +
+      '<span class="row-actions"><button class="btn" data-act="map">Map →</button></span>' +
+    '</div>' +
+    '<div class="row-sub">' +
+      counterPill('P', (t.open_ports || []).length, '--blue', false) +
+      counterPill('V', getTargetVulns(kg, t.value).length, '--red', false) +
+      counterPill('C', (t.credentials || []).length, '--yellow', true) +
+      counterPill('T', (t.tokens || []).length, '--purple', false) +
+      `<span class="tgt-score f-muted">score ${Number(t.score) || 0}</span>` +
+    '</div>'
+  );
 }
 
-function vulnsHTML(kg, t) {
-  const vulns = getTargetVulns(kg, t.value);
-  return vulns
-    .map((v) => {
-      if (v.candidate) {
-        return `<div class="vuln-line"><span>[${grayBadgeHTML('candidate')}]</span> ${escapeHTML(v.summary)}</div>`;
-      }
-      return `<div class="vuln-line"><span>[${statusBadgeHTML(v.Status)} ${severityBadgeHTML(v.Severity)}]</span> ${escapeHTML(v.Finding)}</div>`;
-    })
-    .join('');
+function vulnItemsHTML(vulns) {
+  return vulns.map((v) => {
+    const badges = v.candidate
+      ? grayBadgeHTML('candidate')
+      : `${statusBadgeHTML(v.Status)} ${severityBadgeHTML(v.Severity)}`;
+    const text = v.candidate ? v.summary : v.Finding;
+    return `<div class="vuln-item"><div class="vuln-badges">${badges}</div><div class="vuln-text">${escapeHTML(text)}</div></div>`;
+  }).join('');
 }
 
 function tokensHTML(t, revealSecrets) {
@@ -90,55 +90,56 @@ function tokensHTML(t, revealSecrets) {
       const text = String(token);
       const shown = revealSecrets ? text : text.slice(0, 24) + (text.length > 24 ? '…' : '');
       const title = revealSecrets ? ` title="${escapeHTML(text)}"` : '';
-      return `<li class="secret-masked" data-tok-i="${i}"${title}>• ${escapeHTML(shown)}</li>`;
+      return `<li class="tok-row secret-masked" data-tok-i="${i}"${title}>${escapeHTML(shown)}</li>`;
     })
     .join('');
 }
 
 function credsHTML(t, revealSecrets) {
   return (t.credentials || [])
-    .map((c) => `<li>• ${escapeHTML(c.username)}:${revealSecrets ? escapeHTML(c.password) : '••••••'}</li>`)
+    .map((c) => `<li class="cred-row"><span class="cred-user">${escapeHTML(c.username)}</span><span class="f-muted">:</span><span class="cred-pass">${revealSecrets ? escapeHTML(c.password) : '••••••'}</span></li>`)
     .join('');
+}
+
+function cardHTML(title, colorCls, count, bodyHTML) {
+  return `<section class="insp-card"><h4 class="${colorCls}">${title} ${grayBadgeHTML(String(count))}</h4>${bodyHTML}</section>`;
 }
 
 function inspectorHTML(s, kg, t) {
   const phase = t.current_phase || '';
-  let phaseIdx = PHASE_ORDER.indexOf(phase);
-  if (phaseIdx < 0) phaseIdx = 0;
+  const phaseIdx = Math.max(0, PHASE_ORDER.indexOf(phase));
   const pct = (phaseIdx / (PHASE_ORDER.length - 1)) * 100;
-
   const hasSecrets = ((t.tokens || []).length + (t.credentials || []).length) > 0;
 
   let html =
-    `<h3 class="insp-title"><span class="host">${escapeHTML(t.value)}</span>` +
-    phaseBadgeHTML(phase) +
-    '<button type="button" class="btn" id="view-in-map">View in Network Map →</button>' +
-    (hasSecrets
-      ? `<button type="button" class="btn" id="reveal-secrets">${s.revealSecrets ? 'Hide secrets' : 'Reveal secrets'}</button>`
-      : '') +
-    '</h3>' +
-    `<div class="f-muted">Type: ${escapeHTML(t.type || '')}   Score: ${Number(t.score) || 0}</div>` +
-    `<div style="display:flex;align-items:center;gap:6px">` +
-    `<span class="f-muted">${escapeHTML(PHASE_SHORT[phase] || phase)}</span>` +
-    '<div class="progress-track" style="flex:1">' +
-    `<div class="progress-fill" style="width:${pct}%;background:var(${phaseColorVar(phase)})"></div>` +
-    '</div></div>';
+    '<div class="insp-head">' +
+      `<div class="insp-titleline"><span class="host">${escapeHTML(t.value)}</span>${phaseBadgeHTML(phase)}</div>` +
+      '<div class="insp-meta">' +
+        `<span class="kv">Type<b>${escapeHTML(t.type || '')}</b></span>` +
+        `<span class="kv">Score<b>${Number(t.score) || 0}</b></span>` +
+        '<span class="insp-actions">' +
+          '<button type="button" class="btn" id="view-in-map">View in Network Map →</button>' +
+          (hasSecrets ? `<button type="button" class="btn" id="reveal-secrets">${s.revealSecrets ? 'Hide secrets' : 'Reveal secrets'}</button>` : '') +
+        '</span>' +
+      '</div>' +
+      `<div class="insp-progress"><span class="f-muted">${escapeHTML(PHASE_SHORT[phase] || phase)}</span>` +
+      `<div class="progress-track"><div class="progress-fill" style="width:${pct}%;background:var(${phaseColorVar(phase)})"></div></div></div>` +
+    '</div>';
 
-  const openPorts = t.open_ports || [];
+  const openPorts = [...(t.open_ports || [])].sort((a, b) => a - b);
   if (openPorts.length > 0) {
-    html += `<section><h4 class="sec-ports">Open Ports</h4><div>${openPorts.join(', ')}</div></section>`;
+    html += cardHTML('Open Ports', 'sec-ports', openPorts.length,
+      `<div class="port-chips">${openPorts.map((p) => `<span class="port-chip">${p}</span>`).join('')}</div>`);
   }
-  const vulns = vulnsHTML(kg, t);
-  if (vulns) {
-    html += `<section><h4 class="sec-vulns">Vulnerabilities</h4>${vulns}</section>`;
+  const vulns = getTargetVulns(kg, t.value);
+  if (vulns.length > 0) {
+    html += cardHTML('Vulnerabilities', 'sec-vulns', vulns.length, vulnItemsHTML(vulns));
   }
   if ((t.tokens || []).length > 0) {
-    html += `<section><h4 class="sec-tokens">Tokens / Cookies</h4><ul>${tokensHTML(t, s.revealSecrets)}</ul></section>`;
+    html += cardHTML('Tokens / Cookies', 'sec-tokens', t.tokens.length, `<ul class="tok-list">${tokensHTML(t, s.revealSecrets)}</ul>`);
   }
   if ((t.credentials || []).length > 0) {
-    html +=
-      `<section><h4 class="sec-creds">Credentials</h4>` +
-      `<ul>${credsHTML(t, s.revealSecrets)}</ul></section>`;
+    html += cardHTML('Credentials', 'sec-creds', t.credentials.length, `<ul class="cred-list">${credsHTML(t, s.revealSecrets)}</ul>`);
   }
   return html;
 }
