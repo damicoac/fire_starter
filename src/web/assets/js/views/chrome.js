@@ -255,9 +255,7 @@ export function mountChrome() {
   const footer = document.getElementById('footer-bar');
   if (footer) {
     footer.innerHTML =
-      '<span class="key">1-6</span>/tab switch · <span class="key">↑/↓</span> nav · ' +
-      '<span class="key">n</span> new · <span class="key">f</span> log filter · ' +
-      '<span class="key">g</span> summaries · <span class="key">?</span> help';
+      'Click rows to select · actions appear on each row · <span class="key">?</span> for shortcuts';
   }
 
   const line1 = document.getElementById('top-line1');

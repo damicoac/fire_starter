@@ -54,7 +54,8 @@ export function mount(root) {
     '<table class="data-table"><thead><tr>' +
     '<th>Severity</th><th>Status</th><th>Target</th><th>Finding</th>' +
     '</tr></thead><tbody id="findings-tbody"></tbody></table>' +
-    '<div class="empty-state" id="findings-empty" hidden>No vulnerability records yet.</div>';
+    '<div class="empty-state" id="findings-empty" hidden>No vulnerability records yet.<br>' +
+    '<button class="btn btn-primary empty-new-scan" type="button">+ New Scan</button></div>';
 
   const detail = document.createElement('div');
   detail.id = 'finding-detail';
@@ -67,12 +68,19 @@ export function mount(root) {
 
   refs = {
     top,
+    left,
     summary: header.querySelector('#findings-summary'),
     pills: Array.from(header.querySelectorAll('.pill[data-status]')),
     tbody: tableWrap.querySelector('#findings-tbody'),
     empty: tableWrap.querySelector('#findings-empty'),
     detail,
   };
+
+  tableWrap.addEventListener('click', (ev) => {
+    if (ev.target.closest('.empty-new-scan')) {
+      setState({ activeModal: 'settings', settingsFocus: 'scan' }, 'empty:new');
+    }
+  });
 
   header.addEventListener('click', (ev) => {
     const pill = ev.target.closest('.pill[data-status]');
@@ -145,15 +153,14 @@ export function render(root) {
   }
   lastSelectedKey = selKey;
 
-  if (!curSelected) {
-    refs.detail.innerHTML = '';
-  } else {
-    refs.detail.innerHTML =
-      `<div>${severityBadgeHTML(curSelected.severity)} ${statusBadgeHTML(curSelected.status)}</div>` +
-      '<div style="margin-top:6px">' +
-      '<span class="f-muted">Target: </span>' +
-      `${escapeHTML(curSelected.target)} ` +
-      '<button type="button" class="btn" id="finding-view-target">View target →</button></div>' +
-      `<div class="finding-body">${escapeHTML(curSelected.finding)}</div>`;
-  }
+  refs.detail.hidden = !curSelected;
+  refs.left.classList.toggle('w45', !!curSelected);
+  refs.detail.innerHTML = curSelected
+    ? (`<div>${severityBadgeHTML(curSelected.severity)} ${statusBadgeHTML(curSelected.status)}</div>` +
+       '<div style="margin-top:6px">' +
+       '<span class="f-muted">Target: </span>' +
+       `${escapeHTML(curSelected.target)} ` +
+       '<button type="button" class="btn" id="finding-view-target">View target →</button></div>' +
+       `<div class="finding-body">${escapeHTML(curSelected.finding)}</div>`)
+    : '';
 }

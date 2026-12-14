@@ -63,7 +63,8 @@ function targetRowHTML(t, kg) {
     counterPill('C', (t.credentials || []).length, '--yellow', true),
     counterPill('T', (t.tokens || []).length, '--purple', false),
   ];
-  return parts.join(` ${sep} `);
+  return parts.join(` ${sep} `) +
+    '<span class="row-actions"><button class="btn" data-act="map">Map →</button></span>';
 }
 
 function vulnsHTML(kg, t) {
@@ -102,10 +103,16 @@ function inspectorHTML(s, kg, t) {
   if (phaseIdx < 0) phaseIdx = 0;
   const pct = (phaseIdx / (PHASE_ORDER.length - 1)) * 100;
 
+  const hasSecrets = ((t.tokens || []).length + (t.credentials || []).length) > 0;
+
   let html =
     `<h3 class="insp-title"><span class="host">${escapeHTML(t.value)}</span>` +
     phaseBadgeHTML(phase) +
-    '<button type="button" class="btn" id="view-in-map">View in Network Map →</button></h3>' +
+    '<button type="button" class="btn" id="view-in-map">View in Network Map →</button>' +
+    (hasSecrets
+      ? `<button type="button" class="btn" id="reveal-secrets">${s.revealSecrets ? 'Hide secrets' : 'Reveal secrets'}</button>`
+      : '') +
+    '</h3>' +
     `<div class="f-muted">Type: ${escapeHTML(t.type || '')}   Score: ${Number(t.score) || 0}</div>` +
     `<div style="display:flex;align-items:center;gap:6px">` +
     `<span class="f-muted">${escapeHTML(PHASE_SHORT[phase] || phase)}</span>` +
@@ -125,9 +132,8 @@ function inspectorHTML(s, kg, t) {
     html += `<section><h4 class="sec-tokens">Tokens / Cookies</h4><ul>${tokensHTML(t, s.revealSecrets)}</ul></section>`;
   }
   if ((t.credentials || []).length > 0) {
-    const btnLabel = s.revealSecrets ? 'Hide secrets (m)' : 'Reveal secrets (m)';
     html +=
-      `<section><h4 class="sec-creds">Credentials <button type="button" class="btn" id="reveal-secrets">${btnLabel}</button></h4>` +
+      `<section><h4 class="sec-creds">Credentials</h4>` +
       `<ul>${credsHTML(t, s.revealSecrets)}</ul></section>`;
   }
   return html;
@@ -154,7 +160,7 @@ export function mount(root) {
     '<span class="title">Targets</span>' +
     '<span class="legend">P ports · V vulns · C creds · T tokens</span>' +
     '<span class="spacer"></span>' +
-    '<input id="target-filter" class="filter-input" type="text" placeholder="/ filter" spellcheck="false">';
+    '<input id="target-filter" class="filter-input" type="text" placeholder="filter targets" spellcheck="false">';
 
   const list = document.createElement('div');
   list.id = 'target-list';
@@ -172,6 +178,7 @@ export function mount(root) {
 
   refs = {
     top,
+    left,
     filter: header.querySelector('#target-filter'),
     list,
     inspector,
@@ -184,6 +191,16 @@ export function mount(root) {
 
   const isDblClick = createDblClickTracker();
   list.addEventListener('click', (ev) => {
+    if (ev.target.closest('.empty-new-scan')) {
+      setState({ activeModal: 'settings', settingsFocus: 'scan' }, 'empty:new');
+      return;
+    }
+    const mapBtn = ev.target.closest('[data-act="map"]');
+    if (mapBtn) {
+      const row = mapBtn.closest('.list-row[data-key]');
+      if (row) jumpToTargetMap(row.dataset.key, 'targets:map');
+      return;
+    }
     const row = ev.target.closest('.list-row[data-key]');
     if (!row) return;
     setState({ selectedTargetKey: row.dataset.key }, 'targets:select');
@@ -245,7 +262,9 @@ export function render(root) {
 
   const prevScroll = refs.list.scrollTop;
   if (visible.length === 0) {
-    refs.list.innerHTML = '<div class="empty-state">No targets discovered yet.</div>';
+    refs.list.innerHTML =
+      '<div class="empty-state">No targets discovered yet.<br>' +
+      '<button class="btn btn-primary empty-new-scan" type="button">+ New Scan</button></div>';
   } else {
     refs.list.innerHTML = visible
       .map((t) => {
@@ -262,5 +281,7 @@ export function render(root) {
   }
   lastSelectedKey = s.selectedTargetKey;
 
+  refs.inspector.hidden = !selected;
+  refs.left.classList.toggle('w45', !!selected);
   refs.inspector.innerHTML = selected ? inspectorHTML(s, s.kg, selected) : '';
 }

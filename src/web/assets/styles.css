@@ -287,10 +287,19 @@ html, body {
   border-radius: var(--radius-m);
 }
 .pane.pane-right { flex: 1; }
+.pane.pane-left { flex: 1 1 auto; } /* fills the split when the detail pane is hidden */
 .pane.pane-left.w45  { flex: 0 0 45%; }
 .pane.pane-left.w60  { flex: 0 0 60%; }
 
 .empty-state { color: var(--fg-muted); padding: 48px 24px; text-align: center; font-size: 13.5px; }
+.pane[hidden] { display: none; }
+.empty-state .btn { margin-top: 12px; }
+.pill-select {
+  font: inherit; font-size: 12px; color: var(--fg);
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 999px; padding: 3px 8px; height: 24px; cursor: pointer;
+}
+.pill-select:hover { border-color: var(--pink); color: var(--pink); }
 
 /* ── Lists (scans / targets) ─────────────────────────────── */
 .list-row {

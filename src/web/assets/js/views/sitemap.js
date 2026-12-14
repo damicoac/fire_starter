@@ -14,6 +14,7 @@ let netmap = null; // { update, fit, zoomBy, destroy }
 let prevSig = '';
 let graphFitted = false;
 let prevTreeKg = null; // snapshot identity for the tree cheap-path signature
+let prevHeaderSig = null; // rendered header signature (null = force rebuild)
 
 // ── helpers (shared sitemap semantics; tree utils shared via
 //    /js/sitemap-shared.js with the netmap engine) ──────────────────────────
@@ -172,10 +173,10 @@ export function mount(root) {
   if (netmap) {
     netmap.destroy();
     netmap = null;
-    prevGraphSig = '';
     prevSig = '';
   }
   root.dataset.smMounted = '1';
+  prevHeaderSig = null; // fresh activation root → header must rebuild
 
   // Header controls + tree pointer interactions (click-select, caret toggle).
   root.addEventListener('click', (e) => {
@@ -194,12 +195,15 @@ export function mount(root) {
       setState({ selectedNodePath: trow.dataset.path }, 'tree:select');
       return;
     }
+    if (e.target.closest('.empty-new-scan')) {
+      setState({ activeModal: 'settings', settingsFocus: 'scan' }, 'empty:new');
+      return;
+    }
     const btn = e.target.closest('[data-ctl]');
     if (!btn) return;
     switch (btn.dataset.ctl) {
       case 'view': toggleViewMode(); break;
       case 'scope': toggleScope(); break;
-      case 'target': cycleTarget(); break;
       case 'filter': {
         const f = btn.dataset.filter;
         if (f) setState({ sitemapFilter: f }, 'click');
@@ -210,6 +214,19 @@ export function mount(root) {
         break;
       }
     }
+  });
+
+  root.addEventListener('change', (e) => {
+    if (!e.target.matches('[data-ctl="target-select"]')) return;
+    const targets = getSortedTargets(getState().kg);
+    const i = Number(e.target.value);
+    if (!Number.isInteger(i) || i < 0 || i >= targets.length) return;
+    setState({
+      sitemapTargetIdx: i,
+      sitemapGraphScope: 'target',
+      selectedNodePath: '/',
+      selectedNodeHost: targets[i].value,
+    }, 'sitemap:target-select');
   });
 
   root.addEventListener('dblclick', (e) => {
@@ -233,7 +250,8 @@ export function render(root) {
   if (!target || !siteMapOf(target)) {
     destroyNetmap();
     body.className = '';
-    body.innerHTML = `<div class="empty-state">${NO_DATA_EMPTY}</div>`;
+    body.innerHTML = `<div class="empty-state">${NO_DATA_EMPTY}<br>` +
+      `<button class="btn btn-primary empty-new-scan" type="button">+ New Scan</button></div>`;
     renderDetail(body);
     return;
   }
@@ -259,11 +277,11 @@ function renderHeader(root, s, targets, target, idx) {
     body.style.minHeight = '0';
     root.appendChild(body);
   }
-  const title = !target
-    ? '🌐 Sitemap'
-    : (s.sitemapGraphScope === 'all' && s.sitemapViewMode === 'graph' && targets.length > 1)
-      ? `🌐 Sitemap — All Targets (${targets.length})`
-      : `🌐 Sitemap — target ${idx + 1}/${targets.length}: ${target.value} (score ${target.score})`;
+  const sig = [s.sitemapViewMode, s.sitemapFilter, s.sitemapGraphLayout, s.sitemapGraphScope,
+               idx, targets.length, targets.map((t) => t.score).join(',')].join('|');
+  if (header.dataset.built && sig === prevHeaderSig) return;
+  prevHeaderSig = sig;
+  header.dataset.built = '1';
 
   const filterLabels = { all: 'All', no3xx: 'No 3xx', no4xx: 'No 4xx+' };
   const filterPill = (f) =>
@@ -271,12 +289,19 @@ function renderHeader(root, s, targets, target, idx) {
   const layoutPill = (l, label) =>
     `<button class="pill ${s.sitemapGraphLayout === l ? 'active' : ''}" data-ctl="layout" data-layout="${l}">${label}</button>`;
 
+  const targetSelect =
+    '<select class="pill-select" data-ctl="target-select" aria-label="Target">' +
+    (targets.length === 0
+      ? '<option value="-1">No targets</option>'
+      : targets.map((t, i) =>
+          `<option value="${i}"${i === idx ? ' selected' : ''}>${escapeHTML(t.value)} (score ${Number(t.score) || 0})</option>`).join('')) +
+    '</select>';
+
   header.innerHTML =
-    `<span class="title">${escapeHTML(title)}</span>` +
-    `<span class="legend">·</span>` +
+    '<span class="title">🌐 Sitemap</span>' +
     `<button class="pill ${s.sitemapViewMode === 'graph' ? 'active' : ''}" data-ctl="view" title="v">Graph</button>` +
     `<button class="pill ${s.sitemapViewMode === 'tree' ? 'active' : ''}" data-ctl="view" title="v">Tree</button>` +
-    `<button class="pill" data-ctl="target" title="t">Target ›</button>` +
+    targetSelect +
     `<span class="legend">filter:</span>` +
     SITEMAP_FILTERS.map(filterPill).join('') +
     (s.sitemapViewMode === 'graph'

@@ -11,7 +11,6 @@ import { escapeHTML, formatDuration, scanGlyph, scanStatusColorVar } from '/js/f
 import { followScan, stopScan, deleteScan, refreshScans } from '/js/actions.js';
 import { createDblClickTracker } from '/js/dom.js';
 
-const NO_SCANS_EMPTY = 'No scans yet — click + New Scan to configure and start one.';
 const DISCONNECTED_EMPTY = '⚠ server unreachable — retrying…';
 const FILTER_EMPTY = 'No scans match the current filter.';
 
@@ -52,9 +51,8 @@ function ensureSkeleton(root) {
   root.innerHTML =
     '<div class="pane-header">' +
       '<span class="title">Scans</span>' +
-      '<span class="legend">n new · enter follow · x stop · d delete · r refresh · / filter</span>' +
       '<span class="spacer"></span>' +
-      '<button class="btn" id="scan-new">+ New Scan</button>' +
+      '<button class="btn btn-primary" id="scan-new">+ New Scan</button>' +
       '<button class="btn" id="scan-refresh">Refresh</button>' +
       '<input class="filter-input" id="scan-filter" placeholder="filter (id or target)" autocomplete="off" spellcheck="false">' +
     '</div>' +
@@ -74,7 +72,7 @@ function ensureSkeleton(root) {
       else if (actBtn.dataset.act === 'delete') deleteScan(id);
       return;
     }
-    if (e.target.closest('#scan-new')) {
+    if (e.target.closest('#scan-new') || e.target.closest('.empty-new-scan')) {
       setState({ activeModal: 'settings', settingsFocus: 'scan' }, 'scan:new');
       return;
     }
@@ -130,7 +128,8 @@ function listHTML(list, now, s) {
   if (list.length === 0) {
     if (s.connDown) return `<div class="empty-state">${DISCONNECTED_EMPTY}</div>`;
     if (s.scansFilter) return `<div class="empty-state">${FILTER_EMPTY}</div>`;
-    return `<div class="empty-state">${NO_SCANS_EMPTY}</div>`;
+    return `<div class="empty-state">No scans yet — configure one to get started.<br>` +
+      `<button class="btn btn-primary empty-new-scan" type="button">+ New Scan</button></div>`;
   }
   return list.map((sc) => rowHTML(sc, now, s)).join('');
 }
