@@ -1,20 +1,34 @@
 // api.js — HTTP + SSE transport for the Fire Starter REST API.
 // Zero dependencies. Token lives in sessionStorage (never localStorage,
-// never URL query strings); baseURL defaults to the page origin (or
-// DEFAULT_BASE_URL when opened outside a server); a saved URL overrides.
+// never URL query strings); baseURL defaults to http://localhost:8765 for
+// local pages (the page's own origin for remote deployments); a saved URL
+// overrides.
 
 const TOKEN_KEY = 'fire_starter_token';
 const BASE_KEY = 'fire_starter_base_url';
 
-/** Default server connection: the page's own origin when the dashboard
- * is served over http(s) (the embedded case — always same-origin, so no
- * CORS), else the server's default listen address. */
+/** Default server connection: http://localhost:8765 for pages served from a
+ * loopback host on the server's default port — the canonical spelling; the
+ * server auto-allows CORS between loopback spellings of its own host:port,
+ * so it works from 127.0.0.1/[::1] pages too. Any other http(s) page
+ * (remote/cloud deployment, custom port, dev server) is its own origin,
+ * and pages opened outside a server fall back to DEFAULT_BASE_URL. */
 export const DEFAULT_BASE_URL = 'http://localhost:8765';
 
+const SERVER_DEFAULT_PORT = '8765';
+
 export function defaultBaseURL() {
-  return location.protocol === 'http:' || location.protocol === 'https:'
-    ? location.origin
-    : DEFAULT_BASE_URL;
+  if (location.protocol !== 'http:' && location.protocol !== 'https:') {
+    return DEFAULT_BASE_URL;
+  }
+  const raw = location.hostname.toLowerCase();
+  const host = raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw;
+  const loopback = host === 'localhost' || host.endsWith('.localhost') ||
+    host === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+  if (loopback && location.port === SERVER_DEFAULT_PORT) {
+    return DEFAULT_BASE_URL;
+  }
+  return location.origin;
 }
 
 /** Normalize a user-typed server URL to origin form without trailing slash.

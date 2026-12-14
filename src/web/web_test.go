@@ -374,7 +374,7 @@ const store = () => {
 };
 globalThis.localStorage = store();
 globalThis.sessionStorage = store();
-globalThis.location = { protocol: 'http:', origin: 'http://127.0.0.1:8765' };
+globalThis.location = { protocol: 'http:', origin: 'http://127.0.0.1:8765', hostname: '127.0.0.1', port: '8765' };
 
 const fmt = await load('format.js');
 const dom = await load('dom.js');
@@ -461,19 +461,32 @@ await new Promise((r) => realSetTimeout(r, 20));
 assert.deepEqual(sleeps.slice(0, 3), [1000, 2000, 1000], 'expected 1s -> 2s -> 1s backoff sequence');
 assert.equal(terminalCalls.length, 0, 'aborted stream must not fire onTerminalError');
 
-// 5. Default connection: page origin when nothing saved, saved URL wins,
-//    blank save resets to the default, non-http(s) page falls back.
-assert.equal(new ApiClient().baseURL, 'http://127.0.0.1:8765');
+// 5. Default connection: a loopback page on the server's default port
+//    defaults to the canonical http://localhost:8765 spelling (loopback
+//    sibling CORS makes it work from 127.0.0.1 too), other http(s) pages
+//    default to their own origin, non-http(s) falls back; a saved URL wins.
+const loc = (origin, proto) => {
+  const u = new URL(origin);
+  globalThis.location = { protocol: proto, origin, hostname: u.hostname, port: u.port };
+};
+loc('http://127.0.0.1:8765', 'http:');
+assert.equal(new ApiClient().baseURL, 'http://localhost:8765'); // canonical default on the default port
+loc('http://localhost:8765', 'http:');
+assert.equal(new ApiClient().baseURL, 'http://localhost:8765');
+loc('http://127.0.0.1:9000', 'http:');
+assert.equal(new ApiClient().baseURL, 'http://127.0.0.1:9000'); // custom port stays origin
+loc('https://fs.example.com', 'https:');
+assert.equal(new ApiClient().baseURL, 'https://fs.example.com'); // remote deployment stays origin
+loc('file:///tmp/dashboard.html', 'file:');
+assert.equal(new ApiClient().baseURL, 'http://localhost:8765'); // non-http(s) fallback
+loc('http://127.0.0.1:8765', 'http:');
 localStorage.setItem('fire_starter_base_url', 'http://example.com:9999');
-assert.equal(new ApiClient().baseURL, 'http://example.com:9999');
+assert.equal(new ApiClient().baseURL, 'http://example.com:9999'); // saved URL wins
 localStorage.removeItem('fire_starter_base_url');
 const defApi = new ApiClient();
 defApi.setBaseURL('');
-assert.equal(defApi.baseURL, 'http://127.0.0.1:8765'); // blank save resets to the default
-globalThis.location = { protocol: 'file:', origin: 'null' };
+assert.equal(defApi.baseURL, 'http://localhost:8765'); // blank save resets to the default
 localStorage.removeItem('fire_starter_base_url'); // blank save persists the default explicitly
-assert.equal(new ApiClient().baseURL, 'http://localhost:8765');
-globalThis.location = { protocol: 'http:', origin: 'http://127.0.0.1:8765' };
 `
 	cmd := exec.Command(nodeBin, "--input-type=module", "-e", script)
 	cmd.Env = append(cmd.Environ(), "FS_JS_DIR="+jsDir)

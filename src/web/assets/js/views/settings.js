@@ -20,7 +20,7 @@ const FIELDS = [
   { key: 'target', label: 'Target', type: 'text', required: true, group: 'Target' },
   { key: 'provider', label: 'Provider', type: 'text', list: 'provider-list', group: 'Engine' },
   { key: 'model', label: 'Model', type: 'text', group: 'Engine' },
-  { key: 'base_url', label: 'LLM Provider URL', type: 'text', group: 'Engine', hint: 'OpenAI-compatible endpoint the scan engine calls for model access (e.g. https://openrouter.ai/api/v1). Blank = provider default. This is NOT the fire_starter server.' },
+  { key: 'base_url', label: 'LLM Provider URL', type: 'text', group: 'Engine', placeholderFor: providerURLPlaceholder, hint: 'OpenAI-compatible endpoint the scan engine calls for model access. Blank = provider default: https://openrouter.ai/api/v1 for openrouter, http://127.0.0.1:11434/v1 for local/Ollama. This is NOT the fire_starter server.' },
   { key: 'api_key', label: 'LLM API Key', type: 'password', group: 'Engine', placeholder: 'sk-... (optional)', hint: 'API key for the LLM provider above. Blank = server env OPENROUTER_API_KEY. This is NOT the fire_starter API token.' },
   { key: 'max_iters', label: 'Max Iters', type: 'number', group: 'Engine' },
   { key: 'target_domains', label: 'Target Domains', type: 'text', placeholder: 'comma separated', group: 'Scope' },
@@ -36,6 +36,16 @@ const FIELDS = [
 
 const PROVIDERS = ['openrouter', 'local'];
 const SHUTDOWN_CONFIRM_MS = 3000;
+
+/** Placeholder for the LLM Provider URL field: shows the endpoint the server
+ * resolves when the field is blank (workflow.go normalizeBaseURL defaults),
+ * so "Blank = provider default" is never a mystery. */
+function providerURLPlaceholder() {
+  const p = String(draft.provider || '').trim().toLowerCase();
+  if (p === 'local' || p === 'ollama') return 'http://127.0.0.1:11434/v1 (blank = default)';
+  if (p === 'openrouter' || p === '') return 'https://openrouter.ai/api/v1 (blank = default)';
+  return 'OpenAI-compatible base URL (blank = provider default)';
+}
 
 let mounted = false;
 let lastOpen = false;
@@ -220,6 +230,12 @@ function onInput(e) {
   const k = el.dataset && el.dataset.field;
   if (!k || !draft || !(k in draft)) return; // connect inputs carry no data-field
   draft[k] = el.type === 'checkbox' ? el.checked : el.value;
+  if (k === 'provider') {
+    // Keep the LLM Provider URL placeholder in sync with the selected
+    // provider without re-rendering (a re-render would steal focus).
+    const bu = el.closest('form')?.querySelector('#nf-base_url');
+    if (bu) bu.placeholder = providerURLPlaceholder();
+  }
 }
 
 async function onSubmit(e) {
@@ -314,7 +330,8 @@ function fieldRow(f) {
     );
   }
   const list = f.list ? ` list="${f.list}"` : '';
-  const ph = f.placeholder ? ` placeholder="${f.placeholder}"` : '';
+  const phText = f.placeholderFor ? f.placeholderFor() : f.placeholder;
+  const ph = phText ? ` placeholder="${escapeHTML(phText)}"` : '';
   const ac = f.type === 'password' ? ' autocomplete="off"' : '';
   return (
     `<div class="form-row">` +
@@ -353,7 +370,7 @@ function populate(panel) {
         `<input type="text" id="connect-url" value="${escapeHTML(api.baseURL)}"` +
                ` placeholder="http://host:port (empty = default)" autocomplete="url" spellcheck="false">` +
       `</div>` +
-      `<div class="f-hint">Where this dashboard finds the fire_starter REST API. Defaults to this page's origin, or http://localhost:8765 when opened outside the server. Not the LLM endpoint.</div>` +
+      `<div class="f-hint">Where this dashboard finds the fire_starter REST API. Defaults to http://localhost:8765 for local pages (all loopback spellings work), or this page's origin for remote deployments. Not the LLM endpoint.</div>` +
       `<div class="form-row">` +
         `<label class="f-label" for="connect-token">API Token</label>` +
         `<input type="password" id="connect-token" value="${escapeHTML(api.token || '')}"` +
