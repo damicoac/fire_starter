@@ -55,4 +55,42 @@ func TestCanCompleteTargetEfficiencyReconGate(t *testing.T) {
 	if !ok {
 		t.Fatalf("non-efficiency post-recon target must keep the existing early-exit rule: %q", reason)
 	}
+
+	// Per-target gate: findings on a different target must not block this
+	// target's early exit, while findings on the target itself must block it
+	// even after recon completed.
+	otherTargetVulns := matrix.KnowledgeSnapshot{
+		TargetPhases:              map[string]matrix.Phase{"t": matrix.PhaseExploitation},
+		TargetVulnerabilityCounts: map[string]int{"other.example.com": 3},
+		VulnerabilityCount:        3,
+	}
+	ok, reason = canCompleteTarget(otherTargetVulns, "t", false)
+	if !ok {
+		t.Fatalf("findings on another target must not block this target's early exit: %q", reason)
+	}
+	if reason != "no vulnerabilities found on this target and target completed recon, early exit allowed" {
+		t.Errorf("per-target early-exit reason = %q", reason)
+	}
+
+	ownVulns := matrix.KnowledgeSnapshot{
+		TargetPhases:              map[string]matrix.Phase{"t": matrix.PhaseExploitation},
+		TargetVulnerabilityCounts: map[string]int{"t": 2},
+		VulnerabilityCount:        2,
+	}
+	ok, reason = canCompleteTarget(ownVulns, "t", false)
+	if ok {
+		t.Fatal("findings on the target itself must block post-recon early exit")
+	}
+	if reason != "vulnerabilities found on this target; must exhaust target before completing" {
+		t.Errorf("per-target block reason = %q", reason)
+	}
+
+	// A recon-phase target with its own findings stays open as before.
+	ownVulnsRecon := matrix.KnowledgeSnapshot{
+		TargetPhases:              map[string]matrix.Phase{"t": matrix.PhaseReconnaissance},
+		TargetVulnerabilityCounts: map[string]int{"t": 2},
+	}
+	if ok, _ = canCompleteTarget(ownVulnsRecon, "t", false); ok {
+		t.Error("recon-phase target with own findings must not complete")
+	}
 }

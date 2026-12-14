@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"charm.land/fantasy"
 )
@@ -823,6 +824,52 @@ func TestKnowledgeGraph_SetOnUpdateConcurrentWithMutations(t *testing.T) {
 	}()
 
 	wg.Wait()
+}
+
+// TestKnowledgeGraphFlush pins the final-snapshot delivery contract: Flush
+// invokes the OnUpdate callback synchronously for a dirty graph, does
+// nothing for a clean one, and never delivers twice for the same version.
+func TestKnowledgeGraphFlush(t *testing.T) {
+	kg := NewKnowledgeGraph()
+	defer kg.Close()
+
+	var mu sync.Mutex
+	calls := 0
+	kg.SetOnUpdate(func(*KnowledgeGraph) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+	})
+	deliveries := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls
+	}
+
+	// Clean graph: Flush must not invoke the callback.
+	kg.Flush()
+	if n := deliveries(); n != 0 {
+		t.Fatalf("Flush on a clean graph delivered %d times, want 0", n)
+	}
+
+	// Dirty graph: Flush delivers synchronously, bypassing the debounce.
+	kg.AddURL("flush.example.com", "https://flush.example.com")
+	kg.Flush()
+	if n := deliveries(); n == 0 {
+		t.Fatal("Flush on a dirty graph delivered nothing, want synchronous OnUpdate delivery")
+	}
+
+	// Let the debounce goroutine settle (its 100 ms timer fires once for the
+	// single queued token; a rare race may have delivered alongside Flush,
+	// which consumers treat as idempotent). The snapshot was marked clean on
+	// delivery, so a second Flush must not deliver again.
+	time.Sleep(150 * time.Millisecond)
+	settled := deliveries()
+	kg.Flush()
+	time.Sleep(50 * time.Millisecond)
+	if n := deliveries(); n != settled {
+		t.Fatalf("second Flush delivered again: %d → %d, want unchanged", settled, n)
+	}
 }
 
 // TestKnowledgeGraph_StructuralExtractStatusFirst pins the status-first

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net"
@@ -524,9 +525,13 @@ func orderTargetsByScore(kg *matrix.KnowledgeGraph, pending []string) []string {
 
 // runOrchestrationLoop schedules the target agent loop over every pending
 // target the knowledge graph discovers, ordered by target score descending,
-// until the iteration budget is spent. It returns the set of targets that
-// were scheduled during this run; a cancelled context aborts scheduling and
-// returns the context error alongside the partial set.
+// until every host-scope target has reached the reporting phase (the scan-
+// finishing invariant) or the run context is cancelled. Every target agent
+// exit path leaves its target reporting, so the pending set shrinks each
+// pass; targets discovered mid-run are picked up on a later pass. It returns
+// the set of targets that were scheduled during this run; a cancelled
+// context aborts scheduling and returns the context error alongside the
+// partial set.
 func runOrchestrationLoop(ctx context.Context, env *agentEnv) (map[string]bool, error) {
 	processedTargets := make(map[string]bool)
 
@@ -534,12 +539,8 @@ func runOrchestrationLoop(ctx context.Context, env *agentEnv) (map[string]bool, 
 		if err := ctx.Err(); err != nil {
 			return processedTargets, err
 		}
-		if reachedIterationLimit(*env.globalIters, env.cfg.MaxIters) {
-			log.Warnf("Global run loop reached MaxIters (%d). Stopping target scheduling.", env.cfg.MaxIters)
-			break
-		}
 
-		pendingTargets := orderTargetsByScore(env.kg, env.kg.GetPendingTargets(processedTargets))
+		pendingTargets := orderTargetsByScore(env.kg, env.kg.GetPendingTargets(nil))
 
 		if len(pendingTargets) == 0 {
 			break
@@ -549,14 +550,15 @@ func runOrchestrationLoop(ctx context.Context, env *agentEnv) (map[string]bool, 
 			if err := ctx.Err(); err != nil {
 				return processedTargets, err
 			}
-			if reachedIterationLimit(*env.globalIters, env.cfg.MaxIters) {
-				log.Warnf("Global run loop reached MaxIters (%d). Skipping remaining pending targets.", env.cfg.MaxIters)
-				break
-			}
 			processedTargets[tVal] = true
 			log.Infof("Starting agent loop for target: %s", tVal)
 			if err := runTargetAgent(ctx, env, tVal); err != nil {
 				log.Errorf("Target agent for %s failed: %v", tVal, err)
+				// Cancellation is exempt from the reporting invariant: the
+				// target keeps its true phase so the next run can resume it.
+				if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+					forceTargetToReporting(env, tVal, fmt.Sprintf("target agent failed: %v", err))
+				}
 			}
 		}
 	}
@@ -587,10 +589,6 @@ func buildGlobalHelperTools(env *agentEnv) []fantasy.Tool {
 func runPostLoopHelpers(ctx context.Context, env *agentEnv, processed map[string]bool) {
 	if ctx.Err() != nil {
 		log.Infof("post-loop helper processing cancelled: %v", ctx.Err())
-		return
-	}
-	if reachedIterationLimit(*env.globalIters, env.cfg.MaxIters) {
-		log.Warnf("Skipping post-loop vulnerability helper processing because MaxIters (%d) was reached.", env.cfg.MaxIters)
 		return
 	}
 
@@ -665,6 +663,7 @@ func RunAgent(ctx context.Context, target string, cfg Config, onKGUpdate func(*m
 		return "", err
 	}
 	defer env.kg.Close()
+	defer env.kg.Flush()
 	env.model = model
 
 	processedTargets, err := runOrchestrationLoop(ctx, env)

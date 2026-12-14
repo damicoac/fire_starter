@@ -528,26 +528,39 @@ func handleSubmitToolCall(env *agentEnv, currentTarget string, tc fantasy.ToolCa
 	return true, ""
 }
 
+// forceTargetToReporting moves a target that cannot make further progress
+// (per-target iteration budget exhausted, target agent failed) into the
+// reporting phase and saves its partial report, upholding the scan-finishing
+// invariant: every scheduled target ends the run in reporting.
+func forceTargetToReporting(env *agentEnv, target, reason string) {
+	log.Warnf("Target %s moved to reporting phase: %s", target, reason)
+	env.kg.SetTargetPhase(target, matrix.PhaseReporting)
+	saveTargetReport(env.kg, target)
+}
+
 // runTargetAgent drives the LLM loop for one target: it ranks and exposes the
 // phase-appropriate tools, dispatches every tool call through the shared
 // dispatchToolCall, spawns helper sub-agents for candidate findings, and
-// finishes the target when it completes or the iteration budget runs out.
+// finishes the target when it completes or its per-target iteration budget
+// runs out; budget exhaustion force-moves the target to reporting.
 func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) error {
 	env.httpRequestState.reseedForTarget(env.kg, currentTarget)
 	env.payloadHashes = make(map[string]bool)
 
 	history := buildTargetOpeningHistory(env, currentTarget)
 	consecutiveLLMErrors := 0
+	iters := 0
 
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if env.globalIters == nil || reachedIterationLimit(*env.globalIters, env.cfg.MaxIters) {
+		if reachedIterationLimit(iters, env.cfg.MaxIters) {
 			break
 		}
 		snapshot := env.kg.Snapshot()
-		log.Infof("RED_TEAM_LOOP target=%s iteration=%d/%d %s", currentTarget, *env.globalIters+1, env.cfg.MaxIters, summarizeSnapshot(snapshot))
+		log.Infof("RED_TEAM_LOOP target=%s iteration=%d/%d %s", currentTarget, iters+1, env.cfg.MaxIters, summarizeSnapshot(snapshot))
+		iters++
 		*env.globalIters++
 
 		targetObj := currentTargetObject(env, currentTarget)
@@ -572,6 +585,7 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 			if consecutiveLLMErrors >= 5 {
 				return fmt.Errorf("exceeded maximum consecutive LLM errors (5): %w", err)
 			}
+			iters--
 			*env.globalIters--
 			select {
 			case <-ctx.Done():
@@ -625,10 +639,6 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 	}
 
 	log.Warnf("Target agent for %s reached MaxIters (%d) without completing.", currentTarget, env.cfg.MaxIters)
-	// Budget exhaustion is not completion: the target keeps its true phase so
-	// the next run's GetPendingTargets reschedules it. The partial report is
-	// still saved (saveTargetReport has no phase precondition); only a
-	// genuine target_completed moves the target to reporting.
-	saveTargetReport(env.kg, currentTarget)
+	forceTargetToReporting(env, currentTarget, fmt.Sprintf("iteration budget (%d) exhausted", env.cfg.MaxIters))
 	return nil
 }

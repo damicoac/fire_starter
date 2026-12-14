@@ -854,54 +854,48 @@ func TestDispatchTechniqueTool_CachedPathOtherHostNotEvidence(t *testing.T) {
 	}
 }
 
-// TestRunTargetAgentExhaustionKeepsPhase pins the budget-exhaustion rule:
-// running out of iterations is not completion, so the target keeps its true
-// phase and GetPendingTargets still returns it for the next run.
-func TestRunTargetAgentExhaustionKeepsPhase(t *testing.T) {
-	requireTestDB(t)
-
-	kg := matrix.NewKnowledgeGraph()
-	defer kg.Close()
-	kg.AddURL("budget.example.com", "https://budget.example.com")
-	kg.SetTargetPhase("budget.example.com", matrix.PhaseExploitation)
-
-	iters := 5
-	env := &agentEnv{
-		cfg:         Config{MaxIters: 5},
-		model:       &exhaustionFailModel{t: t},
-		kg:          kg,
-		globalIters: &iters,
-	}
+// TestRunTargetAgentExhaustionMovesToReporting pins the scan-finishing
+// invariant: a target whose per-target iteration budget runs out is
+// force-moved to the reporting phase with its partial report saved, so a
+// budget-exhausted target can never leave a run unfinished.
+func TestRunTargetAgentExhaustionMovesToReporting(t *testing.T) {
+	model := &noToolCallModel{}
+	env := newCancelTestEnv(t, model)
+	env.cfg.MaxIters = 3
+	env.kg.AddURL("budget.example.com", "https://budget.example.com")
+	env.kg.SetTargetPhase("budget.example.com", matrix.PhaseExploitation)
 
 	if err := runTargetAgent(context.Background(), env, "budget.example.com"); err != nil {
 		t.Fatalf("runTargetAgent: %v", err)
 	}
 
-	if phase := kg.GetTargetPhase("budget.example.com"); phase != matrix.PhaseExploitation {
-		t.Fatalf("phase after budget exhaustion = %q, want exploitation (unchanged)", phase)
+	if model.calls != 3 {
+		t.Fatalf("model calls = %d, want 3 (one per per-target iteration)", model.calls)
 	}
-	pending := kg.GetPendingTargets(map[string]bool{})
-	found := false
-	for _, p := range pending {
-		if p == "budget.example.com" {
-			found = true
-		}
+	if phase := env.kg.GetTargetPhase("budget.example.com"); phase != matrix.PhaseReporting {
+		t.Fatalf("phase after budget exhaustion = %q, want reporting", phase)
 	}
-	if !found {
-		t.Fatalf("exhausted target missing from GetPendingTargets: %v", pending)
+	if env.kg.Context["target_reporting_budget.example.com"] != true {
+		t.Fatalf("partial target report not saved after forced reporting")
+	}
+	if pending := env.kg.GetPendingTargets(nil); len(pending) != 0 {
+		t.Fatalf("exhausted target still pending after forced reporting: %v", pending)
 	}
 }
 
-// exhaustionFailModel fails the test if the target loop invokes the model at
-// all: with a pre-exhausted budget the loop must break before any generation.
-type exhaustionFailModel struct {
+// noToolCallModel answers every Generate with plain text and no tool calls,
+// so the target loop burns its per-target iteration budget without ever
+// completing the target.
+type noToolCallModel struct {
 	fantasy.LanguageModel
-	t *testing.T
+	calls int
 }
 
-func (m *exhaustionFailModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
-	m.t.Fatalf("target loop must not invoke the model when the iteration budget is pre-exhausted")
-	return nil, nil
+func (m *noToolCallModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
+	m.calls++
+	return &fantasy.Response{Content: fantasy.ResponseContent{
+		fantasy.TextContent{Text: "no tool calls; the loop should exhaust its budget"},
+	}}, nil
 }
 
 // TestConfigDBURIDefaultsAndOverride pins the db_uri config surface: the
@@ -1347,6 +1341,54 @@ func TestRunOrchestrationLoopStopsSchedulingAfterCancel(t *testing.T) {
 	}
 	if model.calls != 1 {
 		t.Fatalf("model calls = %d, want 1 (cancelled run must not reach the model again)", model.calls)
+	}
+	// Cancellation is exempt from the reporting invariant: the interrupted
+	// target keeps its true phase and stays pending for the next run's
+	// resume — it must never be force-moved to reporting.
+	if phase := env.kg.GetTargetPhase("alpha.example.com"); phase == matrix.PhaseReporting {
+		t.Fatalf("cancelled target force-moved to reporting, want its true phase preserved")
+	}
+	pending := env.kg.GetPendingTargets(nil)
+	found := false
+	for _, p := range pending {
+		if p == "alpha.example.com" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("cancelled target no longer pending: %v", pending)
+	}
+}
+
+// TestRunOrchestrationLoopRunsUntilAllTargetsReporting pins the scan-finishing
+// invariant: the loop keeps scheduling until every host-scope target has
+// reached the reporting phase — a model that never completes a target still
+// ends with every target reporting (forced out by its per-target budget) and
+// nothing pending.
+func TestRunOrchestrationLoopRunsUntilAllTargetsReporting(t *testing.T) {
+	model := &noToolCallModel{}
+	env := newCancelTestEnv(t, model)
+	env.cfg.MaxIters = 2
+	env.kg.AddURL("alpha.example.com", "https://alpha.example.com")
+	env.kg.AddURL("beta.example.com", "https://beta.example.com")
+
+	processed, err := runOrchestrationLoop(context.Background(), env)
+	if err != nil {
+		t.Fatalf("runOrchestrationLoop: %v", err)
+	}
+	if len(processed) != 2 {
+		t.Fatalf("processed = %v, want both targets scheduled", processed)
+	}
+	for _, target := range []string{"alpha.example.com", "beta.example.com"} {
+		if phase := env.kg.GetTargetPhase(target); phase != matrix.PhaseReporting {
+			t.Fatalf("target %s phase = %q, want reporting", target, phase)
+		}
+	}
+	if pending := env.kg.GetPendingTargets(nil); len(pending) != 0 {
+		t.Fatalf("pending targets remain after the loop: %v", pending)
+	}
+	if model.calls != 4 {
+		t.Fatalf("model calls = %d, want 4 (per-target budget of 2 for each target)", model.calls)
 	}
 }
 

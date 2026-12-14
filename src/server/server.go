@@ -597,6 +597,12 @@ func (s *Server) applyFinishedEvent(sc *scan, ev api.WorkerEvent) {
 		st := s.toStoredScanLocked(sc)
 		persistState = &st
 	}
+	// Re-broadcast the authoritative final KG snapshot before the terminal
+	// frame: subscribers that dropped an earlier kg event (non-blocking
+	// 64-slot sends) still render every target in its final phase.
+	if len(sc.lastKG) > 0 {
+		s.broadcastLocked(sc, api.WorkerEvent{Type: api.EventKG, Data: sc.lastKG})
+	}
 	s.broadcastLocked(sc, ev)
 	s.mu.Unlock()
 

@@ -218,13 +218,14 @@ type KnowledgeGraph struct {
 }
 
 type KnowledgeSnapshot struct {
-	DiscoveredIPCount   int
-	DiscoveredURLCount  int
-	OpenPortCount       int
-	HarvestedTokenCount int
-	VulnerabilityCount  int
-	TargetPhases        map[string]Phase
-	OpenPorts           []int
+	DiscoveredIPCount         int
+	DiscoveredURLCount        int
+	OpenPortCount             int
+	HarvestedTokenCount       int
+	VulnerabilityCount        int
+	TargetPhases              map[string]Phase
+	TargetVulnerabilityCounts map[string]int
+	OpenPorts                 []int
 }
 
 func (kg *KnowledgeGraph) MarkClean(ver uint64) {
@@ -297,6 +298,24 @@ func (kg *KnowledgeGraph) Close() {
 	if kg.updateChan != nil {
 		close(kg.updateChan)
 		kg.updateChan = nil
+	}
+}
+
+// Flush synchronously delivers a pending dirty snapshot to the OnUpdate
+// callback, bypassing the 100 ms debounce. Safe to call concurrently with
+// the debounce goroutine; a race may emit the same snapshot twice, which
+// consumers treat as idempotent.
+func (kg *KnowledgeGraph) Flush() {
+	currentVer := kg.version.Load()
+	if currentVer <= kg.lastSentVer.Load() {
+		return
+	}
+	kg.MarkClean(currentVer)
+	kg.onUpdateMu.RLock()
+	cb := kg.OnUpdate
+	kg.onUpdateMu.RUnlock()
+	if cb != nil {
+		cb(kg)
 	}
 }
 
@@ -1982,6 +2001,7 @@ func (kg *KnowledgeGraph) Snapshot() KnowledgeSnapshot {
 
 	var allPorts []int
 	targetPhases := make(map[string]Phase)
+	targetVulnCounts := make(map[string]int)
 
 	for _, t := range kg.targets {
 		if t.Type == "ip" {
@@ -1994,16 +2014,18 @@ func (kg *KnowledgeGraph) Snapshot() KnowledgeSnapshot {
 		tokenCount += len(t.Tokens)
 		vulnCount += len(t.Vulnerabilities)
 		targetPhases[t.Value] = t.CurrentPhase
+		targetVulnCounts[t.Value] = len(t.Vulnerabilities)
 	}
 
 	return KnowledgeSnapshot{
-		DiscoveredIPCount:   ipCount,
-		DiscoveredURLCount:  urlCount,
-		OpenPortCount:       portCount,
-		HarvestedTokenCount: tokenCount,
-		VulnerabilityCount:  vulnCount,
-		TargetPhases:        targetPhases,
-		OpenPorts:           allPorts,
+		DiscoveredIPCount:         ipCount,
+		DiscoveredURLCount:        urlCount,
+		OpenPortCount:             portCount,
+		HarvestedTokenCount:       tokenCount,
+		VulnerabilityCount:        vulnCount,
+		TargetPhases:              targetPhases,
+		TargetVulnerabilityCounts: targetVulnCounts,
+		OpenPorts:                 allPorts,
 	}
 }
 

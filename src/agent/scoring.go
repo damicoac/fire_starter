@@ -359,14 +359,14 @@ func canCompleteTarget(snapshot matrix.KnowledgeSnapshot, target string, efficie
 		return true, "efficiency mode: recon complete, skipping remaining phases"
 	}
 
-	if snapshot.VulnerabilityCount == 0 {
+	if snapshot.TargetVulnerabilityCounts[target] == 0 {
 		if phase != matrix.PhaseReconnaissance {
-			return true, "no vulnerabilities found and target completed recon, early exit allowed"
+			return true, "no vulnerabilities found on this target and target completed recon, early exit allowed"
 		}
-		return false, "no vulnerabilities found, but target must complete recon before early exit"
+		return false, "no vulnerabilities found on this target, but target must complete recon before early exit"
 	}
 
-	return false, "vulnerabilities found globally; must exhaust target before completing"
+	return false, "vulnerabilities found on this target; must exhaust target before completing"
 }
 
 func summarizeSnapshot(snapshot matrix.KnowledgeSnapshot) string {
