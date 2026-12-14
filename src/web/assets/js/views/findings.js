@@ -51,9 +51,10 @@ export function mount(root) {
   const tableWrap = document.createElement('div');
   tableWrap.style.cssText = 'flex:1;overflow-y:auto;min-height:0';
   tableWrap.innerHTML =
-    '<table class="data-table"><thead><tr>' +
-    '<th>Severity</th><th>Status</th><th>Target</th><th>Finding</th>' +
-    '</tr></thead><tbody id="findings-tbody"></tbody></table>' +
+    '<table class="data-table findings-table">' +
+    '<colgroup><col style="width:96px"><col style="width:108px"><col style="width:26%"><col></colgroup>' +
+    '<thead><tr><th>Severity</th><th>Status</th><th>Target</th><th>Finding</th></tr></thead>' +
+    '<tbody id="findings-tbody"></tbody></table>' +
     '<div class="empty-state" id="findings-empty" hidden>No vulnerability records yet.<br>' +
     '<button class="btn btn-primary empty-new-scan" type="button">+ New Scan</button></div>';
 
@@ -124,10 +125,6 @@ export function render(root) {
 
   const rows = (curRows = getAllFindings(s.kg, s.findingsStatusFilter));
 
-  if (!s.selectedFindingKey && rows.length > 0) {
-    setState({ selectedFindingKey: findingRowKey(rows[0]) }, 'findings:autoselect');
-    s = getState();
-  }
   const selKey = s.selectedFindingKey;
   curSelected = rows.find((f) => findingRowKey(f) === selKey) || null;
 
@@ -141,7 +138,7 @@ export function render(root) {
         `<td>${severityBadgeHTML(f.severity)}</td>` +
         `<td>${statusBadgeHTML(f.status)}</td>` +
         `<td>${escapeHTML(f.target)}</td>` +
-        `<td class="finding-text">${escapeHTML(f.finding)}</td></tr>`
+        `<td class="finding-text"><span class="row-summary">${escapeHTML(f.finding)}</span></td></tr>`
       );
     })
     .join('');
@@ -155,12 +152,36 @@ export function render(root) {
 
   refs.detail.hidden = !curSelected;
   refs.left.classList.toggle('w45', !!curSelected);
-  refs.detail.innerHTML = curSelected
-    ? (`<div>${severityBadgeHTML(curSelected.severity)} ${statusBadgeHTML(curSelected.status)}</div>` +
-       '<div style="margin-top:6px">' +
-       '<span class="f-muted">Target: </span>' +
-       `${escapeHTML(curSelected.target)} ` +
-       '<button type="button" class="btn" id="finding-view-target">View target →</button></div>' +
-       `<div class="finding-body">${escapeHTML(curSelected.finding)}</div>`)
-    : '';
+  refs.detail.innerHTML = '';
+  if (curSelected) {
+    const f = curSelected;
+    const dt = f.dateTime ? new Date(f.dateTime) : null;
+    const seen = dt && !isNaN(dt) && dt.getUTCFullYear() > 1900 ? dt.toLocaleString() : '';
+    const metaRow = (label, value) =>
+      `<div class="meta-row"><span class="meta-label">${label}</span><span class="meta-value">${value}</span></div>`;
+
+    let meta = metaRow('Target', `${escapeHTML(f.target)} ` +
+      '<button type="button" class="btn" id="finding-view-target">View target →</button>');
+    if (f.vulnId)        meta += metaRow('Vuln ID', escapeHTML(f.vulnId));
+    if (seen)            meta += metaRow('First seen', escapeHTML(seen));
+    if (f.exploitable)   meta += metaRow('Exploitable', escapeHTML(f.exploitable));
+    if (f.cvssVector || f.cvssScore)
+      meta += metaRow('CVSS', escapeHTML(f.cvssVector ? (f.cvssScore ? `${f.cvssVector} (${f.cvssScore})` : f.cvssVector) : String(f.cvssScore)));
+    if (f.attackTechnique) meta += metaRow('ATT&CK', escapeHTML(f.attackTechnique));
+    if (f.testCode)      meta += metaRow('Test', escapeHTML(f.testCode));
+
+    let poc = '';
+    if (f.pocResponse || f.pocStatus) {
+      const status = f.pocStatus ? `<span class="poc-status">HTTP ${f.pocStatus}</span>` : '';
+      poc = '<div class="detail-section-label">PoC evidence</div>' +
+        `<div>${status}</div><pre class="poc-response">${escapeHTML(f.pocResponse || '')}</pre>`;
+    }
+
+    refs.detail.innerHTML =
+      `<div class="detail-badges">${severityBadgeHTML(f.severity)} ${statusBadgeHTML(f.status)}</div>` +
+      meta +
+      '<div class="detail-section-label">Finding</div>' +
+      `<div class="finding-body">${escapeHTML(f.finding)}</div>` +
+      poc;
+  }
 }

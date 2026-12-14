@@ -132,8 +132,10 @@ export function appendLogs(entries) {
 //   { v, targets: {value: KGTargetDTO}, vulnerability_records: [...] }
 // KGTargetDTO: { value, type, score, current_phase, open_ports, tokens,
 //                vulnerabilities, credentials, site_map }
-// KGVulnerabilityDTO: { TargetDomain, Finding, Status, Severity } (PascalCase
-// wire keys — matrix.VulnInfo has no json tags).
+// KGVulnerabilityDTO: { TargetDomain, Finding, Status, Severity, VulnID,
+// TestCode, Exploitable, PoCResponse, PoCStatus, CVSSVector, CVSSScore,
+// AttackTechnique, DateTime } (PascalCase wire keys — matrix.VulnInfo has
+// no json tags).
 
 /** Targets sorted score desc, then value asc (mirror of parseKG's sort). */
 export function getSortedTargets(kg) {
@@ -170,7 +172,13 @@ export function getAllFindings(kg, statusFilter = '') {
   const rows = [];
   for (const v of kg.vulnerability_records) {
     if (!String(v.Finding || '').trim() || !String(v.Status || '').trim()) continue;
-    rows.push({ target: v.TargetDomain, finding: v.Finding, status: v.Status, severity: v.Severity });
+    rows.push({
+      target: v.TargetDomain, finding: v.Finding, status: v.Status, severity: v.Severity,
+      vulnId: v.VulnID, testCode: v.TestCode, exploitable: v.Exploitable,
+      pocResponse: v.PoCResponse, pocStatus: v.PoCStatus,
+      cvssVector: v.CVSSVector, cvssScore: v.CVSSScore,
+      attackTechnique: v.AttackTechnique, dateTime: v.DateTime,
+    });
   }
   rows.sort((a, b) => {
     const ra = severityRankOf(a.severity), rb = severityRankOf(b.severity);

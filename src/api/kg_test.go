@@ -3,6 +3,7 @@ package api
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // kgFixtureShape mirrors matrix.KnowledgeGraph.ToJSONWithoutTestCases
@@ -27,7 +28,11 @@ const kgFixtureShape = `{
     }
   },
   "vulnerability_records": [
-    {"TargetDomain": "app.example.com", "Finding": "SQL injection in /login", "Status": "confirmed", "Severity": "high"}
+    {"TargetDomain": "app.example.com", "Finding": "SQL injection in /login", "Status": "confirmed", "Severity": "high",
+     "VulnID": "VULN-007", "TestCode": "sqli-login-probe", "Exploitable": "yes",
+     "PoCResponse": "HTTP/1.1 200 OK\n\nwelcome admin", "PoCStatus": 200,
+     "CVSSVector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "CVSSScore": 9.8,
+     "AttackTechnique": "T1190", "DateTime": "2026-12-01T10:00:00Z"}
   ],
   "session_cookies": {"sess": [{"name": "sessionid", "value": "abc"}]},
   "context": {}
@@ -70,6 +75,30 @@ func TestParseKGSnapshotTypedFields(t *testing.T) {
 	v := snap.VulnerabilityRecords[0]
 	if v.TargetDomain != "app.example.com" || v.Finding != "SQL injection in /login" || v.Status != "confirmed" || v.Severity != "high" {
 		t.Fatalf("vulnerability record drifted: %+v", v)
+	}
+	if v.VulnID != "VULN-007" {
+		t.Fatalf("VulnID = %q", v.VulnID)
+	}
+	if v.TestCode != "sqli-login-probe" {
+		t.Fatalf("TestCode = %q", v.TestCode)
+	}
+	if v.Exploitable != "yes" {
+		t.Fatalf("Exploitable = %q", v.Exploitable)
+	}
+	if !strings.HasPrefix(v.PoCResponse, "HTTP/1.1 200 OK") || !strings.Contains(v.PoCResponse, "welcome admin") {
+		t.Fatalf("PoCResponse = %q", v.PoCResponse)
+	}
+	if v.PoCStatus != 200 {
+		t.Fatalf("PoCStatus = %d", v.PoCStatus)
+	}
+	if v.CVSSVector != "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" || v.CVSSScore != 9.8 {
+		t.Fatalf("CVSS = %q / %v", v.CVSSVector, v.CVSSScore)
+	}
+	if v.AttackTechnique != "T1190" {
+		t.Fatalf("AttackTechnique = %q", v.AttackTechnique)
+	}
+	if !v.DateTime.Equal(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)) {
+		t.Fatalf("DateTime = %v", v.DateTime)
 	}
 }
 
