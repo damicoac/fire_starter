@@ -486,6 +486,14 @@ table.data-table tr.list-row.selected td { background: var(--row-selected); }
 .findings-table { table-layout: fixed; }
 .findings-table td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .findings-table td .row-summary { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The global .list-row rule forces display:flex on rows, which silently
+ * disables table layout: colgroup widths stop applying and each body row
+ * sizes independently of the header. Restore real table rows here so the
+ * colgroup widths (96px / 108px / 26% / rest) are authoritative. */
+.findings-table tr.list-row { display: table-row; }
+/* .list-row.selected's border-left bar is not painted on table-row boxes;
+ * reproduce it on the first cell. */
+.findings-table tr.list-row.selected td:first-child { box-shadow: inset 3px 0 0 0 var(--pink); }
 
 .detail-pane {
   padding: 12px 14px;
@@ -494,14 +502,14 @@ table.data-table tr.list-row.selected td { background: var(--row-selected); }
   border: 1px solid var(--border);
   border-radius: var(--radius-m);
 }
-.detail-pane .finding-body { white-space: pre-wrap; word-break: break-word; margin-top: 8px; }
-.detail-pane .detail-badges { margin-bottom: 8px; }
-.detail-pane .meta-row { display: flex; gap: 10px; align-items: baseline; padding: 3px 0; }
-.detail-pane .meta-label { flex: 0 0 auto; min-width: 96px; color: var(--fg-muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.detail-pane .finding-body { white-space: pre-wrap; word-break: break-word; margin-top: 10px; line-height: 1.55; font-size: 13px; }
+.detail-pane .detail-badges { margin-bottom: 12px; }
+.detail-pane .meta-row { display: flex; gap: 10px; align-items: baseline; padding: 5px 0; }
+.detail-pane .meta-label { flex: 0 0 auto; min-width: 104px; color: var(--fg-muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
 .detail-pane .meta-value { word-break: break-word; }
-.detail-pane .detail-section-label { margin-top: 14px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--fg-muted); }
+.detail-pane .detail-section-label { margin-top: 18px; padding-bottom: 5px; border-bottom: 1px solid var(--border); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--fg-muted); }
 .poc-status { font-family: var(--mono); font-size: 12px; color: var(--fg-muted); }
-.poc-response { margin: 6px 0 0; padding: 10px 12px; max-height: 40vh; overflow: auto; white-space: pre-wrap; word-break: break-word; font-family: var(--mono); font-size: 12px; background: var(--surface-elevated); border: 1px solid var(--border); border-radius: var(--radius-s); }
+.poc-response { margin: 8px 0 0; padding: 12px 14px; max-height: 40vh; overflow: auto; white-space: pre-wrap; word-break: break-word; font-family: var(--mono); font-size: 12px; background: var(--surface-elevated); border: 1px solid var(--border); border-radius: var(--radius-s); }
 
 /* ── Report ──────────────────────────────────────────────── */
 #report-doc { flex: 1; overflow-y: auto; padding: 16px 24px; }
