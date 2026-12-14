@@ -1,11 +1,11 @@
 # Deployment Guide
 
-Fire Starter supports two first-class operating modes from the exact same pure-Go (`CGO_ENABLED=0`) binary:
+The same pure-Go (`CGO_ENABLED=0`) binary runs in two modes:
 
 | Mode | Default UI | Default Database | Best For |
 |---|---|---|---|
-| **Native Go binary** (`./fire_starter`) | Embedded Web UI at `http://127.0.0.1:8765/` | Local SQLite (`sqlite://fire_starter.db`) | Fast local assessments with zero external dependencies |
-| **Container** (`Containerfile` / `compose.yaml`) | REST/SSE API + Embedded Web UI | PostgreSQL (`FIRE_STARTER_DB_BACKEND=postgres`) | Local container stacks and cloud-agnostic VM / container hosts |
+| **Native Go binary** (`./fire_starter`) | Embedded Web UI at `http://127.0.0.1:8765/` | Local SQLite (`sqlite://fire_starter.db`) | Fast local assessments with no external dependencies |
+| **Container** (`Containerfile` / `compose.yaml`) | REST/SSE API + embedded Web UI | PostgreSQL (`FIRE_STARTER_DB_BACKEND=postgres`) | Container stacks and cloud VM hosts |
 
 ---
 
@@ -18,8 +18,9 @@ make build          # or: CGO_ENABLED=0 go build -o fire_starter ./cmd/fire_star
 ./fire_starter -target http://127.0.0.1
 ```
 
-- State, findings, target history, and scan records are stored automatically in `./fire_starter.db` (pure-Go SQLite with WAL mode and `0600` file permissions).
-- Override the local SQLite path or switch backends at any time:
+- State, findings, target history, and scan records are stored in `./fire_starter.db` (pure-Go SQLite, WAL mode, `0600` permissions).
+- Override the SQLite path or switch backends:
+
   ```bash
   ./fire_starter -db-uri sqlite:///path/to/engagement.db -target http://127.0.0.1
   ./fire_starter -db-uri postgres://user:pass@localhost:5432/fire_starter?sslmode=disable
@@ -29,7 +30,7 @@ make build          # or: CGO_ENABLED=0 go build -o fire_starter ./cmd/fire_star
 
 ## 2. Containerized Deployment (Server + Web UI + PostgreSQL)
 
-The container image ([Containerfile](../Containerfile)) runs as a non-root user (`10001:10001`), is compatible with read-only root filesystems, bakes in `FIRE_STARTER_DB_BACKEND=postgres`, and listens on `0.0.0.0:8765` (`PORT` / `FIRE_STARTER_ADDR` override).
+The container image ([Containerfile](../Containerfile)) runs as a non-root user (`10001:10001`) and works with read-only root filesystems. It bakes in `FIRE_STARTER_DB_BACKEND=postgres` and listens on `0.0.0.0:8765` (override with `PORT` / `FIRE_STARTER_ADDR`).
 
 ### 2.1 Local Container Stack (Docker Compose or Podman Compose)
 
@@ -43,14 +44,14 @@ Open the Web UI at `http://127.0.0.1:8765/`.
 
 - Health probe: `GET /healthz`
 - Readiness probe (verifies database connectivity): `GET /readyz`
-- Report & export downloads (served directly from the database):
+- Report and export downloads, served from the database:
   - `GET /api/v1/scans/{id}/report`
   - `GET /api/v1/scans/{id}/findings.json`
   - `GET /api/v1/scans/{id}/findings.sarif`
 
 ### 2.2 Prebuilt Image (CI)
 
-Merges to `main` and `v*` tag pushes that change non-doc files (`docs/**`, `website/**`, and `**.md` paths are ignored) build a multi-arch (linux/amd64 + linux/arm64) image and push it to `ghcr.io/damicoac/fire_starter` ([.github/workflows/container.yml](../.github/workflows/container.yml); pull requests build without pushing). Tags follow the git ref: `main`, `v1.2.3`, `v1.2`, `sha-<sha>`.
+Merges to `main` and `v*` tag pushes that change non-doc files build a multi-arch image (linux/amd64 + linux/arm64) and push it to `ghcr.io/damicoac/fire_starter` ([.github/workflows/container.yml](../.github/workflows/container.yml)). Doc-only paths (`docs/**`, `website/**`, `**.md`) are ignored. Pull requests build without pushing. Tags follow the git ref: `main`, `v1.2.3`, `v1.2`, `sha-<sha>`.
 
 Run the prebuilt image instead of `--build`:
 
@@ -66,20 +67,20 @@ To use it with the Compose stack, set `FIRE_STARTER_IMAGE=ghcr.io/damicoac/fire_
 
 ### 2.3 Single Container via `deploy-container.sh`
 
-One command to build and run a single containerized server ([deploy-container.sh](../deploy-container.sh)):
+One command builds and runs a single containerized server ([deploy-container.sh](../deploy-container.sh)):
 
 ```bash
 ./deploy-container.sh                       # serves http://127.0.0.1:8765
 ./deploy-container.sh --port 9000 [--no-rebuild] [-- <extra binary args>]
 ```
 
-- Auto-detects Docker, Podman, or Apple `container` as the runtime (override with `CONTAINER_BIN`).
-- Unless `FIRE_STARTER_DB_URI` is set, starts the shared local Postgres via `scripts/start-db.sh` and points the app at it; otherwise passes the given URI through.
+- Auto-detects Docker, Podman, or Apple `container` (override with `CONTAINER_BIN`).
+- Unless `FIRE_STARTER_DB_URI` is set, starts the shared local Postgres via `scripts/start-db.sh` and points the app at it. With `FIRE_STARTER_DB_URI` set, the given URI is passed through.
 - Publishes `127.0.0.1:$PORT` → container port `8765`. Startup is gated by the image `HEALTHCHECK`, which runs the binary's `-healthcheck` probe against `/healthz` (HTTP server up + database reachable).
 
 ### 2.4 Cloud VM / VPS Deployment (Cloud-Agnostic, Automatic HTTPS)
 
-Deploy the exact same Compose stack on any Linux VM (AWS EC2, GCP Compute Engine, Azure VM, DigitalOcean, Hetzner, Linode, or on-prem) with Caddy handling automatic Let's Encrypt TLS:
+The same Compose stack runs on any Linux VM (AWS EC2, GCP Compute Engine, Azure VM, DigitalOcean, Hetzner, Linode, or on-prem) with Caddy providing automatic Let's Encrypt TLS:
 
 ```bash
 cp .env.example .env
@@ -90,11 +91,11 @@ cp .env.example .env
 docker compose --profile tls up -d
 ```
 
-Caddy ([deploy/Caddyfile](../deploy/Caddyfile)) is a single catch-all `reverse_proxy fire_starter:8765` for the whole site — no per-route matching, so `/` and `/oob/{id}` are proxied identically — with `flush_interval -1` disabling response buffering so SSE scan streams flush immediately.
+The Caddy config ([deploy/Caddyfile](../deploy/Caddyfile)) is a single catch-all `reverse_proxy fire_starter:8765` for the whole site, so `/` and `/oob/{id}` are proxied identically. `flush_interval -1` disables response buffering so SSE scan streams flush immediately.
 
 ### 2.5 Bring Your Own External Managed Database
 
-To connect the containerized app to any external PostgreSQL (or other configured backend) without running the bundled `postgres` container:
+Connect the containerized app to an external PostgreSQL (or other configured backend) instead of the bundled `postgres` container:
 
 ```bash
 # Set FIRE_STARTER_DB_URI=postgres://user:pass@db.example.com:5432/fire_starter?sslmode=require in .env
@@ -113,10 +114,12 @@ docker compose --profile local-llm up -d
 
 ### 2.7 Make Targets
 
-[Makefile](../Makefile) shortcuts (`CONTAINER_BIN ?= docker` selects the container runtime and `COMPOSE ?= $(CONTAINER_BIN) compose` follows it — set `CONTAINER_BIN=podman` to switch both, matching `deploy-container.sh` and `scripts/start-db.sh`):
+[Makefile](../Makefile) shortcuts. `CONTAINER_BIN ?= docker` selects the container runtime and `COMPOSE ?= $(CONTAINER_BIN) compose` follows it — set `CONTAINER_BIN=podman` to switch both, matching `deploy-container.sh` and `scripts/start-db.sh`.
 
 - Native: `make build`, `make run`, `make test`, `make vet`, `make clean`
-- Containers: `make build-image`, `make up`, `make up-tls`, `make up-external-db`, `make down`, `make logs`. Note: `make build-image` works with Apple `container` (`build -f`/`-t` are supported), but the Compose targets additionally need the optional `container-compose` plugin — [`./deploy-container.sh`](#23-single-container-via-deploy-containersh) runs without it.
+- Containers: `make build-image`, `make up`, `make up-tls`, `make up-external-db`, `make down`, `make logs`
+
+`make build-image` works with Apple `container` (`build -f`/`-t` are supported), but the Compose targets additionally need the optional `container-compose` plugin. [`./deploy-container.sh`](#23-single-container-via-deploy-containersh) runs without it.
 
 ### 2.8 API Surface & Authentication
 
@@ -134,7 +137,7 @@ docker compose --profile local-llm up -d
 | any verb on `/oob/{id}` | Out-of-band callback sink — any HTTP verb counts as callback evidence (when the OOB broker is enabled) |
 | `GET /` | Embedded Web UI |
 
-All endpoints (REST API, Web UI, health probes, and `/oob/{id}` callbacks) are unauthenticated; put an authenticating reverse proxy in front of the server before exposing it publicly.
+All endpoints — REST API, Web UI, health probes, and `/oob/{id}` callbacks — are unauthenticated. Put an authenticating reverse proxy in front of the server before exposing it publicly.
 
 ---
 
@@ -157,27 +160,31 @@ All persistence goes through the `matrix.Store` interface ([src/matrix/store.go]
 1. **DSN scheme** — `postgres://` / `postgresql://` → postgres; `sqlite://` / `sqlite3://` / `file:` → sqlite; `memory://` → memory; `mysql://` → mysql.
 2. **Bare file path** — an unambiguous local `.db` / `.sqlite` / `.sqlite3` path → sqlite, even when the container default `FIRE_STARTER_DB_BACKEND=postgres` is set.
 3. **`FIRE_STARTER_DB_BACKEND`** — explicit selector for scheme-less DSNs.
-4. **Structural default** — libpq `key=value` DSNs (`host=`, `dbname=`, `sslmode=`, …) → postgres; anything else, including an empty DSN, → sqlite.
+4. **Structural default** — libpq `key=value` DSNs (`host=`, `dbname=`, `sslmode=`, …) → postgres; everything else, including an empty DSN, → sqlite.
 
 ### Persistence Semantics (schema v2)
 
-Schema v2 adds a `scans` registry table, so scan history survives server restarts. On boot the server marks any previously-running scans as stopped (`server restarted`) and hydrates the most recent 50 terminal scans from the store; the in-memory registry keeps at most those 50 terminal entries (pruned oldest-first — stored report artifacts are not deleted).
+Schema v2 adds a `scans` registry table, so scan history survives server restarts. On boot the server marks previously running scans as stopped (`server restarted`) and loads the most recent 50 terminal scans from the store. The in-memory registry keeps at most 50 terminal entries, pruned oldest-first; stored report artifacts are not deleted.
 
 ### Adding Another Backend (e.g. MySQL / MariaDB / CockroachDB / DynamoDB)
 
 1. Implement `matrix.Store` in a new file under `src/matrix/` (e.g. `store_mysql.go`).
 2. Register the opener and pinger in `init()`:
+
    ```go
    func init() {
        RegisterStore("mysql", openMySQLStore, pingMySQLStore)
    }
    ```
-3. Add the backend to `TestStoreContractSuite` in [src/matrix/store_contract_test.go](../src/matrix/store_contract_test.go) to verify full behavioral parity.
+
+3. Add the backend to `TestStoreContractSuite` in [src/matrix/store_contract_test.go](../src/matrix/store_contract_test.go) to verify behavioral parity.
 4. Select it at runtime via `FIRE_STARTER_DB_BACKEND=mysql` and `FIRE_STARTER_DB_URI=mysql://...`.
 
 ### Local Development Postgres (`scripts/start-db.sh`)
 
-Optional helper for running the native binary against PostgreSQL without Compose: `scripts/start-db.sh {start|stop|restart|status|logs}` launches a persistent `postgres:16-alpine` container on `127.0.0.1:5433` with data under `~/fire_starter_postgres` (override via `FIRE_STARTER_PG_DATA` / `FIRE_STARTER_PG_PORT`). It only ensures the server and database exist — the binary applies its own schema migrations at startup. [deploy-container.sh](../deploy-container.sh) reuses the same script when no `FIRE_STARTER_DB_URI` is set. Further environment tunables, read at the top of the script and shared with `deploy-container.sh`: `PG_CONTAINER_NAME`, `PG_IMAGE`, `DB_NAME`, `DB_USER`, and `DB_PASS` / `FIRE_STARTER_PG_PASSWORD`.
+`scripts/start-db.sh {start|stop|restart|status|logs}` launches a persistent `postgres:16-alpine` container on `127.0.0.1:5433` with data under `~/fire_starter_postgres`. Use it to run the native binary against PostgreSQL without Compose. The script only ensures the server and database exist — the binary applies its own schema migrations at startup. [deploy-container.sh](../deploy-container.sh) reuses the script when `FIRE_STARTER_DB_URI` is not set.
+
+Overrides, read at the top of the script and shared with `deploy-container.sh`: `FIRE_STARTER_PG_DATA` / `FIRE_STARTER_PG_PORT` for the data directory and port, plus `PG_CONTAINER_NAME`, `PG_IMAGE`, `DB_NAME`, `DB_USER`, and `DB_PASS` / `FIRE_STARTER_PG_PASSWORD`.
 
 ```bash
 scripts/start-db.sh start
@@ -208,4 +215,4 @@ Secret-bearing variables also support the Docker/container `*_FILE` convention (
 | `FIRE_STARTER_DENY_CIDRS` | Cloud metadata & link-local CIDRs on non-loopback | Comma-separated egress denylist enforced above target allowlists (`none` to disable) |
 | `FIRE_STARTER_ALLOW_LOOPBACK_TARGET` | `false` | Opt-in to schedule loopback-resolving scan targets (dropped by default) |
 
-**Out-of-band callbacks.** The OOB broker multiplexes callbacks for all concurrently running scans onto one HTTP surface: `/oob/{id}` on the main server port by default, or a dedicated listener bound to `FIRE_STARTER_OOB_ADDR` (e.g. `0.0.0.0:9090`, where callback paths are just `/{id}`). In both modes `FIRE_STARTER_OOB_HOST` names the public `host[:port]` that targets must be able to reach — point it at a domain/IP routable from the assessed network, never at loopback. Under Compose, using the dedicated listener requires publishing its port — uncomment the commented `ports:` example in [compose.yaml](../compose.yaml) (it pairs `FIRE_STARTER_OOB_PORT` with `FIRE_STARTER_OOB_ADDR`).
+**Out-of-band callbacks.** The OOB broker multiplexes callbacks for all concurrently running scans onto one HTTP surface: `/oob/{id}` on the main server port by default, or a dedicated listener bound to `FIRE_STARTER_OOB_ADDR` (e.g. `0.0.0.0:9090`, where callback paths are just `/{id}`). In both modes `FIRE_STARTER_OOB_HOST` names the public `host[:port]` that targets must be able to reach. Point it at a domain or IP routable from the assessed network, never at loopback. Under Compose, the dedicated listener requires publishing its port — uncomment the commented `ports:` example in [compose.yaml](../compose.yaml) (it pairs `FIRE_STARTER_OOB_PORT` with `FIRE_STARTER_OOB_ADDR`).
