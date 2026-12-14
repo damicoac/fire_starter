@@ -159,8 +159,10 @@ func TestResolveAttackTechnique(t *testing.T) {
 	kg := NewKnowledgeGraph()
 	defer kg.Close()
 	kg.AddTestCase(TestCase{
-		VulnID:      "vid-prov",
-		ToolName:    "sql_injection_testing",
+		VulnID: "vid-prov",
+		// ToolName must be the registry decision tool name (toolNameFromDecision
+		// always prefixes "decision_") — AttackIDForTool resolves nothing else.
+		ToolName:    "decision_sql_injection_testing",
 		Target:      "https://prov.example.com",
 		Description: "SQL injection finding",
 	})
