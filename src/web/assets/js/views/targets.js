@@ -7,6 +7,7 @@ import {
   PHASE_ORDER,
   PHASE_SHORT,
   phaseColorVar,
+  severityColorVar,
   badgeHTML,
   phaseBadgeHTML,
   severityBadgeHTML,
@@ -75,11 +76,14 @@ function targetRowHTML(t, kg) {
 
 function vulnItemsHTML(vulns) {
   return vulns.map((v) => {
+    const attrs = v.candidate
+      ? ' class="vuln-item vuln-cand"'
+      : ` class="vuln-item" style="border-left-color:var(${severityColorVar(v.Severity)})"`;
     const badges = v.candidate
       ? grayBadgeHTML('candidate')
       : `${statusBadgeHTML(v.Status)} ${severityBadgeHTML(v.Severity)}`;
     const text = v.candidate ? v.summary : v.Finding;
-    return `<div class="vuln-item"><div class="vuln-badges">${badges}</div><div class="vuln-text">${escapeHTML(text)}</div></div>`;
+    return `<div${attrs}><div class="vuln-badges">${badges}</div><div class="vuln-text">${escapeHTML(text)}</div></div>`;
   }).join('');
 }
 

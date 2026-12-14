@@ -193,7 +193,7 @@ export function severityRankOf(sev) {
   return r === undefined ? 5 : r; // unknown sorts last (Go len(severityRank))
 }
 
-function severityColorVar(sev) {
+export function severityColorVar(sev) {
   const ansi = ownGet(SEVERITY_ANSI, severityLabel(sev));
   return ANSI_VAR[ansi ?? 240];
 }
