@@ -10,7 +10,6 @@ import (
 	"strings"
 )
 
-
 // csrfTesting executes the csrf_testing security technique.
 // Probing is restricted to POST forms discovered on the target page; the
 // module never POSTs to guessed endpoints. Judging is differential: the form
@@ -292,14 +291,14 @@ func (m *csrfTesting) testForm(ctx context.Context, form csrfForm, getBody strin
 	noTokStatus, noTokBody, noTokLoc, _, noTokErr := m.postForm(ctx, form, false)
 	if noTokErr != nil {
 		m.Mu.Lock()
-		m.noteInconclusive(fmt.Sprintf("Token-less POST to %s failed: %v", form.Action, noTokErr))
+		noteInconclusiveRow(&m.results, m.Target, fmt.Sprintf("Token-less POST to %s failed: %v", form.Action, noTokErr))
 		m.Mu.Unlock()
 		return
 	}
 	withTokStatus, withTokBody, withTokLoc, withTokCookies, withTokErr := m.postForm(ctx, form, true)
 	if withTokErr != nil {
 		m.Mu.Lock()
-		m.noteInconclusive(fmt.Sprintf("Token-bearing POST to %s failed: %v", form.Action, withTokErr))
+		noteInconclusiveRow(&m.results, m.Target, fmt.Sprintf("Token-bearing POST to %s failed: %v", form.Action, withTokErr))
 		m.Mu.Unlock()
 		return
 	}
@@ -316,12 +315,12 @@ func (m *csrfTesting) testForm(ctx context.Context, form csrfForm, getBody strin
 	defer m.Mu.Unlock()
 
 	if missing, cookieName := csrfMissingSameSite(withTokCookies); missing {
-		m.noteInconclusive(fmt.Sprintf("Session cookie %q was set without a SameSite attribute on POST response; CSRF defense in depth may be weakened.", cookieName))
+		noteInconclusiveRow(&m.results, m.Target, fmt.Sprintf("Session cookie %q was set without a SameSite attribute on POST response; CSRF defense in depth may be weakened.", cookieName))
 	}
 
 	switch {
 	case noTokUncertain || withTokUncertain:
-		m.noteInconclusive(fmt.Sprintf("POST responses to %s were indeterminate (token-less status %d, token-bearing status %d); CSRF acceptance could not be judged.",
+		noteInconclusiveRow(&m.results, m.Target, fmt.Sprintf("POST responses to %s were indeterminate (token-less status %d, token-bearing status %d); CSRF acceptance could not be judged.",
 			form.Action, noTokStatus, withTokStatus))
 
 	case noTokRejected && withTokAccepted:
@@ -336,12 +335,12 @@ func (m *csrfTesting) testForm(ctx context.Context, form csrfForm, getBody strin
 					form.Action, noTokStatus, withTokStatus)),
 			})
 		} else {
-			m.noteInconclusive(fmt.Sprintf("Token-less POST to %s was rejected while the token-bearing POST was accepted, but the differential could not be confirmed against the page baseline.",
+			noteInconclusiveRow(&m.results, m.Target, fmt.Sprintf("Token-less POST to %s was rejected while the token-bearing POST was accepted, but the differential could not be confirmed against the page baseline.",
 				form.Action))
 		}
 
 	case noTokAccepted && withTokRejected:
-		m.noteInconclusive(fmt.Sprintf("Token-bearing POST to %s was rejected while the token-less POST was accepted (HTTP %d/%d); response semantics are contradictory.",
+		noteInconclusiveRow(&m.results, m.Target, fmt.Sprintf("Token-bearing POST to %s was rejected while the token-less POST was accepted (HTTP %d/%d); response semantics are contradictory.",
 			form.Action, noTokStatus, withTokStatus))
 
 	case noTokAccepted && withTokAccepted:
@@ -357,7 +356,7 @@ func (m *csrfTesting) testForm(ctx context.Context, form csrfForm, getBody strin
 					Detail: formatEvidenceDetail(EvidenceConfirmed, detail),
 				})
 			} else {
-				m.noteInconclusive(fmt.Sprintf("POST form at %s has no CSRF token field, but the response matched the GET baseline; no state change was observed.", form.Action))
+				noteInconclusiveRow(&m.results, m.Target, fmt.Sprintf("POST form at %s has no CSRF token field, but the response matched the GET baseline; no state change was observed.", form.Action))
 			}
 		} else {
 			// Token field exists but the endpoint accepts submissions with and
@@ -372,12 +371,12 @@ func (m *csrfTesting) testForm(ctx context.Context, form csrfForm, getBody strin
 					Detail: formatEvidenceDetail(EvidenceConfirmed, detail),
 				})
 			} else {
-				m.noteInconclusive(fmt.Sprintf("POST to %s was accepted both with and without the form token; token enforcement could not be confirmed.", form.Action))
+				noteInconclusiveRow(&m.results, m.Target, fmt.Sprintf("POST to %s was accepted both with and without the form token; token enforcement could not be confirmed.", form.Action))
 			}
 		}
 
 	default: // both rejected
-		m.noteInconclusive(fmt.Sprintf("Both the token-bearing and token-less POSTs to %s were rejected (HTTP %d/%d); validation or authentication prevented CSRF assessment.",
+		noteInconclusiveRow(&m.results, m.Target, fmt.Sprintf("Both the token-bearing and token-less POSTs to %s were rejected (HTTP %d/%d); validation or authentication prevented CSRF assessment.",
 			form.Action, noTokStatus, withTokStatus))
 	}
 }

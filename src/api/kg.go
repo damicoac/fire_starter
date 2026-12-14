@@ -20,15 +20,15 @@ type KGSnapshot struct {
 // KGTargetDTO mirrors matrix.Target's Web-UI-consumed fields. SiteMap is a
 // passthrough: bytes in, bytes out — matrix's type stays authoritative.
 type KGTargetDTO struct {
-	Value           string            `json:"value"`
-	Type            string            `json:"type"`
-	Score           int               `json:"score"`
-	CurrentPhase    string            `json:"current_phase"`
-	OpenPorts       []int             `json:"open_ports,omitempty"`
-	Tokens          []string          `json:"tokens,omitempty"`
-	Vulnerabilities []string          `json:"vulnerabilities,omitempty"`
-	Credentials     []KGCredentialDTO `json:"credentials,omitempty"`
-	SiteMap         json.RawMessage   `json:"site_map,omitempty"`
+	Value           string          `json:"value"`
+	Type            string          `json:"type"`
+	Score           int             `json:"score"`
+	CurrentPhase    string          `json:"current_phase"`
+	OpenPorts       []int           `json:"open_ports,omitempty"`
+	Tokens          []string        `json:"tokens,omitempty"`
+	Vulnerabilities []string        `json:"vulnerabilities,omitempty"`
+	Credentials     []Credential    `json:"credentials,omitempty"`
+	SiteMap         json.RawMessage `json:"site_map,omitempty"`
 }
 
 // KGVulnerabilityDTO mirrors the marshaled form of matrix.VulnInfo, whose

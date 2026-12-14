@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-
 // graphqlSecurityTesting probes GraphQL endpoints for enabled introspection
 // (confirmed vulnerability) and for batching / alias-depth abuse potential
 // (informational findings).

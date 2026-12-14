@@ -26,7 +26,6 @@ import (
 	"unicode/utf8"
 )
 
-
 // responsePostureAnalysis executes the response_posture_analysis technique.
 type responsePostureAnalysis struct {
 	BaseModule

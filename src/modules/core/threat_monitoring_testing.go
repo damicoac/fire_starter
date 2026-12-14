@@ -15,7 +15,6 @@ import (
 	"time"
 )
 
-
 // threatMonitoringTesting encapsulates the state and logic for testing if a target has active threat monitoring.
 type threatMonitoringTesting struct {
 	BaseModule

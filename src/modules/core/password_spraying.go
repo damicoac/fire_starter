@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-
 // passwordSpraying executes the password_spraying security technique.
 type passwordSpraying struct {
 	BaseModule

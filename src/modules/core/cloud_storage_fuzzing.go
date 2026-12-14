@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-
 // cloudStorageFuzzing executes the cloud_storage_fuzzing security technique.
 type cloudStorageFuzzing struct {
 	BaseModule

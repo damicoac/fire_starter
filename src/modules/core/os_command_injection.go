@@ -69,7 +69,6 @@ func (v *osValidator) IsVulnerable(resp *http.Response, body string, payload osP
 	return false
 }
 
-
 // osCommandInjection executes the os_command_injection security technique.
 type osCommandInjection struct {
 	BaseModule

@@ -5,7 +5,6 @@ import (
 	"strings"
 )
 
-
 // xpathInjectionTesting executes the xpath_injection_testing security technique.
 type xpathInjectionTesting struct {
 	BaseModule

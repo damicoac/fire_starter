@@ -6,7 +6,6 @@ import (
 	"strings"
 )
 
-
 // corsMisconfigurationAnalysis executes the cors_misconfiguration_analysis security technique.
 type corsMisconfigurationAnalysis struct {
 	BaseModule

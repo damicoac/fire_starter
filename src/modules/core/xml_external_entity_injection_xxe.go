@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 )
 
-
 // xmlExternalEntityInjectionXxe executes the xml_external_entity_injection_xxe security technique.
 type xmlExternalEntityInjectionXxe struct {
 	BaseModule

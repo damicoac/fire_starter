@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-
 // subdomainAnalysis executes the subdomain_analysis security technique.
 type subdomainAnalysis struct {
 	BaseModule
@@ -34,6 +33,9 @@ func newSubdomainAnalysis(target string) *subdomainAnalysis {
 		BaseModule: BaseModule{
 			Client:     NewHTTPClient(10 * time.Second),
 			MaxThreads: 5,
+			// Target stays a bare hostname: DNS lookups need it scheme-less,
+			// so no EnsureHTTPPrefix.
+			Target: target,
 		},
 		lookupCNAME: defaultLookupCNAME,
 		wordlist:    getDefaultWordlist(),

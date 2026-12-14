@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-
 // httpParameterPollutionHpp executes the http_parameter_pollution_hpp security technique.
 type httpParameterPollutionHpp struct {
 	BaseModule

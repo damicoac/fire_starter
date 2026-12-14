@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-
 // samlAssertionTesting executes the saml_assertion_testing security technique.
 type samlAssertionTesting struct {
 	BaseModule
@@ -120,7 +119,7 @@ func (m *samlAssertionTesting) Execute(ctx context.Context) ([]ProbeResult, erro
 
 	if attempted > 0 && failed >= attempted {
 		m.Mu.Lock()
-		m.noteInconclusiveOnce(fmt.Sprintf("All %d probes failed (request or transport errors); SAML assertion acceptance could not be assessed.", attempted))
+		noteInconclusiveRow(&m.results, m.Target, fmt.Sprintf("All %d probes failed (request or transport errors); SAML assertion acceptance could not be assessed.", attempted))
 		m.Mu.Unlock()
 	}
 	return m.results, nil
@@ -219,7 +218,7 @@ func (m *samlAssertionTesting) testPayload(ctx context.Context, payload string, 
 			m.Mu.Unlock()
 		} else if resp.StatusCode != baseline.statusCode && hasAuthSignal {
 			m.Mu.Lock()
-			m.noteInconclusiveOnce(fmt.Sprintf("Payload response differed from the baseline (HTTP %d vs %d) with an auth signal, but the baseline was not clearly rejected; SAML acceptance could not be confirmed.",
+			noteInconclusiveRow(&m.results, m.Target, fmt.Sprintf("Payload response differed from the baseline (HTTP %d vs %d) with an auth signal, but the baseline was not clearly rejected; SAML acceptance could not be confirmed.",
 				baseline.statusCode, resp.StatusCode))
 			m.Mu.Unlock()
 		}

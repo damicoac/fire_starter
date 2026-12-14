@@ -9,7 +9,6 @@ import (
 	"time"
 )
 
-
 // googleDorking executes the google_dorking security technique.
 type googleDorking struct {
 	BaseModule

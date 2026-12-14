@@ -16,7 +16,6 @@ import (
 	"github.com/charmbracelet/log"
 )
 
-
 // portScanning executes the port_scanning security technique.
 type portScanning struct {
 	BaseModule

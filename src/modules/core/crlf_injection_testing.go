@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-
 // crlfInjectionTesting executes the crlf_injection_testing security technique.
 type crlfInjectionTesting struct {
 	BaseModule

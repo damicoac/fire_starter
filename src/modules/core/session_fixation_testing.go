@@ -9,7 +9,6 @@ import (
 	"time"
 )
 
-
 // sessionFixationTesting executes the session_fixation_testing security technique.
 type sessionFixationTesting struct {
 	BaseModule

@@ -21,7 +21,6 @@ const maxRaceCandidates = 3
 // redemption, voting, funds transfer, withdrawals, likes, redemption).
 var raceKeywordRe = regexp.MustCompile(`(?i)coupon|vote|transfer|withdraw|like|redeem`)
 
-
 // raceConditionTesting executes the race_condition_testing security technique.
 type raceConditionTesting struct {
 	BaseModule

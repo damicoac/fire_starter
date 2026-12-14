@@ -5,7 +5,6 @@ import (
 	"strings"
 )
 
-
 // ldapInjectionTesting executes the ldap_injection_testing security technique.
 type ldapInjectionTesting struct {
 	BaseModule

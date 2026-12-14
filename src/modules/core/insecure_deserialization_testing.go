@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 )
 
-
 // insecureDeserializationTesting executes the insecure_deserialization_testing security technique.
 type insecureDeserializationTesting struct {
 	BaseModule

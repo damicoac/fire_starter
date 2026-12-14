@@ -38,7 +38,6 @@ func (v *sstiValidator) IsVulnerable(body string, payload sstiPayload, oobHits [
 	return false
 }
 
-
 // serverSideTemplateInjectionSsti executes the server_side_template_injection_ssti security technique.
 type serverSideTemplateInjectionSsti struct {
 	BaseModule

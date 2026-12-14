@@ -12,7 +12,6 @@ import (
 	"syscall"
 )
 
-
 // robustnessFuzzing merges the former replacive fuzzing and
 // buffer overflow probing modules into one robustness fuzzer. Per query
 // parameter (or a synthetic "input" parameter when the URL has none) it sends

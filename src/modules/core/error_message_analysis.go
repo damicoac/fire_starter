@@ -8,7 +8,6 @@ import (
 	"sync"
 )
 
-
 // errorMessageAnalysis executes the error_message_analysis security technique.
 type errorMessageAnalysis struct {
 	BaseModule
@@ -141,7 +140,7 @@ func (m *errorMessageAnalysis) Execute(ctx context.Context) ([]ProbeResult, erro
 	case <-done:
 		if probeFailures > 0 {
 			m.Mu.Lock()
-			m.noteInconclusive(fmt.Sprintf("%d of %d error-message probes failed with transport errors; target reachability could not be fully established.",
+			noteInconclusiveRow(&m.results, m.Target, fmt.Sprintf("%d of %d error-message probes failed with transport errors; target reachability could not be fully established.",
 				probeFailures, len(payloads)))
 			m.Mu.Unlock()
 		}

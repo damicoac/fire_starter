@@ -7,7 +7,6 @@ import (
 	"strings"
 )
 
-
 // ssiInjectionTesting executes the ssi_injection_testing security technique.
 type ssiInjectionTesting struct {
 	BaseModule

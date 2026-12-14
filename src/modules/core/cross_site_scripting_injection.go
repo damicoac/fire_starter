@@ -9,7 +9,6 @@ import (
 	"time"
 )
 
-
 // crossSiteScriptingInjection executes the cross_site_scripting_injection security technique.
 type crossSiteScriptingInjection struct {
 	BaseModule
@@ -212,7 +211,7 @@ func (m *crossSiteScriptingInjection) Execute(ctx context.Context) ([]ProbeResul
 		reflections, reflectionErr := m.DiscoverReflection(ctx, parsedURL, vector)
 		if reflectionErr != nil {
 			m.Mu.Lock()
-			m.noteInconclusive(fmt.Sprintf("Reflection probe failed for %s parameter '%s': %v",
+			noteInconclusiveRow(&m.results, m.Target, fmt.Sprintf("Reflection probe failed for %s parameter '%s': %v",
 				vector.Type, vector.Key, reflectionErr))
 			m.Mu.Unlock()
 			continue
@@ -256,7 +255,7 @@ func (m *crossSiteScriptingInjection) testContextPayload(ctx context.Context, u 
 	req, err = m.BaseModule.BuildRequestWithVector(ctx, method, u, vector, payload.Value)
 	if err != nil || req == nil {
 		m.Mu.Lock()
-		m.noteInconclusive(fmt.Sprintf("Payload request could not be built for %s parameter '%s': %v",
+		noteInconclusiveRow(&m.results, m.Target, fmt.Sprintf("Payload request could not be built for %s parameter '%s': %v",
 			vector.Type, vector.Key, err))
 		m.Mu.Unlock()
 		return
@@ -272,7 +271,7 @@ func (m *crossSiteScriptingInjection) testContextPayload(ctx context.Context, u 
 	resp, err := client.Do(req)
 	if err != nil {
 		m.Mu.Lock()
-		m.noteInconclusive(fmt.Sprintf("Payload request to %s parameter '%s' failed: %v",
+		noteInconclusiveRow(&m.results, m.Target, fmt.Sprintf("Payload request to %s parameter '%s' failed: %v",
 			vector.Type, vector.Key, err))
 		m.Mu.Unlock()
 		return
@@ -282,7 +281,7 @@ func (m *crossSiteScriptingInjection) testContextPayload(ctx context.Context, u 
 	bodyBytes, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
 	if err != nil {
 		m.Mu.Lock()
-		m.noteInconclusive(fmt.Sprintf("Response body read failed for %s parameter '%s': %v",
+		noteInconclusiveRow(&m.results, m.Target, fmt.Sprintf("Response body read failed for %s parameter '%s': %v",
 			vector.Type, vector.Key, err))
 		m.Mu.Unlock()
 		return
@@ -291,7 +290,7 @@ func (m *crossSiteScriptingInjection) testContextPayload(ctx context.Context, u 
 	// Content-Type gate: only HTML-ish responses parse reflected markup.
 	if !xssHTMLContentType(resp.Header.Get("Content-Type")) {
 		m.Mu.Lock()
-		m.noteInconclusive(fmt.Sprintf("Endpoint for %s parameter '%s' returned Content-Type %q; XSS reflection is only judged on text/html responses.",
+		noteInconclusiveRow(&m.results, m.Target, fmt.Sprintf("Endpoint for %s parameter '%s' returned Content-Type %q; XSS reflection is only judged on text/html responses.",
 			vector.Type, vector.Key, resp.Header.Get("Content-Type")))
 		m.Mu.Unlock()
 		return

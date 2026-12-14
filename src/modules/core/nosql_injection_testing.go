@@ -10,7 +10,6 @@ import (
 	"strings"
 )
 
-
 // nosqlInjectionTesting executes the nosql_injection_testing security technique.
 type nosqlInjectionTesting struct {
 	BaseModule

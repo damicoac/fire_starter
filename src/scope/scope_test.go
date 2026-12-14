@@ -175,6 +175,29 @@ func TestNewGuardSkipsUnparseable(t *testing.T) {
 	}
 }
 
+// TestIsLoopbackHost pins the union loopback classifier shared by the server
+// bind/CORS policy and the OOB broker check.
+func TestIsLoopbackHost(t *testing.T) {
+	cases := map[string]bool{
+		"":                   true,
+		"localhost":          true,
+		"LocalHost":          true,
+		"foo.localhost":      true,
+		"127.5.4.3":          true,
+		"[::1]":              true,
+		"::1":                true,
+		"127.evil.com":       false,
+		"127.0.0.1.evil.com": false,
+		"example.com":        false,
+		"10.0.0.1":           false,
+	}
+	for in, want := range cases {
+		if got := IsLoopbackHost(in); got != want {
+			t.Errorf("IsLoopbackHost(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
 func TestGuardDenyCIDRsOverrideAllowlist(t *testing.T) {
 	g := NewGuardWithDeny(
 		[]string{"169.254.169.254", "203.0.113.10", "fe80::1"},
