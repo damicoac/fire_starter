@@ -5,26 +5,19 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
 )
 
-type SsiInjectionTestingResult = ProbeResult
 
-// SsiInjectionTesting executes the ssi_injection_testing security technique.
-type SsiInjectionTesting struct {
+// ssiInjectionTesting executes the ssi_injection_testing security technique.
+type ssiInjectionTesting struct {
 	BaseModule
-	Target  string
-	results []SsiInjectionTestingResult
+	results []ProbeResult
 }
 
-// NewSsiInjectionTesting creates a new instance.
-func NewSsiInjectionTesting(target string) *SsiInjectionTesting {
-	return &SsiInjectionTesting{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+// newSsiInjectionTesting creates a new instance.
+func newSsiInjectionTesting(target string) *ssiInjectionTesting {
+	return &ssiInjectionTesting{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -56,9 +49,12 @@ func ssiMarkerPresent(body, payload string) bool {
 			!strings.Contains(body, payload))
 }
 
-func (m *SsiInjectionTesting) Execute(ctx context.Context) ([]SsiInjectionTestingResult, error) {
+// Execute keeps its own merged baseline/all-failed branch (one weak row for
+// either failure shape, distinct detail wording): adopting
+// runMarkerInjectionModule's split rows would change observable output.
+func (m *ssiInjectionTesting) Execute(ctx context.Context) ([]ProbeResult, error) {
 	m.Mu.Lock()
-	m.results = make([]SsiInjectionTestingResult, 0)
+	m.results = make([]ProbeResult, 0)
 	m.Mu.Unlock()
 
 	parsedURL, err := url.Parse(m.Target)
@@ -79,7 +75,7 @@ func (m *SsiInjectionTesting) Execute(ctx context.Context) ([]SsiInjectionTestin
 		summary := "SSI Injection detected. Command executed successfully with payload: " + hit.Payload
 		detail := formatEvidenceDetail(EvidenceConfirmed, summary)
 		m.RecordPoC(hit.Request, nil, detail)
-		m.results = append(m.results, SsiInjectionTestingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceConfirmed, false),
 			Detail: detail,
@@ -89,7 +85,7 @@ func (m *SsiInjectionTesting) Execute(ctx context.Context) ([]SsiInjectionTestin
 	// is unusable and the run cannot look clean; a completed run where every
 	// probe failed gets the same summary.
 	if len(m.results) == 0 && (!stats.BaselineOK || (stats.Attempted > 0 && stats.Failed >= stats.Attempted)) {
-		m.results = append(m.results, SsiInjectionTestingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, "All SSI probes failed with transport errors or HTTP error responses; target reachability could not be established."),
@@ -101,5 +97,5 @@ func (m *SsiInjectionTesting) Execute(ctx context.Context) ([]SsiInjectionTestin
 }
 
 func init() {
-	registerSimpleModule("ssi_injection_testing", "SsiInjectionTesting", NewSsiInjectionTesting)
+	registerSimpleModule("ssi_injection_testing", "SsiInjectionTesting", newSsiInjectionTesting)
 }

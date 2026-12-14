@@ -34,7 +34,7 @@ func TestErrorMessageAnalysis_Execute_Tomcat(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewErrorMessageAnalysis("http://example.com")
+	module := newErrorMessageAnalysis("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -65,7 +65,7 @@ func TestErrorMessageAnalysis_Execute_Benign(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewErrorMessageAnalysis("http://example.com")
+	module := newErrorMessageAnalysis("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -92,7 +92,7 @@ func TestErrorMessageAnalysis_Execute_WelcomePageSignature(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewErrorMessageAnalysis("http://example.com")
+	module := newErrorMessageAnalysis("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -105,7 +105,7 @@ func TestErrorMessageAnalysis_Execute_WelcomePageSignature(t *testing.T) {
 }
 
 func TestErrorMessageAnalysis__Execute_CanceledContext(t *testing.T) {
-	module := NewErrorMessageAnalysis("http://example.com")
+	module := newErrorMessageAnalysis("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -124,7 +124,7 @@ func TestErrorMessageAnalysis__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestErrorMessageAnalysis__Execute_InvalidURL(t *testing.T) {
-	module := NewErrorMessageAnalysis("http://invalid-url-:foo")
+	module := newErrorMessageAnalysis("http://invalid-url-:foo")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -153,7 +153,7 @@ func TestErrorMessageAnalysis__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewErrorMessageAnalysis("http://example.com")
+	module := newErrorMessageAnalysis("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {

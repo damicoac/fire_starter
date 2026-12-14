@@ -30,7 +30,7 @@ func TestCloudStorageFuzzing_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCloudStorageFuzzing("http://example.com")
+	module := newCloudStorageFuzzing("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -77,7 +77,7 @@ func TestCloudStorageFuzzing_GCS_ListableBucket(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCloudStorageFuzzing("http://example.com")
+	module := newCloudStorageFuzzing("http://example.com")
 
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -113,7 +113,7 @@ func TestCloudStorageFuzzing_GCS_NotFoundIsNotAFinding(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCloudStorageFuzzing("http://example.com")
+	module := newCloudStorageFuzzing("http://example.com")
 
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -151,7 +151,7 @@ func TestCloudStorageFuzzing_GCS_ForbiddenIsAccessDeniedNote(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCloudStorageFuzzing("http://example.com")
+	module := newCloudStorageFuzzing("http://example.com")
 
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -197,7 +197,7 @@ func TestCloudStorageFuzzing_Azure_PublicContainer(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCloudStorageFuzzing("http://example.com")
+	module := newCloudStorageFuzzing("http://example.com")
 
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -233,7 +233,7 @@ func TestCloudStorageFuzzing_S3_200WithoutMarker(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCloudStorageFuzzing("http://example.com")
+	module := newCloudStorageFuzzing("http://example.com")
 
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -270,7 +270,7 @@ func TestCloudStorageFuzzing_AzureContainerNotFoundSkipped(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCloudStorageFuzzing("http://example.com")
+	module := newCloudStorageFuzzing("http://example.com")
 
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -294,7 +294,7 @@ func TestCloudStorageFuzzing_AllProbesFail(t *testing.T) {
 	cleanup := SetDefaultTransport(cloudStorageErrTransport{})
 	defer cleanup()
 
-	module := NewCloudStorageFuzzing("http://example.com")
+	module := newCloudStorageFuzzing("http://example.com")
 
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -321,7 +321,7 @@ func (cloudStorageErrTransport) RoundTrip(*http.Request) (*http.Response, error)
 }
 
 func TestCloudStorageFuzzing_Execute_CanceledContext(t *testing.T) {
-	module := NewCloudStorageFuzzing("http://example.com")
+	module := newCloudStorageFuzzing("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -341,7 +341,7 @@ func TestCloudStorageFuzzing_Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCloudStorageFuzzing("http://example.com")
+	module := newCloudStorageFuzzing("http://example.com")
 	ctx := context.Background()
 
 	result, err := module.Execute(ctx)

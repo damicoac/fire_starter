@@ -7,23 +7,20 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 )
 
-type HttpVerbTamperingResult = ProbeResult
-type ResponseBaseline struct {
+type responseBaseline struct {
 	StatusCode int
 	Length     int64
 }
 
-// HttpVerbTampering executes the http_verb_tampering security technique.
-type HttpVerbTampering struct {
+// httpVerbTampering executes the http_verb_tampering security technique.
+type httpVerbTampering struct {
 	BaseModule
-	Target              string
-	results             []HttpVerbTamperingResult
-	baselineGet         ResponseBaseline
-	baselineGetStable   ResponseBaseline
-	baselineBogus       ResponseBaseline
+	results             []ProbeResult
+	baselineGet         responseBaseline
+	baselineGetStable   responseBaseline
+	baselineBogus       responseBaseline
 	baselineGetOK       bool
 	baselineGetStableOK bool
 	baselineBogusOK     bool
@@ -32,20 +29,16 @@ type HttpVerbTampering struct {
 	probeCount          int
 }
 
-// NewHttpVerbTampering creates a new instance.
-func NewHttpVerbTampering(target string) *HttpVerbTampering {
-	return &HttpVerbTampering{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+// newHttpVerbTampering creates a new instance.
+func newHttpVerbTampering(target string) *httpVerbTampering {
+	return &httpVerbTampering{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
 // SetAllowMutating opts in to state-changing PUT/DELETE/PATCH probes. Mutation
 // probes are skipped entirely unless explicitly enabled.
-func (m *HttpVerbTampering) SetAllowMutating(allow bool) {
+func (m *httpVerbTampering) SetAllowMutating(allow bool) {
 	m.allowMutation = allow
 }
 
@@ -74,7 +67,7 @@ func isRoutinelyUnauthenticated(verb string) bool {
 	return false
 }
 
-func (m *HttpVerbTampering) runBaseline(ctx context.Context) {
+func (m *httpVerbTampering) runBaseline(ctx context.Context) {
 	m.baselineGet, m.baselineGetOK = m.fetchBaseline(ctx, "GET")
 	// Second GET sample: a stability control. Only a post-verb GET that
 	// differs from BOTH stable samples counts as a real state change, so a
@@ -83,10 +76,10 @@ func (m *HttpVerbTampering) runBaseline(ctx context.Context) {
 	m.baselineBogus, m.baselineBogusOK = m.fetchBaseline(ctx, "JEAN_BOGUS_VERB")
 }
 
-func (m *HttpVerbTampering) fetchBaseline(ctx context.Context, verb string) (ResponseBaseline, bool) {
+func (m *httpVerbTampering) fetchBaseline(ctx context.Context, verb string) (responseBaseline, bool) {
 	req, err := http.NewRequestWithContext(ctx, verb, m.Target, nil)
 	if err != nil {
-		return ResponseBaseline{}, false
+		return responseBaseline{}, false
 	}
 
 	if cookies := m.GetCookies(); cookies != "" {
@@ -98,22 +91,22 @@ func (m *HttpVerbTampering) fetchBaseline(ctx context.Context, verb string) (Res
 
 	resp, err := m.Client.Do(req)
 	if err != nil {
-		return ResponseBaseline{}, false
+		return responseBaseline{}, false
 	}
 	defer resp.Body.Close()
 
 	body, err := ReadBoundedBody(resp.Body, MaxResponseBodyBytes)
 	if err != nil {
-		return ResponseBaseline{}, false
+		return responseBaseline{}, false
 	}
-	return ResponseBaseline{
+	return responseBaseline{
 		StatusCode: resp.StatusCode,
 		Length:     int64(len(body)),
 	}, true
 }
 
-func (m *HttpVerbTampering) Execute(ctx context.Context) ([]HttpVerbTamperingResult, error) {
-	m.results = make([]HttpVerbTamperingResult, 0)
+func (m *httpVerbTampering) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 	m.Mu.Lock()
 	m.probeErrCount = 0
 	m.probeCount = 0
@@ -125,12 +118,12 @@ func (m *HttpVerbTampering) Execute(ctx context.Context) ([]HttpVerbTamperingRes
 	// (zero-value baselines make every response look divergent).
 	if !m.baselineGetOK || !m.baselineBogusOK {
 		m.Mu.Lock()
-		m.results = append(m.results, HttpVerbTamperingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: "Baseline request failed; HTTP verb tampering could not be evaluated.",
 		})
-		res := make([]HttpVerbTamperingResult, len(m.results))
+		res := make([]ProbeResult, len(m.results))
 		copy(res, m.results)
 		m.Mu.Unlock()
 		return res, nil
@@ -150,7 +143,7 @@ func (m *HttpVerbTampering) Execute(ctx context.Context) ([]HttpVerbTamperingRes
 
 	m.Mu.Lock()
 	m.summarize()
-	res := make([]HttpVerbTamperingResult, len(m.results))
+	res := make([]ProbeResult, len(m.results))
 	copy(res, m.results)
 	m.Mu.Unlock()
 	if err != nil {
@@ -161,19 +154,19 @@ func (m *HttpVerbTampering) Execute(ctx context.Context) ([]HttpVerbTamperingRes
 
 // summarize appends a closing row so a clean or partially-failed run is never
 // silently empty. Callers must hold m.Mu.
-func (m *HttpVerbTampering) summarize() {
+func (m *httpVerbTampering) summarize() {
 	if len(m.results) > 0 {
 		return
 	}
 	if m.probeErrCount > 0 {
-		m.results = append(m.results, HttpVerbTamperingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: fmt.Sprintf("%d of %d verb probes failed; verb handling could not be fully evaluated.", m.probeErrCount, m.probeCount),
 		})
 		return
 	}
-	m.results = append(m.results, HttpVerbTamperingResult{
+	m.results = append(m.results, ProbeResult{
 		Target: m.Target,
 		Status: "secure",
 		Detail: "All tested verbs were rejected or handled consistently with the GET baseline.",
@@ -183,7 +176,7 @@ func (m *HttpVerbTampering) summarize() {
 // resourceChanged re-fetches the GET baseline and reports whether the resource
 // representation or status diverged, providing positive evidence that a
 // state-changing verb actually modified the resource.
-func (m *HttpVerbTampering) resourceChanged(ctx context.Context) bool {
+func (m *httpVerbTampering) resourceChanged(ctx context.Context) bool {
 	after, ok := m.fetchBaseline(ctx, "GET")
 	if !ok || !m.baselineGetStableOK {
 		// Without the second stable sample there is no volatility control;
@@ -194,7 +187,7 @@ func (m *HttpVerbTampering) resourceChanged(ctx context.Context) bool {
 		(after.StatusCode != m.baselineGetStable.StatusCode || after.Length != m.baselineGetStable.Length)
 }
 
-func (m *HttpVerbTampering) testVerb(ctx context.Context, verb string) {
+func (m *httpVerbTampering) testVerb(ctx context.Context, verb string) {
 	verbUpper := strings.ToUpper(verb)
 
 	// State-changing verbs carry a JSON body with an inert marker.
@@ -289,7 +282,7 @@ func (m *HttpVerbTampering) testVerb(ctx context.Context, verb string) {
 	if isVulnerable {
 		m.Mu.Lock()
 		m.RecordPoC(req, bodyBytes, detail)
-		m.results = append(m.results, HttpVerbTamperingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "vulnerable",
 			Detail: detail,
@@ -304,7 +297,7 @@ func init() {
 		target := PayloadString(payload, "url", "")
 		onLog(fmt.Sprintf("Starting HttpVerbTampering on: %s", target))
 
-		tester := NewHttpVerbTampering(target)
+		tester := newHttpVerbTampering(target)
 		allowMutation := false
 		switch strings.ToLower(PayloadString(payload, "allow_mutating", "")) {
 		case "true", "1", "yes", "on":

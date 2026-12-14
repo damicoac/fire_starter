@@ -23,7 +23,7 @@ func TestLoginCookieExtractor_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewLoginCookieExtractor("http://example.com/login", "admin", "password", map[string]string{})
+	module := newLoginCookieExtractor("http://example.com/login", "admin", "password", map[string]string{})
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -41,7 +41,7 @@ func TestLoginCookieExtractor_Execute(t *testing.T) {
 }
 
 func TestLoginCookieExtractor__Execute_CanceledContext(t *testing.T) {
-	module := NewLoginCookieExtractor("http://example.com/login", "admin", "password", map[string]string{})
+	module := newLoginCookieExtractor("http://example.com/login", "admin", "password", map[string]string{})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -49,7 +49,7 @@ func TestLoginCookieExtractor__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestLoginCookieExtractor__Execute_InvalidURL(t *testing.T) {
-	module := NewLoginCookieExtractor("http://invalid-url-:foo", "admin", "password", map[string]string{})
+	module := newLoginCookieExtractor("http://invalid-url-:foo", "admin", "password", map[string]string{})
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -67,7 +67,7 @@ func TestLoginCookieExtractor__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewLoginCookieExtractor("http://example.com/login", "admin", "password", map[string]string{})
+	module := newLoginCookieExtractor("http://example.com/login", "admin", "password", map[string]string{})
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }

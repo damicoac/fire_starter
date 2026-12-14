@@ -104,7 +104,7 @@ func TestSSHCredentialReplay_ConfirmedAndFailed(t *testing.T) {
 	srv := newSSHTestServer(t, "root", "s3cret")
 	defer srv.close(t)
 
-	module := NewSSHCredentialReplay([]string{srv.addr}, []SSHCredential{
+	module := newSSHCredentialReplay([]string{srv.addr}, []SSHCredential{
 		{Username: "root", Password: "s3cret"},   // valid pair
 		{Username: "root", Password: "wrong-pw"}, // invalid pair
 	})
@@ -118,7 +118,7 @@ func TestSSHCredentialReplay_ConfirmedAndFailed(t *testing.T) {
 	}
 
 	// Row order is not guaranteed under the worker pool; find both.
-	var confirmed, failed *SSHReplayResult
+	var confirmed, failed *sshReplayResult
 	for i := range rows {
 		switch rows[i].Status {
 		case sshStatusConfirmed:
@@ -170,7 +170,7 @@ func TestSSHCredentialReplay_PerHostAuthFailureCap(t *testing.T) {
 	for i := range 6 {
 		creds = append(creds, SSHCredential{Username: "root", Password: fmt.Sprintf("bad-%d", i)})
 	}
-	module := NewSSHCredentialReplay([]string{srv.addr}, creds)
+	module := newSSHCredentialReplay([]string{srv.addr}, creds)
 
 	rows, err := module.Execute(context.Background())
 	if err != nil {

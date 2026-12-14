@@ -207,12 +207,12 @@ func TestResolveAttackTechnique(t *testing.T) {
 
 func TestAttackIDForTool(t *testing.T) {
 	cases := map[string]string{
-		"sql_injection_testing":           "T1190",
-		"password_spraying":               "T1110.003",
-		"port_scanning":                   "T1595.001",
-		"google_dorking":                  "T1593.002",
-		"cross_target_credential_testing": "T1078",
-		"not_a_registered_tool":           "",
+		"decision_sql_injection_testing":           "T1190",
+		"decision_password_spraying":               "T1110.003",
+		"decision_port_scanning":                   "T1595.001",
+		"decision_google_dorking":                  "T1593.002",
+		"decision_cross_target_credential_testing": "T1078",
+		"not_a_registered_tool":                    "",
 	}
 	for tool, want := range cases {
 		if got := executor.AttackIDForTool(tool); got != want {

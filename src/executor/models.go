@@ -52,16 +52,17 @@ func LoadDecisions() ([]Decision, error) {
 	return data.Decisions, nil
 }
 
-// attackIDByTool maps decision technique names to their MITRE ATT&CK IDs,
-// built once from the embedded catalog on first use.
+// attackIDByTool maps registry decision tool names (toolNameFromDecision) to
+// their MITRE ATT&CK IDs, built once from the embedded catalog on first use.
 var (
 	attackIDOnce   sync.Once
 	attackIDByTool map[string]string
 )
 
 // AttackIDForTool resolves the MITRE ATT&CK technique ID recorded for a
-// decision tool name (e.g. "sql_injection_testing" -> "T1190"). Returns an
-// empty string for unknown tools; the empty ID is always acceptable.
+// registry decision tool name (e.g. "decision_sql_injection_testing" ->
+// "T1190"). Returns an empty string for unknown tools; the empty ID is always
+// acceptable.
 func AttackIDForTool(toolName string) string {
 	attackIDOnce.Do(func() {
 		attackIDByTool = make(map[string]string)
@@ -70,8 +71,8 @@ func AttackIDForTool(toolName string) string {
 			return
 		}
 		for _, d := range decisions {
-			if d.AttackID != "" && d.Technique != "" {
-				attackIDByTool[d.Technique] = d.AttackID
+			if name := toolNameFromDecision(d); d.AttackID != "" && name != "" {
+				attackIDByTool[name] = d.AttackID
 			}
 		}
 	})

@@ -13,20 +13,20 @@ import (
 	"golang.org/x/net/html"
 )
 
-type WebCrawler struct {
+type webCrawler struct {
 	BaseModule
 	TargetURLs []string
 	MaxDepth   int
 }
 
-func NewWebCrawler(target string, customURLs []string, maxDepth int) *WebCrawler {
+func newWebCrawler(target string, customURLs []string, maxDepth int) *webCrawler {
 	urls := customURLs
 	if len(urls) == 0 {
 		// Normalize bare-host input ("example.com") the same way every
 		// other module does; otherwise the crawl silently visits nothing.
 		urls = []string{EnsureHTTPPrefix(target)}
 	}
-	return &WebCrawler{
+	return &webCrawler{
 		TargetURLs: urls,
 		MaxDepth:   maxDepth,
 		BaseModule: BaseModule{
@@ -35,7 +35,7 @@ func NewWebCrawler(target string, customURLs []string, maxDepth int) *WebCrawler
 	}
 }
 
-func (c *WebCrawler) Crawl(ctx context.Context) ([]string, error) {
+func (c *webCrawler) Crawl(ctx context.Context) ([]string, error) {
 	if c.MaxDepth <= 0 {
 		return nil, fmt.Errorf("web_crawler: MaxDepth must be positive, got %d", c.MaxDepth)
 	}
@@ -226,7 +226,7 @@ func isStaticAsset(rawURL string) bool {
 }
 
 // ScanCommonPages scans a minimal set of highly common web endpoints
-func (c *WebCrawler) ScanCommonPages(ctx context.Context) ([]string, error) {
+func (c *webCrawler) ScanCommonPages(ctx context.Context) ([]string, error) {
 	if len(c.TargetURLs) == 0 {
 		return nil, nil
 	}
@@ -276,7 +276,7 @@ func init() {
 
 		customURLs := PayloadStrings(payload, "urls")
 
-		crawler := NewWebCrawler(target, customURLs, maxDepth)
+		crawler := newWebCrawler(target, customURLs, maxDepth)
 
 		return ModuleWrapper{
 			Module: crawler,

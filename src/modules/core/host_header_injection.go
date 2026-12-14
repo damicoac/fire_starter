@@ -1,6 +1,6 @@
 package core
 
-// HostHeaderInjection tests password-reset/host-reuse poisoning: for every
+// hostHeaderInjection tests password-reset/host-reuse poisoning: for every
 // candidate endpoint discovered by crawling (paths matching reset/forgot/
 // password/register/invite/magic, or POST forms containing an email-typed
 // input), the module replays the request twice — once with the Host header
@@ -30,8 +30,8 @@ import (
 	"time"
 )
 
-// HostHeaderInjectionResult is one row of the module's result payload.
-type HostHeaderInjectionResult struct {
+// hostHeaderInjectionResult is one row of the module's result payload.
+type hostHeaderInjectionResult struct {
 	URL     string `json:"url"`
 	Vector  string `json:"vector"` // "host" or "x_forwarded_host"
 	Status  string `json:"status"` // confirmed | inconclusive | informational
@@ -66,18 +66,18 @@ const (
 	hhiDefaultThreads = 4
 )
 
-// HostHeaderInjection probes host-header poisoning on crawled candidates.
-type HostHeaderInjection struct {
+// hostHeaderInjection probes host-header poisoning on crawled candidates.
+type hostHeaderInjection struct {
 	BaseModule
-	Target  string
 	OOBHost string // optional operator-controlled marker host
 }
 
-// NewHostHeaderInjection creates the module with its shared HTTP client.
-func NewHostHeaderInjection(target string) *HostHeaderInjection {
-	return &HostHeaderInjection{
-		BaseModule: BaseModule{Client: NewHTTPClient(10 * time.Second)},
-		Target:     target,
+// newHostHeaderInjection creates the module with its shared HTTP client.
+func newHostHeaderInjection(target string) *hostHeaderInjection {
+	return &hostHeaderInjection{
+		// Target stays a bare host/path here: candidates are joined onto it
+		// directly, so no EnsureHTTPPrefix.
+		BaseModule: BaseModule{Client: NewHTTPClient(10 * time.Second), Target: target},
 	}
 }
 
@@ -108,8 +108,8 @@ func hhiFormBody(form csrfForm) string {
 // candidates: every crawled path matching the candidate regex becomes a GET
 // candidate, and every crawled page is scanned once for POST forms carrying
 // an email-typed input, which become POST candidates for their action URL.
-func (m *HostHeaderInjection) discoverHostHeaderCandidates(ctx context.Context, client *http.Client) ([]hhiCandidate, error) {
-	crawler := NewWebCrawler(m.Target, nil, 2)
+func (m *hostHeaderInjection) discoverHostHeaderCandidates(ctx context.Context, client *http.Client) ([]hhiCandidate, error) {
+	crawler := newWebCrawler(m.Target, nil, 2)
 	crawler.Client = client
 	if cookies := m.GetCookies(); cookies != "" {
 		crawler.SetCookies(cookies)
@@ -204,13 +204,13 @@ func hhiVerdict(body, location, marker string) (EvidenceTier, bool) {
 
 // hhiNoRedirectClient returns a client that does not follow redirects so the
 // first response's Location header stays visible for judging.
-func (m *HostHeaderInjection) hhiNoRedirectClient() *http.Client {
-	return NewHTTPClientNoRedirect(10 * time.Second)
+func (m *hostHeaderInjection) hhiNoRedirectClient() *http.Client {
+	return newNoRedirectProbeClient()
 }
 
 // probe issues one candidate request under the given vector style and returns
 // the response facts needed for the verdict.
-func (m *HostHeaderInjection) probe(ctx context.Context, client *http.Client, cand hhiCandidate, vector, marker string) (int, string, string, error) {
+func (m *hostHeaderInjection) probe(ctx context.Context, client *http.Client, cand hhiCandidate, vector, marker string) (int, string, string, error) {
 	var body io.Reader
 	if cand.Method == http.MethodPost && cand.Body != "" {
 		body = strings.NewReader(cand.Body)
@@ -244,11 +244,11 @@ func (m *HostHeaderInjection) probe(ctx context.Context, client *http.Client, ca
 
 // Execute crawls the target, probes every candidate under both vector styles,
 // and reports confirmed poisonings and bare reflections.
-func (m *HostHeaderInjection) Execute(ctx context.Context) ([]HostHeaderInjectionResult, error) {
+func (m *hostHeaderInjection) Execute(ctx context.Context) ([]hostHeaderInjectionResult, error) {
 	// Reachability gate: the crawler swallows per-URL transport errors, so an
 	// unreachable target would otherwise be reported as "no candidates".
 	if _, _, ok := m.GetBody(ctx, EnsureHTTPPrefix(m.Target)); !ok {
-		return []HostHeaderInjectionResult{{
+		return []hostHeaderInjectionResult{{
 			Status:  "inconclusive",
 			Finding: "Target unreachable; host-header candidates could not be discovered",
 			Detail:  formatEvidenceDetail(EvidenceWeak, "baseline GET of "+m.Target+" failed"),
@@ -262,14 +262,14 @@ func (m *HostHeaderInjection) Execute(ctx context.Context) ([]HostHeaderInjectio
 
 	candidates, err := m.discoverHostHeaderCandidates(ctx, m.clientOrDefault())
 	if err != nil {
-		return []HostHeaderInjectionResult{{
+		return []hostHeaderInjectionResult{{
 			Status:  "inconclusive",
 			Finding: "Crawl-based candidate discovery failed",
 			Detail:  formatEvidenceDetail(EvidenceWeak, err.Error()),
 		}}, nil
 	}
 	if len(candidates) == 0 {
-		return []HostHeaderInjectionResult{{
+		return []hostHeaderInjectionResult{{
 			Status:  "informational",
 			Finding: "No host-header candidate endpoints discovered (no reset/password/register/invite paths or email-typed forms found)",
 			Detail:  fmt.Sprintf("marker used: %s", marker),
@@ -293,7 +293,7 @@ func (m *HostHeaderInjection) Execute(ctx context.Context) ([]HostHeaderInjectio
 
 	var (
 		mu      sync.Mutex
-		results []HostHeaderInjectionResult
+		results []hostHeaderInjectionResult
 		wg      sync.WaitGroup
 		sem     = make(chan struct{}, threads)
 	)
@@ -307,7 +307,7 @@ func (m *HostHeaderInjection) Execute(ctx context.Context) ([]HostHeaderInjectio
 			status, body, location, err := m.probe(ctx, client, job.cand, job.vector, marker)
 			if err != nil {
 				mu.Lock()
-				results = append(results, HostHeaderInjectionResult{
+				results = append(results, hostHeaderInjectionResult{
 					URL:     job.cand.URL,
 					Vector:  job.vector,
 					Status:  "inconclusive",
@@ -323,7 +323,7 @@ func (m *HostHeaderInjection) Execute(ctx context.Context) ([]HostHeaderInjectio
 				return // clean response: negative control, no row
 			}
 
-			result := HostHeaderInjectionResult{URL: job.cand.URL, Vector: job.vector}
+			result := hostHeaderInjectionResult{URL: job.cand.URL, Vector: job.vector}
 			if tier == EvidenceConfirmed {
 				result.Status = "confirmed"
 				result.Finding = fmt.Sprintf("Host-header poisoning via %s at %s: response contains a URL built from attacker host %s", job.vector, job.cand.URL, marker)
@@ -376,7 +376,7 @@ func locationSuffix(location, marker string) string {
 	return ""
 }
 
-func (m *HostHeaderInjection) clientOrDefault() *http.Client {
+func (m *hostHeaderInjection) clientOrDefault() *http.Client {
 	if m.Client != nil {
 		return m.Client
 	}
@@ -393,7 +393,7 @@ func init() {
 			return nil, fmt.Errorf("host_header_injection: target url is required")
 		}
 
-		module := NewHostHeaderInjection(target)
+		module := newHostHeaderInjection(target)
 		module.OOBHost = strings.TrimSpace(PayloadString(payload, "oob_host", ""))
 		module.SetThreads(PayloadInt(payload, "max_threads", hhiDefaultThreads))
 

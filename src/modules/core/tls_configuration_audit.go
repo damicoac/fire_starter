@@ -48,7 +48,7 @@ const (
 )
 
 // tlsConfigurationAuditResult is one finding row of the audit.
-type TLSConfigurationAuditResult struct {
+type tlsConfigurationAuditResult struct {
 	Target string `json:"target"`
 	Host   string `json:"host,omitempty"`
 	Port   int    `json:"port,omitempty"`
@@ -57,28 +57,29 @@ type TLSConfigurationAuditResult struct {
 	Detail string `json:"detail,omitempty"`
 }
 
-// TLSConfigurationAudit executes the tls_configuration_audit technique.
-type TLSConfigurationAudit struct {
+// tlsConfigurationAudit executes the tls_configuration_audit technique.
+type tlsConfigurationAudit struct {
 	BaseModule
-	Target string
-	Ports  []int
+	Ports []int
 
-	results []TLSConfigurationAuditResult
+	results []tlsConfigurationAuditResult
 }
 
-// NewTLSConfigurationAudit creates a new instance. An empty ports list means
+// newTLSConfigurationAudit creates a new instance. An empty ports list means
 // the default 443.
-func NewTLSConfigurationAudit(target string, ports []int) *TLSConfigurationAudit {
+func newTLSConfigurationAudit(target string, ports []int) *tlsConfigurationAudit {
 	if len(ports) == 0 {
 		ports = []int{tlsAuditDefaultPort}
 	}
-	return &TLSConfigurationAudit{
+	return &tlsConfigurationAudit{
+		// Target stays the payload's raw host:port pair; the audit dials it
+		// directly, so no EnsureHTTPPrefix.
 		BaseModule: BaseModule{
 			Client:     NewHTTPClient(10 * time.Second),
 			MaxThreads: 5,
+			Target:     target,
 		},
-		Target: target,
-		Ports:  ports,
+		Ports: ports,
 	}
 }
 
@@ -153,8 +154,8 @@ var tlsAuditVersions = []tlsVersionProbe{
 // Execute audits every configured host:port endpoint and returns the result
 // rows. The context error is returned alongside the partial results when the
 // run was cancelled.
-func (m *TLSConfigurationAudit) Execute(ctx context.Context) ([]TLSConfigurationAuditResult, error) {
-	m.results = make([]TLSConfigurationAuditResult, 0)
+func (m *tlsConfigurationAudit) Execute(ctx context.Context) ([]tlsConfigurationAuditResult, error) {
+	m.results = make([]tlsConfigurationAuditResult, 0)
 
 	host := ExtractHostIP(m.Target)
 	if host == "" {
@@ -185,7 +186,7 @@ var errDialBudgetExhausted = errors.New("dial budget exhausted")
 
 // auditEndpoint spends the per-endpoint dial budget on version probes and
 // analyzes the TLS1.2 peer certificate chain.
-func (m *TLSConfigurationAudit) auditEndpoint(ctx context.Context, host string, port int) {
+func (m *tlsConfigurationAudit) auditEndpoint(ctx context.Context, host string, port int) {
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	budget := tlsAuditMaxDialsPerEndpoint
 
@@ -253,7 +254,7 @@ func (m *TLSConfigurationAudit) auditEndpoint(ctx context.Context, host string, 
 
 // recordAcceptedVersion emits the weak-version finding (TLS1.0/1.1), the
 // informational negotiated-parameters row, and a handshake PoC for findings.
-func (m *TLSConfigurationAudit) recordAcceptedVersion(addr string, host string, port int, probe tlsVersionProbe, state tls.ConnectionState, certSummary string) {
+func (m *tlsConfigurationAudit) recordAcceptedVersion(addr string, host string, port int, probe tlsVersionProbe, state tls.ConnectionState, certSummary string) {
 	cipher := tls.CipherSuiteName(state.CipherSuite)
 
 	if probe.version == tls.VersionTLS10 || probe.version == tls.VersionTLS11 {
@@ -273,7 +274,7 @@ func (m *TLSConfigurationAudit) recordAcceptedVersion(addr string, host string, 
 // auditCertificateChain inspects the leaf certificate presented on the
 // TLS1.2 handshake: expiry, hostname match, and trust against the system
 // roots (UnknownAuthorityError => self-signed / unknown CA).
-func (m *TLSConfigurationAudit) auditCertificateChain(addr string, host string, port int, certs []*x509.Certificate) {
+func (m *tlsConfigurationAudit) auditCertificateChain(addr string, host string, port int, certs []*x509.Certificate) {
 	if len(certs) == 0 {
 		m.addResult(host, port, "certificate", statusFromEvidence(EvidenceWeak, false),
 			addr+" completed the TLS1.2 handshake without presenting a certificate; chain analysis skipped.")
@@ -320,7 +321,7 @@ func (m *TLSConfigurationAudit) auditCertificateChain(addr string, host string, 
 // recordHandshakePoC stores a handshake transcript as a full PoC: no HTTP is
 // involved, so the "request" is the dial description, the "response" the
 // outcome plus peer-certificate summary, and there is no status code.
-func (m *TLSConfigurationAudit) recordHandshakePoC(addr, version, outcome, certSummary, summary string) {
+func (m *tlsConfigurationAudit) recordHandshakePoC(addr, version, outcome, certSummary, summary string) {
 	request := fmt.Sprintf("tls.DialWithDialer tcp %s MinVersion=MaxVersion=%s InsecureSkipVerify=true timeout=%s",
 		addr, version, tlsAuditDialTimeout)
 	response := fmt.Sprintf("Handshake outcome: %s. Peer certificates: %s", outcome, certSummary)
@@ -349,8 +350,8 @@ func tlsAuditCertFingerprint(cert *x509.Certificate) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (m *TLSConfigurationAudit) addResult(host string, port int, check, status, detail string) {
-	m.results = append(m.results, TLSConfigurationAuditResult{
+func (m *tlsConfigurationAudit) addResult(host string, port int, check, status, detail string) {
+	m.results = append(m.results, tlsConfigurationAuditResult{
 		Target: m.Target,
 		Host:   host,
 		Port:   port,
@@ -371,7 +372,7 @@ func init() {
 		}
 		onLog(fmt.Sprintf("Starting TLSConfigurationAudit on: %s", target))
 
-		tester := NewTLSConfigurationAudit(target, parseTLSPortList(payload["ports"]))
+		tester := newTLSConfigurationAudit(target, parseTLSPortList(payload["ports"]))
 
 		return ModuleWrapper{
 			Module: tester,

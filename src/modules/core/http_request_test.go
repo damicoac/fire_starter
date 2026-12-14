@@ -27,7 +27,7 @@ func TestHTTPRequestModule_Execute(t *testing.T) {
 	headers := map[string]string{
 		"Authorization": "Bearer test-token",
 	}
-	module := NewHTTPRequestModule("http://example.com/api/test", "POST", `{"query":"test"}`, headers)
+	module := newHTTPRequestModule("http://example.com/api/test", "POST", `{"query":"test"}`, headers)
 
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -98,7 +98,7 @@ func TestHTTPRequestModule_CookieMerge(t *testing.T) {
 	defer cleanup()
 
 	headers := map[string]string{"Cookie": "user=1"}
-	module := NewHTTPRequestModule("http://example.com/", "GET", "", headers)
+	module := newHTTPRequestModule("http://example.com/", "GET", "", headers)
 	module.SetCookies("session=abc")
 
 	if _, err := module.Execute(context.Background()); err != nil {
@@ -125,7 +125,7 @@ func TestHTTPRequestModule_SessionCookieOnly(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewHTTPRequestModule("http://example.com/", "GET", "", nil)
+	module := newHTTPRequestModule("http://example.com/", "GET", "", nil)
 	module.SetCookies("session=abc")
 
 	if _, err := module.Execute(context.Background()); err != nil {
@@ -155,7 +155,7 @@ func TestHTTPRequestModule_BodyReadErrorPropagates(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewHTTPRequestModule("http://example.com/", "GET", "", nil)
+	module := newHTTPRequestModule("http://example.com/", "GET", "", nil)
 
 	_, err := module.Execute(context.Background())
 	if err == nil {
@@ -177,7 +177,7 @@ func TestHTTPRequestModule_TruncationMarker(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewHTTPRequestModule("http://example.com/", "GET", "", nil)
+	module := newHTTPRequestModule("http://example.com/", "GET", "", nil)
 
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -211,7 +211,7 @@ func TestHTTPRequestModule_MultiSetCookieJoinedWithNewline(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewHTTPRequestModule("http://example.com/api/test", "GET", "", nil)
+	module := newHTTPRequestModule("http://example.com/api/test", "GET", "", nil)
 
 	result, err := module.Execute(context.Background())
 	if err != nil {

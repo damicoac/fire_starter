@@ -22,7 +22,7 @@ func TestGoogleDorking_Execute_ResultURLBody(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewGoogleDorking("http://example.com")
+	module := newGoogleDorking("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -54,7 +54,7 @@ func TestGoogleDorking_Execute_ForeignResultLinksInconclusive(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewGoogleDorking("http://example.com")
+	module := newGoogleDorking("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -85,7 +85,7 @@ func TestGoogleDorking_Execute_ResultsWithNoResultsSnippet(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewGoogleDorking("http://example.com")
+	module := newGoogleDorking("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -116,7 +116,7 @@ func TestGoogleDorking_Execute_UnrecognizedLayoutInconclusive(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewGoogleDorking("http://example.com")
+	module := newGoogleDorking("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -145,7 +145,7 @@ func TestGoogleDorking_Execute_BotChallengePage(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewGoogleDorking("http://example.com")
+	module := newGoogleDorking("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -165,7 +165,7 @@ func TestGoogleDorking_Execute_BotChallengePage(t *testing.T) {
 }
 
 func TestGoogleDorking__Execute_CanceledContext(t *testing.T) {
-	module := NewGoogleDorking("http://example.com")
+	module := newGoogleDorking("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -173,7 +173,7 @@ func TestGoogleDorking__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestGoogleDorking__Execute_InvalidURL(t *testing.T) {
-	module := NewGoogleDorking("http://invalid-url-:foo")
+	module := newGoogleDorking("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -191,7 +191,7 @@ func TestGoogleDorking__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewGoogleDorking("http://example.com")
+	module := newGoogleDorking("http://example.com")
 	ctx := context.Background()
 	result, _ := module.Execute(ctx)
 	if len(result) != len(dorks) {

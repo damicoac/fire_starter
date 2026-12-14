@@ -31,7 +31,7 @@ func TestTLSConfigurationAuditSelfSignedServer(t *testing.T) {
 		t.Fatalf("parsing listener port: %v", err)
 	}
 
-	module := NewTLSConfigurationAudit("https://127.0.0.1:"+portStr, []int{port})
+	module := newTLSConfigurationAudit("https://127.0.0.1:"+portStr, []int{port})
 	rows, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute returned error: %v", err)
@@ -87,7 +87,7 @@ func TestTLSConfigurationAuditSelfSignedServer(t *testing.T) {
 // TestTLSConfigurationAuditUnreachableEndpoint: a closed port must yield a
 // single inconclusive row, no error and no crash.
 func TestTLSConfigurationAuditUnreachableEndpoint(t *testing.T) {
-	module := NewTLSConfigurationAudit("https://127.0.0.1:1", []int{1})
+	module := newTLSConfigurationAudit("https://127.0.0.1:1", []int{1})
 	rows, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute returned error: %v", err)
@@ -156,7 +156,7 @@ func TestTLSConfigurationAuditFactory(t *testing.T) {
 	}
 
 	found := false
-	for _, row := range rows.([]TLSConfigurationAuditResult) {
+	for _, row := range rows.([]tlsConfigurationAuditResult) {
 		if row.Check == "certificate_self_signed" {
 			found = true
 		}

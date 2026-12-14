@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sync"
@@ -108,6 +109,63 @@ func runMarkerInjection(ctx context.Context, client *http.Client, maxThreads int
 	stats.Attempted = attempted.Load()
 	stats.Failed = failed.Load()
 	return stats, nil
+}
+
+// runMarkerInjectionModule executes a marker-injection campaign and converts
+// the stats into the shared probe-row shape: a baseline-failed inconclusive
+// row (early return), one vulnerable row per baseline-absent hit (its PoC
+// recorded under m.Mu), the run error, and an all-probes-failed inconclusive
+// row. technique is the display noun used in the row details ("XPath",
+// "LDAP"); target is passed explicitly (module structs own their Target
+// field). Rows stay non-nil even when empty, matching the module results
+// slices.
+func runMarkerInjectionModule(ctx context.Context, m *BaseModule, target string, spec markerInjectionSpec, technique string) ([]ProbeResult, error) {
+	rows := []ProbeResult{}
+
+	parsedURL, err := url.Parse(target)
+	if err != nil {
+		return rows, err
+	}
+
+	stats, runErr := runMarkerInjection(ctx, m.Client, m.MaxThreads, parsedURL, spec)
+
+	if !stats.BaselineOK {
+		m.Mu.Lock()
+		rows = append(rows, ProbeResult{
+			Target: target,
+			Status: statusFromEvidence(EvidenceWeak, false),
+			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("Baseline request failed (transport or read error); %s injection could not be assessed.", technique)),
+		})
+		m.Mu.Unlock()
+		return rows, nil
+	}
+
+	m.Mu.Lock()
+	for _, hit := range stats.Hits {
+		detail := formatEvidenceDetail(EvidenceConfirmed, fmt.Sprintf("%s Injection detected via error signature with payload: %s", technique, hit.Payload))
+		m.RecordPoC(hit.Request, nil, detail)
+		rows = append(rows, ProbeResult{
+			Target: target,
+			Status: statusFromEvidence(EvidenceConfirmed, false),
+			Detail: detail,
+		})
+	}
+	m.Mu.Unlock()
+
+	if runErr != nil {
+		return rows, runErr
+	}
+
+	if stats.Attempted > 0 && stats.Failed >= stats.Attempted {
+		m.Mu.Lock()
+		rows = append(rows, ProbeResult{
+			Target: target,
+			Status: statusFromEvidence(EvidenceWeak, false),
+			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("All %d probes failed (request or transport errors); %s injection could not be assessed.", stats.Attempted, technique)),
+		})
+		m.Mu.Unlock()
+	}
+	return rows, nil
 }
 
 // runMarkerProbe sends one payload probe and judges it against the payload-free

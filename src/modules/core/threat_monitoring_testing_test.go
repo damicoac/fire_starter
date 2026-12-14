@@ -25,7 +25,7 @@ func TestThreatMonitoringDetection(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tester := NewThreatMonitoringTesting(server.URL)
+	tester := newThreatMonitoringTesting(server.URL)
 	tester.SetBurstCount(20) // send 20 requests
 	results, err := tester.Execute(context.Background())
 
@@ -49,7 +49,7 @@ func TestThreatMonitoringVulnerable(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tester := NewThreatMonitoringTesting(server.URL)
+	tester := newThreatMonitoringTesting(server.URL)
 	tester.SetBurstCount(20) // send 20 requests
 	results, err := tester.Execute(context.Background())
 
@@ -74,7 +74,7 @@ func TestThreatMonitoring_InconclusiveWhenAuthGated(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tester := NewThreatMonitoringTesting(server.URL)
+	tester := newThreatMonitoringTesting(server.URL)
 	results, err := tester.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
@@ -94,7 +94,7 @@ func TestThreatMonitoring_InconclusiveWhenBaselineFails(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	tester := NewThreatMonitoringTesting("http://example.com")
+	tester := newThreatMonitoringTesting("http://example.com")
 	results, err := tester.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
@@ -105,7 +105,7 @@ func TestThreatMonitoring_InconclusiveWhenBaselineFails(t *testing.T) {
 }
 
 func TestThreatMonitoringDetection_Execute_CanceledContext(t *testing.T) {
-	tester := NewThreatMonitoringTesting("http://example.com")
+	tester := newThreatMonitoringTesting("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -113,7 +113,7 @@ func TestThreatMonitoringDetection_Execute_CanceledContext(t *testing.T) {
 }
 
 func TestThreatMonitoringDetection_Execute_InvalidURL(t *testing.T) {
-	tester := NewThreatMonitoringTesting("http://invalid-url-:foo")
+	tester := newThreatMonitoringTesting("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = tester.Execute(ctx)
 }
@@ -131,7 +131,7 @@ func TestThreatMonitoringDetection_Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	tester := NewThreatMonitoringTesting("http://example.com")
+	tester := newThreatMonitoringTesting("http://example.com")
 	ctx := context.Background()
 	results, err := tester.Execute(ctx)
 	if err != nil {

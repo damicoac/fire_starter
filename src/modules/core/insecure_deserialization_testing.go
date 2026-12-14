@@ -6,29 +6,22 @@ import (
 	"net/http"
 	"net/url"
 	"sync/atomic"
-	"time"
 )
 
-type InsecureDeserializationTestingResult = ProbeResult
 
-// InsecureDeserializationTesting executes the insecure_deserialization_testing security technique.
-type InsecureDeserializationTesting struct {
+// insecureDeserializationTesting executes the insecure_deserialization_testing security technique.
+type insecureDeserializationTesting struct {
 	BaseModule
-	Target  string
-	results []InsecureDeserializationTestingResult
+	results []ProbeResult
 
 	attemptedProbes int64
 	failedProbes    int64
 }
 
-// NewInsecureDeserializationTesting creates a new instance.
-func NewInsecureDeserializationTesting(target string) *InsecureDeserializationTesting {
-	return &InsecureDeserializationTesting{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+// newInsecureDeserializationTesting creates a new instance.
+func newInsecureDeserializationTesting(target string) *insecureDeserializationTesting {
+	return &insecureDeserializationTesting{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -60,9 +53,9 @@ func desBodyContainsMarker(body string) bool {
 	return containsAnyToken(body, deserializationMarkers)
 }
 
-func (m *InsecureDeserializationTesting) Execute(ctx context.Context) ([]InsecureDeserializationTestingResult, error) {
+func (m *insecureDeserializationTesting) Execute(ctx context.Context) ([]ProbeResult, error) {
 	m.Mu.Lock()
-	m.results = make([]InsecureDeserializationTestingResult, 0)
+	m.results = make([]ProbeResult, 0)
 	m.Mu.Unlock()
 
 	err := runPool(ctx, m.MaxThreads, desPayloads, func(payload deserializationPayload) {
@@ -78,7 +71,7 @@ func (m *InsecureDeserializationTesting) Execute(ctx context.Context) ([]Insecur
 // appendInconclusiveIfAllProbesFailed emits an inconclusive summary row when
 // every probe request failed, so an unreachable target is never reported as a
 // clean scan.
-func (m *InsecureDeserializationTesting) appendInconclusiveIfAllProbesFailed() {
+func (m *insecureDeserializationTesting) appendInconclusiveIfAllProbesFailed() {
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
 	if len(m.results) > 0 {
@@ -89,7 +82,7 @@ func (m *InsecureDeserializationTesting) appendInconclusiveIfAllProbesFailed() {
 		atomic.LoadInt64(&m.attemptedProbes), atomic.LoadInt64(&m.failedProbes))
 }
 
-func (m *InsecureDeserializationTesting) testPayload(ctx context.Context, p deserializationPayload) {
+func (m *insecureDeserializationTesting) testPayload(ctx context.Context, p deserializationPayload) {
 	atomic.AddInt64(&m.attemptedProbes, 1)
 
 	// Baseline GET with a benign cookie value on the same cookie: framework
@@ -154,7 +147,7 @@ func (m *InsecureDeserializationTesting) testPayload(ctx context.Context, p dese
 		summary := "Insecure deserialization vulnerability detected using " + p.name
 		detail := formatEvidenceDetail(EvidenceConfirmed, summary)
 		m.RecordPoC(req, nil, detail)
-		m.results = append(m.results, InsecureDeserializationTestingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceConfirmed, false),
 			Detail: detail,
@@ -164,5 +157,5 @@ func (m *InsecureDeserializationTesting) testPayload(ctx context.Context, p dese
 }
 
 func init() {
-	registerSimpleModule("insecure_deserialization_testing", "InsecureDeserializationTesting", NewInsecureDeserializationTesting)
+	registerSimpleModule("insecure_deserialization_testing", "InsecureDeserializationTesting", newInsecureDeserializationTesting)
 }

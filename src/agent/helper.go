@@ -8,6 +8,7 @@ import (
 	"charm.land/fantasy"
 	"github.com/charmbracelet/log"
 
+	"fire_starter/src/executor"
 	"fire_starter/src/matrix"
 )
 
@@ -93,6 +94,17 @@ func appendTextParts(out *strings.Builder, textParts []string) {
 	}
 }
 
+// toolDefToFunctionTool converts an executor tool definition into the fantasy
+// tool shape the LLM layers consume — the single conversion site for the
+// target loop's ranked tool selection and the helper sub-agents' tool sets.
+func toolDefToFunctionTool(t executor.ToolDefinition) fantasy.FunctionTool {
+	return fantasy.FunctionTool{
+		Name:        t.Name,
+		Description: t.Description,
+		InputSchema: t.InputSchema,
+	}
+}
+
 // runHelperToolCalls dispatches every tool call of a helper turn and wraps the
 // results in a single tool message for the transcript. currentTarget is the
 // target the helper validates; it scopes every dispatched tool call.
@@ -100,11 +112,7 @@ func runHelperToolCalls(ctx context.Context, env *agentEnv, toolCalls []fantasy.
 	var toolResultParts []fantasy.MessagePart
 	for _, tc := range toolCalls {
 		log.Infof("Helper tool call: %s", tc.ToolName)
-		res := dispatchToolCall(ctx, env, tc, origVulnID, currentTarget)
-		toolResultParts = append(toolResultParts, fantasy.ToolResultPart{
-			ToolCallID: tc.ToolCallID,
-			Output:     fantasy.ToolResultOutputContentText{Text: res},
-		})
+		toolResultParts = append(toolResultParts, dispatchToolResultPart(ctx, env, tc, origVulnID, currentTarget))
 	}
 	return fantasy.Message{
 		Role:    "tool",

@@ -17,8 +17,8 @@ import (
 )
 
 func TestSQLValidator_IsVulnerable_ErrorBased(t *testing.T) {
-	v := &SQLValidator{}
-	payload := SQLPayload{Type: SQLCmdError}
+	v := &sqlValidator{}
+	payload := sqlPayload{Type: SQLCmdError}
 
 	// Case 1: Error detected
 	body := "You have an error in your SQL syntax"
@@ -45,8 +45,8 @@ func TestSQLValidator_IsVulnerable_ErrorBased(t *testing.T) {
 }
 
 func TestSQLValidator_IsVulnerable_TimeBased(t *testing.T) {
-	v := &SQLValidator{Threshold: 1 * time.Second}
-	payload := SQLPayload{Type: SQLCmdTimeBased}
+	v := &sqlValidator{Threshold: 1 * time.Second}
+	payload := sqlPayload{Type: SQLCmdTimeBased}
 
 	// Case 1: Duration above threshold
 	if !v.IsVulnerable(nil, "", payload, 1100*time.Millisecond, "") {
@@ -61,8 +61,8 @@ func TestSQLValidator_IsVulnerable_TimeBased(t *testing.T) {
 
 func TestSQLValidator_IsVulnerable_TimeBased_PositiveBaseline(t *testing.T) {
 	// Production path: minThreshold = BaselineDuration + Threshold.
-	v := &SQLValidator{Threshold: 4 * time.Second, BaselineDuration: 1 * time.Second}
-	payload := SQLPayload{Type: SQLCmdTimeBased}
+	v := &sqlValidator{Threshold: 4 * time.Second, BaselineDuration: 1 * time.Second}
+	payload := sqlPayload{Type: SQLCmdTimeBased}
 
 	// 1s baseline + 5s duration reaches the 5s minimum threshold.
 	if !v.IsVulnerable(nil, "", payload, 5*time.Second, "") {
@@ -76,8 +76,8 @@ func TestSQLValidator_IsVulnerable_TimeBased_PositiveBaseline(t *testing.T) {
 }
 
 func TestSQLValidator_IsVulnerable_BooleanBlind(t *testing.T) {
-	v := &SQLValidator{}
-	payload := SQLPayload{Type: SQLCmdBoolean}
+	v := &sqlValidator{}
+	payload := sqlPayload{Type: SQLCmdBoolean}
 
 	baseBody := "User profile: Alice"
 
@@ -136,7 +136,7 @@ func TestSQLInjectionTesting_Execute_Mock(t *testing.T) {
 	defer server.Close()
 
 	// Use id=999 as base, which returns "User profile not found"
-	m := NewSQLInjectionTesting(server.URL + "/?id=999")
+	m := newSQLInjectionTesting(server.URL + "/?id=999")
 
 	// Lower threshold for testing time-based injection
 	// We can't easily set it on the internal validator because it's created inside Execute
@@ -169,7 +169,7 @@ func TestSQLInjectionTesting_Execute_Mock(t *testing.T) {
 }
 
 func TestSQLInjectionTesting_Configurability(t *testing.T) {
-	m := NewSQLInjectionTesting("http://example.com")
+	m := newSQLInjectionTesting("http://example.com")
 
 	// Test SetThreads
 	m.SetThreads(10)
@@ -186,7 +186,7 @@ func TestSQLInjectionTesting_Configurability(t *testing.T) {
 }
 
 func TestSQLValidator_IsVulnerable_ErrorBased_Execute_CanceledContext(t *testing.T) {
-	m := NewSQLInjectionTesting("http://example.com")
+	m := newSQLInjectionTesting("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -194,7 +194,7 @@ func TestSQLValidator_IsVulnerable_ErrorBased_Execute_CanceledContext(t *testing
 }
 
 func TestSQLValidator_IsVulnerable_ErrorBased_Execute_InvalidURL(t *testing.T) {
-	m := NewSQLInjectionTesting("http://invalid-url-:foo")
+	m := newSQLInjectionTesting("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = m.Execute(ctx)
 }
@@ -212,7 +212,7 @@ func TestSQLValidator_IsVulnerable_ErrorBased_Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	m := NewSQLInjectionTesting("http://example.com")
+	m := newSQLInjectionTesting("http://example.com")
 	ctx := context.Background()
 	_, _ = m.Execute(ctx)
 }
@@ -227,7 +227,7 @@ func TestSQLInjectionTesting_Execute_DynamicPage_NoFalsePositive(t *testing.T) {
 	}))
 	defer server.Close()
 
-	m := NewSQLInjectionTesting(server.URL + "/?id=1")
+	m := newSQLInjectionTesting(server.URL + "/?id=1")
 	results, err := m.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -263,7 +263,7 @@ func TestSQLInjectionTesting_Execute_ValidBaseRecord_Detected(t *testing.T) {
 	}))
 	defer server.Close()
 
-	m := NewSQLInjectionTesting(server.URL + "/?id=1")
+	m := newSQLInjectionTesting(server.URL + "/?id=1")
 	results, err := m.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -293,7 +293,7 @@ func TestSQLInjectionTesting_Execute_TimeBased_Confirmed(t *testing.T) {
 	}))
 	defer server.Close()
 
-	m := NewSQLInjectionTesting(server.URL + "/?id=1")
+	m := newSQLInjectionTesting(server.URL + "/?id=1")
 	m.SetThreshold(100 * time.Millisecond)
 
 	results, err := m.Execute(context.Background())
@@ -326,7 +326,7 @@ func TestSQLInjectionTesting_Execute_TimeBased_Unconfirmed(t *testing.T) {
 	}))
 	defer server.Close()
 
-	m := NewSQLInjectionTesting(server.URL + "/?id=1")
+	m := newSQLInjectionTesting(server.URL + "/?id=1")
 	m.SetThreshold(100 * time.Millisecond)
 
 	results, err := m.Execute(context.Background())
@@ -348,7 +348,7 @@ func TestSQLInjectionTesting_Execute_ErrorMarkerInBaseline_NoFalsePositive(t *te
 	}))
 	defer server.Close()
 
-	m := NewSQLInjectionTesting(server.URL + "/?id=1")
+	m := newSQLInjectionTesting(server.URL + "/?id=1")
 	results, err := m.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -362,7 +362,7 @@ func TestSQLInjectionTesting_Execute_ErrorMarkerInBaseline_NoFalsePositive(t *te
 func TestSQLInjectionTesting_Execute_TransportFailure_Inconclusive(t *testing.T) {
 	// Unreachable target: every baseline probe fails, so the run must emit an
 	// inconclusive row instead of a silently empty (clean-looking) result.
-	m := NewSQLInjectionTesting("http://127.0.0.1:1")
+	m := newSQLInjectionTesting("http://127.0.0.1:1")
 
 	results, err := m.Execute(context.Background())
 	if err != nil {
@@ -395,7 +395,7 @@ func TestSQLInjectionTesting_FormBodyKeepsOriginalFields(t *testing.T) {
 	}))
 	defer server.Close()
 
-	m := NewSQLInjectionTesting(server.URL + "/login")
+	m := newSQLInjectionTesting(server.URL + "/login")
 	m.OriginalBody = []byte("user=admin&password=secret&remember=yes")
 
 	parsedURL, err := url.Parse(m.Target)
@@ -449,7 +449,7 @@ func TestSQLInjectionTesting_Results(t *testing.T) {
 	}))
 	defer server.Close()
 
-	m := NewSQLInjectionTesting(server.URL + "/?id=1")
+	m := newSQLInjectionTesting(server.URL + "/?id=1")
 	results, err := m.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)

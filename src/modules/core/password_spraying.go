@@ -6,33 +6,29 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 )
 
-type PasswordSprayingResult = ProbeResult
 
-// PasswordSpraying executes the password_spraying security technique.
-type PasswordSpraying struct {
+// passwordSpraying executes the password_spraying security technique.
+type passwordSpraying struct {
 	BaseModule
-	Target          string
 	usernames       []string // payload-supplied; falls back to sprayUsernames
 	passwords       []string // payload-supplied; falls back to sprayPassword
-	results         []PasswordSprayingResult
+	results         []ProbeResult
 	lockoutDetected bool
 	aborted         bool
 }
 
-// NewPasswordSpraying creates a new instance.
-func NewPasswordSpraying(target string) *PasswordSpraying {
+// newPasswordSpraying creates a new instance.
+func newPasswordSpraying(target string) *passwordSpraying {
 	// Do not follow redirects: login flows signal success/failure via 302
 	// Location, and following them would hide the redirect target.
-	client := NewHTTPClientNoRedirect(10 * time.Second)
-	return &PasswordSpraying{
+	return &passwordSpraying{
 		BaseModule: BaseModule{
-			Client:     client,
+			Client:     newNoRedirectProbeClient(),
 			MaxThreads: 5,
+			Target:     EnsureHTTPPrefix(target),
 		},
-		Target: EnsureHTTPPrefix(target),
 	}
 }
 
@@ -107,7 +103,7 @@ type sprayBaseline struct {
 	statusCode  int
 }
 
-func (m *PasswordSpraying) getBaselineAuthBypass(ctx context.Context) (sprayBaseline, error) {
+func (m *passwordSpraying) getBaselineAuthBypass(ctx context.Context) (sprayBaseline, error) {
 	baseline := sprayBaseline{cookieNames: map[string]bool{}}
 	body := url.Values{"username": {"invalid_user_12345"}, "password": {"invalid_password_12345"}}.Encode()
 	req, err := http.NewRequestWithContext(ctx, "POST", m.Target, strings.NewReader(body))
@@ -186,14 +182,14 @@ func sprayBaselineLooksAuthed(statusCode int, body, location string, cookieNames
 	return successMarker && !isLikelyError
 }
 
-func (m *PasswordSpraying) Execute(ctx context.Context) ([]PasswordSprayingResult, error) {
-	m.results = make([]PasswordSprayingResult, 0)
+func (m *passwordSpraying) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 	m.lockoutDetected = false
 	m.aborted = false
 
 	baseline, err := m.getBaselineAuthBypass(ctx)
 	if err != nil {
-		m.results = append(m.results, PasswordSprayingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: "Baseline authentication probe failed: " + err.Error(),
@@ -245,11 +241,11 @@ func (m *PasswordSpraying) Execute(ctx context.Context) ([]PasswordSprayingResul
 	return m.results, nil
 }
 
-func (m *PasswordSpraying) appendLockoutInconclusive() {
+func (m *passwordSpraying) appendLockoutInconclusive() {
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
 	if m.lockoutDetected {
-		m.results = append(m.results, PasswordSprayingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: "Account lockout or rate limiting detected during spraying; remaining usernames skipped.",
@@ -272,7 +268,7 @@ func sameRedirectPath(a, b string) bool {
 	return "/"+strings.Trim(pa.Path, "/") == "/"+strings.Trim(pb.Path, "/")
 }
 
-func (m *PasswordSpraying) testCredentials(ctx context.Context, pair sprayPair, baseline sprayBaseline) {
+func (m *passwordSpraying) testCredentials(ctx context.Context, pair sprayPair, baseline sprayBaseline) {
 	body := url.Values{"username": {pair.username}, "password": {pair.password}}.Encode()
 	req, err := http.NewRequestWithContext(ctx, "POST", m.Target, strings.NewReader(body))
 	if err != nil {
@@ -395,7 +391,7 @@ func (m *PasswordSpraying) testCredentials(ctx context.Context, pair sprayPair, 
 	if success && !baseline.authBypass {
 		m.Mu.Lock()
 		m.RecordPoC(req, nil, "Successful login found via spraying: "+pair.username+" / "+pair.password)
-		m.results = append(m.results, PasswordSprayingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "vulnerable",
 			Detail: "Successful login found via spraying: " + pair.username + " / " + pair.password,
@@ -410,7 +406,7 @@ func init() {
 		target := PayloadString(payload, "url", "")
 		onLog(fmt.Sprintf("Starting PasswordSpraying on: %s", target))
 
-		tester := NewPasswordSpraying(target)
+		tester := newPasswordSpraying(target)
 		tester.usernames = sprayListPayload(payload, "usernames", maxSprayUsernames)
 		tester.passwords = sprayListPayload(payload, "passwords", maxSprayPasswords)
 

@@ -32,7 +32,7 @@ func TestSAMLAssertionTesting_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSAMLAssertionTesting("http://example.com")
+	module := newSAMLAssertionTesting("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -60,7 +60,7 @@ func TestSAMLAssertionTesting_Execute_InconclusiveWhenBaselineFails(t *testing.T
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSAMLAssertionTesting("http://example.com")
+	module := newSAMLAssertionTesting("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -85,7 +85,7 @@ func TestSAMLAssertionTesting_Execute_NoFindingWhenSPRejects(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSAMLAssertionTesting("http://example.com")
+	module := newSAMLAssertionTesting("http://example.com")
 	ctx := context.Background()
 	result, _ := module.Execute(ctx)
 	for _, r := range result {
@@ -119,7 +119,7 @@ func TestSAMLAssertionTesting_Execute_NegationPageNotAccepted(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSAMLAssertionTesting("http://example.com")
+	module := newSAMLAssertionTesting("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -159,7 +159,7 @@ func TestSAMLAssertionTesting_Execute_BaselineNotRejectedDowngrades(t *testing.T
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSAMLAssertionTesting("http://example.com")
+	module := newSAMLAssertionTesting("http://example.com")
 	// Keep the 302 visible instead of following it, so the probe response is
 	// judged with its redirect status.
 	module.Client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -204,7 +204,7 @@ func TestSAMLAssertionTesting_Execute_AllProbesFailed(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSAMLAssertionTesting("http://example.com")
+	module := newSAMLAssertionTesting("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -224,7 +224,7 @@ func TestSAMLAssertionTesting_Execute_AllProbesFailed(t *testing.T) {
 }
 
 func TestSAMLAssertionTesting__Execute_CanceledContext(t *testing.T) {
-	module := NewSAMLAssertionTesting("http://example.com")
+	module := newSAMLAssertionTesting("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -232,7 +232,7 @@ func TestSAMLAssertionTesting__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestSAMLAssertionTesting__Execute_InvalidURL(t *testing.T) {
-	module := NewSAMLAssertionTesting("http://invalid-url-:foo")
+	module := newSAMLAssertionTesting("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -250,7 +250,7 @@ func TestSAMLAssertionTesting__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSAMLAssertionTesting("http://example.com")
+	module := newSAMLAssertionTesting("http://example.com")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }

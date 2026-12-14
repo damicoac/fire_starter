@@ -54,7 +54,7 @@ func TestMassAssignmentInjection_Execute_CausalPersistenceConfirmed(t *testing.T
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewMassAssignmentInjection("http://example.com")
+	module := newMassAssignmentInjection("http://example.com")
 	module.SetThreads(1)
 
 	result, err := module.Execute(context.Background())
@@ -90,7 +90,7 @@ func TestMassAssignmentInjection_Execute_InconclusiveWhenEndpointEchoesUnknownFi
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewMassAssignmentInjection("http://example.com")
+	module := newMassAssignmentInjection("http://example.com")
 	module.SetThreads(1)
 
 	result, err := module.Execute(context.Background())
@@ -131,7 +131,7 @@ func TestMassAssignmentInjection_Execute_InconclusiveWhenVerificationNegatesPers
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewMassAssignmentInjection("http://example.com")
+	module := newMassAssignmentInjection("http://example.com")
 	module.SetThreads(1)
 
 	result, err := module.Execute(context.Background())
@@ -166,7 +166,7 @@ func TestMassAssignmentInjection_Execute_InconclusiveSummaryWhenNoAnomalousSigna
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewMassAssignmentInjection("http://example.com")
+	module := newMassAssignmentInjection("http://example.com")
 	module.SetThreads(1)
 
 	result, err := module.Execute(context.Background())
@@ -213,7 +213,7 @@ func TestMassAssignmentInjection_Execute_NoFindingWhenValidationRejectsPayload(t
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewMassAssignmentInjection("http://example.com")
+	module := newMassAssignmentInjection("http://example.com")
 	module.SetThreads(1)
 
 	result, err := module.Execute(context.Background())
@@ -261,7 +261,7 @@ func TestMassAssignmentInjection_Execute_NoFindingWhenPrivilegeInUnrelatedObject
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewMassAssignmentInjection("http://example.com")
+	module := newMassAssignmentInjection("http://example.com")
 	module.SetThreads(1)
 
 	result, err := module.Execute(context.Background())
@@ -288,7 +288,7 @@ func TestMassAssignmentInjection_Execute_InconclusiveWhenBaselineNot2xx(t *testi
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewMassAssignmentInjection("http://example.com")
+	module := newMassAssignmentInjection("http://example.com")
 	module.SetThreads(1)
 
 	result, err := module.Execute(context.Background())
@@ -301,7 +301,7 @@ func TestMassAssignmentInjection_Execute_InconclusiveWhenBaselineNot2xx(t *testi
 }
 
 func TestMassAssignmentInjection__Execute_CanceledContext(t *testing.T) {
-	module := NewMassAssignmentInjection("http://example.com")
+	module := newMassAssignmentInjection("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -309,7 +309,7 @@ func TestMassAssignmentInjection__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestMassAssignmentInjection__Execute_InvalidURL(t *testing.T) {
-	module := NewMassAssignmentInjection("http://invalid-url-:foo")
+	module := newMassAssignmentInjection("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -327,7 +327,7 @@ func TestMassAssignmentInjection__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewMassAssignmentInjection("http://example.com")
+	module := newMassAssignmentInjection("http://example.com")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -363,7 +363,7 @@ func TestMassAssignmentInjection_Execute_BodyReadErrorCountedAsProbeFailure(t *t
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewMassAssignmentInjection("http://example.com")
+	module := newMassAssignmentInjection("http://example.com")
 	module.SetThreads(1)
 
 	result, err := module.Execute(context.Background())

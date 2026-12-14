@@ -12,25 +12,19 @@ import (
 	"time"
 )
 
-type OpenRedirectResult = ProbeResult
-type OpenRedirect struct {
+type openRedirect struct {
 	BaseModule
-	Target  string
-	results []OpenRedirectResult
+	results []ProbeResult
 }
 
-func NewOpenRedirect(target string) *OpenRedirect {
-	return &OpenRedirect{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+func newOpenRedirect(target string) *openRedirect {
+	return &openRedirect{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
-func (m *OpenRedirect) Execute(ctx context.Context) ([]OpenRedirectResult, error) {
-	m.results = make([]OpenRedirectResult, 0)
+func (m *openRedirect) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 
 	endpoints := []string{
 		"/login?next=",
@@ -72,7 +66,7 @@ func (m *OpenRedirect) Execute(ctx context.Context) ([]OpenRedirectResult, error
 	// A run where every probe failed on transport errors must not look like a
 	// clean scan; surface an inconclusive summary instead.
 	if len(m.results) == 0 && probeSuccesses == 0 && probeFailures > 0 {
-		m.results = append(m.results, OpenRedirectResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: fmt.Sprintf("All %d redirect probes failed with transport errors; open-redirect status could not be determined.", probeFailures),
@@ -82,7 +76,7 @@ func (m *OpenRedirect) Execute(ctx context.Context) ([]OpenRedirectResult, error
 	return m.results, nil
 }
 
-func (m *OpenRedirect) testRedirect(ctx context.Context, base *url.URL, endpoint, payload string) error {
+func (m *openRedirect) testRedirect(ctx context.Context, base *url.URL, endpoint, payload string) error {
 	testURL := m.Target + endpoint + payload
 
 	req, err := http.NewRequestWithContext(ctx, "GET", testURL, nil)
@@ -105,7 +99,7 @@ func (m *OpenRedirect) testRedirect(ctx context.Context, base *url.URL, endpoint
 			detail := fmt.Sprintf("Open redirect to %s via %s", loc, testURL)
 			m.RecordPoC(req, nil, fmt.Sprintf("Open Redirect at: %s", testURL))
 			m.Mu.Lock()
-			m.results = append(m.results, OpenRedirectResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: "vulnerable",
 				Detail: detail,
@@ -191,5 +185,5 @@ func openRedirectCanonicalHost(host string) string {
 }
 
 func init() {
-	registerSimpleModule("open_redirect_testing", "OpenRedirect", NewOpenRedirect)
+	registerSimpleModule("open_redirect_testing", "OpenRedirect", newOpenRedirect)
 }

@@ -33,7 +33,7 @@ func TestOpenRedirect_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewOpenRedirect("http://example.com")
+	module := newOpenRedirect("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -105,7 +105,7 @@ func TestOpenRedirect_Execute_BackslashLocationFlagged(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewOpenRedirect("http://example.com")
+	module := newOpenRedirect("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -138,7 +138,7 @@ func TestOpenRedirect_Execute_DefaultPortLocationFlagged(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewOpenRedirect("http://example.com")
+	module := newOpenRedirect("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -154,7 +154,7 @@ func TestOpenRedirect_Execute_DefaultPortLocationFlagged(t *testing.T) {
 }
 
 func TestOpenRedirect_Execute_CanceledContext(t *testing.T) {
-	module := NewOpenRedirect("http://example.com")
+	module := newOpenRedirect("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -174,7 +174,7 @@ func TestOpenRedirect_Execute_NoVulnerability(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewOpenRedirect("http://example.com")
+	module := newOpenRedirect("http://example.com")
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	if len(res) > 0 {

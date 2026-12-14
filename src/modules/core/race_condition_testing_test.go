@@ -26,7 +26,7 @@ func TestRaceConditionTesting_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRaceConditionTesting("http://example.com")
+	module := newRaceConditionTesting("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -65,7 +65,7 @@ func TestRaceConditionTesting_Execute_VulnerableOnInconsistentEnforcement(t *tes
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRaceConditionTesting("http://example.com")
+	module := newRaceConditionTesting("http://example.com")
 
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -95,7 +95,7 @@ func TestRaceConditionTesting_Execute_NoFindingForRedirectMix(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRaceConditionTesting("http://example.com")
+	module := newRaceConditionTesting("http://example.com")
 
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -107,7 +107,7 @@ func TestRaceConditionTesting_Execute_NoFindingForRedirectMix(t *testing.T) {
 }
 
 func TestRaceConditionTesting__Execute_CanceledContext(t *testing.T) {
-	module := NewRaceConditionTesting("http://example.com")
+	module := newRaceConditionTesting("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -115,7 +115,7 @@ func TestRaceConditionTesting__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestRaceConditionTesting__Execute_InvalidURL(t *testing.T) {
-	module := NewRaceConditionTesting("http://invalid-url-:foo")
+	module := newRaceConditionTesting("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -133,7 +133,7 @@ func TestRaceConditionTesting__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRaceConditionTesting("http://example.com")
+	module := newRaceConditionTesting("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -157,7 +157,7 @@ func TestRaceConditionTesting_Execute_AllProbesErrored(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRaceConditionTesting("http://example.com")
+	module := newRaceConditionTesting("http://example.com")
 
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -196,7 +196,7 @@ func TestRaceConditionTesting_Execute_UnreproducedMixStaysInconclusive(t *testin
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRaceConditionTesting("http://example.com")
+	module := newRaceConditionTesting("http://example.com")
 
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -265,7 +265,7 @@ func TestRaceConditionTesting_Execute_PayloadSuppliedEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
 	}
-	rows, ok := result.([]RaceConditionTestingResult)
+	rows, ok := result.([]ProbeResult)
 	if !ok {
 		t.Fatalf("unexpected result type %T", result)
 	}
@@ -349,7 +349,7 @@ func TestRaceConditionTesting_Execute_CrawlFallbackFindsCouponForm(t *testing.T)
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
 	}
-	rows, ok := result.([]RaceConditionTestingResult)
+	rows, ok := result.([]ProbeResult)
 	if !ok {
 		t.Fatalf("unexpected result type %T", result)
 	}

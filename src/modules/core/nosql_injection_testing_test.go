@@ -45,7 +45,7 @@ func TestNosqlInjectionTesting_Execute_MongoErrorLeak_Inconclusive(t *testing.T)
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewNosqlInjectionTesting("http://example.com")
+	module := newNosqlInjectionTesting("http://example.com")
 	results, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -78,7 +78,7 @@ func TestNosqlInjectionTesting_Execute_BypassVersusRejectedBaseline(t *testing.T
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewNosqlInjectionTesting("http://example.com")
+	module := newNosqlInjectionTesting("http://example.com")
 	results, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -106,7 +106,7 @@ func TestNosqlInjectionTesting_Execute_TokenBaseline_NoFalsePositive(t *testing.
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewNosqlInjectionTesting("http://example.com")
+	module := newNosqlInjectionTesting("http://example.com")
 	results, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -120,7 +120,7 @@ func TestNosqlInjectionTesting_Execute_TokenBaseline_NoFalsePositive(t *testing.
 func TestNosqlInjectionTesting_Execute_BaselineFailure_Inconclusive(t *testing.T) {
 	// Unreachable target: the baseline probe fails, so the run must emit one
 	// inconclusive row instead of a silently empty (clean-looking) result.
-	module := NewNosqlInjectionTesting("http://127.0.0.1:1")
+	module := newNosqlInjectionTesting("http://127.0.0.1:1")
 	results, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -151,7 +151,7 @@ func TestNosqlInjectionTesting_Execute_IncidentalCookieNotBypassEvidence(t *test
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewNosqlInjectionTesting("http://example.com")
+	module := newNosqlInjectionTesting("http://example.com")
 	results, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -177,7 +177,7 @@ func TestNosqlInjectionTesting_Execute_SessionCookieIsBypassEvidence(t *testing.
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewNosqlInjectionTesting("http://example.com")
+	module := newNosqlInjectionTesting("http://example.com")
 	results, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -195,7 +195,7 @@ func TestNosqlInjectionTesting_Execute_SessionCookieIsBypassEvidence(t *testing.
 }
 
 func TestNosqlInjectionTesting__Execute_CanceledContext(t *testing.T) {
-	module := NewNosqlInjectionTesting("http://example.com")
+	module := newNosqlInjectionTesting("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -211,7 +211,7 @@ func TestNosqlInjectionTesting__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewNosqlInjectionTesting("http://example.com")
+	module := newNosqlInjectionTesting("http://example.com")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }

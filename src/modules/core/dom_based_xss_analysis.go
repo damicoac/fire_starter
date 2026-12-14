@@ -7,11 +7,10 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
 )
 
-// DOMBasedXSSAnalysisResult holds the result of the DOMBasedXSSAnalysis module execution.
-type DOMBasedXSSAnalysisResult struct {
+// domBasedXSSAnalysisResult holds the result of the domBasedXSSAnalysis module execution.
+type domBasedXSSAnalysisResult struct {
 	Target    string `json:"target"`
 	ScriptURL string `json:"script_url"`
 	Line      int    `json:"line"`
@@ -22,23 +21,17 @@ type DOMBasedXSSAnalysisResult struct {
 	Detail    string `json:"detail,omitempty"`
 }
 
-// DOMBasedXSSAnalysis executes the dom_based_xss_analysis security technique.
+// domBasedXSSAnalysis executes the dom_based_xss_analysis security technique.
 // Description: fuzz client-side JavaScript for 'sinks' that process data from controllable 'sources' like the URL fragment
-type DOMBasedXSSAnalysis struct {
+type domBasedXSSAnalysis struct {
 	BaseModule
-	Target  string
-	results []DOMBasedXSSAnalysisResult
+	results []domBasedXSSAnalysisResult
 }
 
-// NewDOMBasedXSSAnalysis creates a new instance of DOMBasedXSSAnalysis.
-func NewDOMBasedXSSAnalysis(target string) *DOMBasedXSSAnalysis {
-	target = EnsureHTTPPrefix(target)
-	return &DOMBasedXSSAnalysis{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: target, // Reasonable default concurrency
+// newDOMBasedXSSAnalysis creates a new instance of domBasedXSSAnalysis.
+func newDOMBasedXSSAnalysis(target string) *domBasedXSSAnalysis {
+	return &domBasedXSSAnalysis{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -59,9 +52,9 @@ var (
 const domXSSSinkSourceWindow = 200
 
 // Execute performs the module's core tasks concurrently.
-func (m *DOMBasedXSSAnalysis) Execute(ctx context.Context) ([]DOMBasedXSSAnalysisResult, error) {
+func (m *domBasedXSSAnalysis) Execute(ctx context.Context) ([]domBasedXSSAnalysisResult, error) {
 	m.Mu.Lock()
-	m.results = make([]DOMBasedXSSAnalysisResult, 0)
+	m.results = make([]domBasedXSSAnalysisResult, 0)
 	m.Mu.Unlock()
 
 	// Step 1: Fetch the target page to find scripts
@@ -134,7 +127,7 @@ func (m *DOMBasedXSSAnalysis) Execute(ctx context.Context) ([]DOMBasedXSSAnalysi
 	return m.results, nil
 }
 
-func (m *DOMBasedXSSAnalysis) fetchAndAnalyzeScript(ctx context.Context, scriptURL string) {
+func (m *domBasedXSSAnalysis) fetchAndAnalyzeScript(ctx context.Context, scriptURL string) {
 	req, err := http.NewRequestWithContext(ctx, "GET", scriptURL, nil)
 	if err != nil {
 		m.addInconclusive(scriptURL, fmt.Sprintf("Script request could not be built for %s: %v", scriptURL, err))
@@ -165,7 +158,7 @@ func (m *DOMBasedXSSAnalysis) fetchAndAnalyzeScript(ctx context.Context, scriptU
 // analyzeHTML extracts inline <script> blocks from HTML content and analyzes
 // each as JavaScript. Prose outside script blocks is never matched, which
 // removes the false positives the earlier page-wide regex pass produced.
-func (m *DOMBasedXSSAnalysis) analyzeHTML(sourceURL, content string, baseLine int) {
+func (m *domBasedXSSAnalysis) analyzeHTML(sourceURL, content string, baseLine int) {
 	for _, loc := range scriptBlockRegex.FindAllStringSubmatchIndex(content, -1) {
 		lineOffset := baseLine + strings.Count(content[:loc[2]], "\n")
 		m.analyzeJS(sourceURL, content[loc[2]:loc[3]], lineOffset)
@@ -176,7 +169,7 @@ func (m *DOMBasedXSSAnalysis) analyzeHTML(sourceURL, content string, baseLine in
 // within a bounded character window. Comments and string literals are stripped
 // first (positions are preserved), and sinks must appear in call or
 // assignment syntax.
-func (m *DOMBasedXSSAnalysis) analyzeJS(sourceURL, content string, baseLine int) {
+func (m *domBasedXSSAnalysis) analyzeJS(sourceURL, content string, baseLine int) {
 	stripped := stripJSCommentsAndStrings(content)
 	lines := strings.Split(stripped, "\n")
 	for i, line := range lines {
@@ -307,11 +300,11 @@ func stripJSCommentsAndStrings(content string) string {
 }
 
 // addFinding records a confirmed DOM source/sink pair.
-func (m *DOMBasedXSSAnalysis) addFinding(sourceURL string, line int, match, sink, source string) {
+func (m *domBasedXSSAnalysis) addFinding(sourceURL string, line int, match, sink, source string) {
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
 	detail := fmt.Sprintf("DOM sink %s consumes controllable source %s at %s line %d", sink, source, sourceURL, line)
-	m.results = append(m.results, DOMBasedXSSAnalysisResult{
+	m.results = append(m.results, domBasedXSSAnalysisResult{
 		Target:    m.Target,
 		ScriptURL: sourceURL,
 		Line:      line,
@@ -325,7 +318,7 @@ func (m *DOMBasedXSSAnalysis) addFinding(sourceURL string, line int, match, sink
 
 // addInconclusive records an inconclusive row for a fetch failure
 // (deduplicated by detail so repeated failures do not flood the report).
-func (m *DOMBasedXSSAnalysis) addInconclusive(scriptURL, detail string) {
+func (m *domBasedXSSAnalysis) addInconclusive(scriptURL, detail string) {
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
 	for _, r := range m.results {
@@ -333,7 +326,7 @@ func (m *DOMBasedXSSAnalysis) addInconclusive(scriptURL, detail string) {
 			return
 		}
 	}
-	m.results = append(m.results, DOMBasedXSSAnalysisResult{
+	m.results = append(m.results, domBasedXSSAnalysisResult{
 		Target:    m.Target,
 		ScriptURL: scriptURL,
 		Status:    statusFromEvidence(EvidenceWeak, false),
@@ -342,5 +335,5 @@ func (m *DOMBasedXSSAnalysis) addInconclusive(scriptURL, detail string) {
 }
 
 func init() {
-	registerSimpleModule("dom_based_xss_analysis", "DOMBasedXSSAnalysis", NewDOMBasedXSSAnalysis)
+	registerSimpleModule("dom_based_xss_analysis", "DOMBasedXSSAnalysis", newDOMBasedXSSAnalysis)
 }

@@ -13,11 +13,9 @@ import (
 	"time"
 )
 
-type WebSocketProbingResult = ProbeResult
-type WebSocketProbing struct {
+type webSocketProbing struct {
 	BaseModule
-	Target  string
-	results []WebSocketProbingResult
+	results []ProbeResult
 
 	// http11Client is a dedicated HTTP/1.1-only client: HTTP/2 transports
 	// reject the Connection/Upgrade headers a WebSocket handshake requires,
@@ -29,13 +27,9 @@ type WebSocketProbing struct {
 	probeErrCount int
 }
 
-func NewWebSocketProbing(target string) *WebSocketProbing {
-	m := &WebSocketProbing{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+func newWebSocketProbing(target string) *webSocketProbing {
+	m := &webSocketProbing{
+		BaseModule: newProbeBase(5, target),
 	}
 	m.http11Client = &http.Client{
 		Timeout:   10 * time.Second,
@@ -88,10 +82,10 @@ const (
 //     paths; foreign-host URLs are probed as absolute upgrade targets since
 //     the target itself references them).
 //
-// Offline-testable: the crawl uses the WebCrawler seam and body fetches go
+// Offline-testable: the crawl uses the webCrawler seam and body fetches go
 // through the module's own http11Client, so both httptest servers and the
 // package mock transport drive it.
-func (m *WebSocketProbing) discoverEndpoints(ctx context.Context) []string {
+func (m *webSocketProbing) discoverEndpoints(ctx context.Context) []string {
 	guesses := []string{"/ws", "/socket.io/", "/chat", "/stream"}
 
 	// Parse the target once; the same-host check and path splicing below
@@ -118,7 +112,7 @@ func (m *WebSocketProbing) discoverEndpoints(ctx context.Context) []string {
 		addEndpoint(g)
 	}
 
-	crawler := NewWebCrawler(m.Target, nil, wsDiscoveryCrawlDepth)
+	crawler := newWebCrawler(m.Target, nil, wsDiscoveryCrawlDepth)
 	crawler.MaxThreads = m.MaxThreads
 	crawler.SetCookies(m.BaseModule.GetCookies())
 	urls, err := crawler.Crawl(ctx)
@@ -202,7 +196,7 @@ func (m *WebSocketProbing) discoverEndpoints(ctx context.Context) []string {
 // minePageForWS fetches one page and extracts ws:// / wss:// URLs from its
 // body. Same-host URLs are added as endpoint paths; foreign-host URLs are
 // returned so the caller can probe them absolutely.
-func (m *WebSocketProbing) minePageForWS(ctx context.Context, pageURL string, sameHost func(string) bool, addEndpoint func(string)) []string {
+func (m *webSocketProbing) minePageForWS(ctx context.Context, pageURL string, sameHost func(string) bool, addEndpoint func(string)) []string {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
 		return nil
@@ -235,8 +229,8 @@ func (m *WebSocketProbing) minePageForWS(ctx context.Context, pageURL string, sa
 	return foreign
 }
 
-func (m *WebSocketProbing) Execute(ctx context.Context) ([]WebSocketProbingResult, error) {
-	m.results = make([]WebSocketProbingResult, 0)
+func (m *webSocketProbing) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 	m.Mu.Lock()
 	m.probeCount = 0
 	m.probeErrCount = 0
@@ -254,20 +248,20 @@ func (m *WebSocketProbing) Execute(ctx context.Context) ([]WebSocketProbingResul
 	m.Mu.Lock()
 	if len(m.results) == 0 && ctx.Err() == nil {
 		if m.probeErrCount > 0 {
-			m.results = append(m.results, WebSocketProbingResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: "inconclusive",
 				Detail: fmt.Sprintf("%d of %d WebSocket probes failed; endpoints could not be fully evaluated.", m.probeErrCount, m.probeCount),
 			})
 		} else if m.probeCount > 0 {
-			m.results = append(m.results, WebSocketProbingResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: "secure",
 				Detail: "All WebSocket endpoints rejected the spoofed-Origin handshake.",
 			})
 		}
 	}
-	res := make([]WebSocketProbingResult, len(m.results))
+	res := make([]ProbeResult, len(m.results))
 	copy(res, m.results)
 	m.Mu.Unlock()
 	return res, nil
@@ -277,7 +271,7 @@ func (m *WebSocketProbing) Execute(ctx context.Context) ([]WebSocketProbingResul
 // client. An empty origin omits the Origin header (control probe). With
 // useCookies the module's harvested session cookies are attached to the
 // handshake — the attach point for the authed CSWSH variant.
-func (m *WebSocketProbing) wsUpgradeRequest(ctx context.Context, httpURL, origin string, useCookies bool) (*http.Response, error) {
+func (m *webSocketProbing) wsUpgradeRequest(ctx context.Context, httpURL, origin string, useCookies bool) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", httpURL, nil)
 	if err != nil {
 		return nil, err
@@ -307,7 +301,7 @@ func (m *WebSocketProbing) wsUpgradeRequest(ctx context.Context, httpURL, origin
 //     spoofed-Origin handshake is cookie-backed CSWSH. The no-Origin control
 //     still runs and its verdict takes precedence (never deleted), so an
 //     endpoint that rejects no-Origin entirely confirms via the original path.
-func (m *WebSocketProbing) testWebSocket(ctx context.Context, endpoint string) {
+func (m *webSocketProbing) testWebSocket(ctx context.Context, endpoint string) {
 	httpURL := m.Target + endpoint
 	if strings.HasPrefix(endpoint, "ws://") || strings.HasPrefix(endpoint, "wss://") {
 		httpURL = endpoint
@@ -338,7 +332,7 @@ func (m *WebSocketProbing) testWebSocket(ctx context.Context, endpoint string) {
 	controlResp, err := m.wsUpgradeRequest(ctx, httpURL, "", hasCookies)
 	if err != nil {
 		m.Mu.Lock()
-		m.results = append(m.results, WebSocketProbingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: fmt.Sprintf("WebSocket endpoint accepted spoofed Origin at %s, but the no-Origin control request failed: %v", httpURL, err),
@@ -361,7 +355,7 @@ func (m *WebSocketProbing) testWebSocket(ctx context.Context, endpoint string) {
 				if unauthResp.StatusCode != http.StatusSwitchingProtocols {
 					m.Mu.Lock()
 					m.RecordPoC(probeResp.Request, nil, fmt.Sprintf("CSWSH Vulnerability (authenticated session; spoofed-Origin upgrade succeeds with cookies while the unauthenticated probe is rejected) at: %s", httpURL))
-					m.results = append(m.results, WebSocketProbingResult{
+					m.results = append(m.results, ProbeResult{
 						Target: m.Target,
 						Status: "vulnerable",
 						Detail: fmt.Sprintf("Authenticated WebSocket endpoint accepted a spoofed-Origin upgrade with the harvested session while the same probe without cookies was rejected: %s", httpURL),
@@ -371,7 +365,7 @@ func (m *WebSocketProbing) testWebSocket(ctx context.Context, endpoint string) {
 				}
 			}
 			m.Mu.Lock()
-			m.results = append(m.results, WebSocketProbingResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: "inconclusive",
 				Detail: fmt.Sprintf("WebSocket endpoint at %s accepts upgrades regardless of Origin; the session is not required, so cross-Site WebSocket Hijacking impact could not be confirmed.", httpURL),
@@ -380,7 +374,7 @@ func (m *WebSocketProbing) testWebSocket(ctx context.Context, endpoint string) {
 			return
 		}
 		m.Mu.Lock()
-		m.results = append(m.results, WebSocketProbingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: fmt.Sprintf("WebSocket endpoint at %s accepts upgrades regardless of Origin; module holds no session credentials, so cross-Site WebSocket Hijacking impact could not be confirmed.", httpURL),
@@ -391,7 +385,7 @@ func (m *WebSocketProbing) testWebSocket(ctx context.Context, endpoint string) {
 
 	m.Mu.Lock()
 	m.RecordPoC(probeResp.Request, nil, fmt.Sprintf("CSWSH Vulnerability (Accepts spoofed Origin, rejects no-Origin control) at: %s", httpURL))
-	m.results = append(m.results, WebSocketProbingResult{
+	m.results = append(m.results, ProbeResult{
 		Target: m.Target,
 		Status: "vulnerable",
 		Detail: fmt.Sprintf("WebSocket endpoint accepted connection with spoofed Origin while rejecting the no-Origin control: %s", httpURL),
@@ -400,5 +394,5 @@ func (m *WebSocketProbing) testWebSocket(ctx context.Context, endpoint string) {
 }
 
 func init() {
-	registerSimpleModule("websocket_vulnerability_probing", "WebSocketProbing", NewWebSocketProbing)
+	registerSimpleModule("websocket_vulnerability_probing", "WebSocketProbing", newWebSocketProbing)
 }

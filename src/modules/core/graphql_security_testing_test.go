@@ -23,7 +23,7 @@ func TestGraphQLSecurityTesting_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewGraphQLSecurityTesting("http://example.com")
+	module := newGraphQLSecurityTesting("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -49,7 +49,7 @@ func TestGraphQLSecurityTesting_Execute_IntrospectionEnabled(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewGraphQLSecurityTesting("http://example.com")
+	module := newGraphQLSecurityTesting("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -78,7 +78,7 @@ func TestGraphQLSecurityTesting_Execute_IntrospectionDisabledErrorBody(t *testin
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewGraphQLSecurityTesting("http://example.com")
+	module := newGraphQLSecurityTesting("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -98,7 +98,7 @@ func TestGraphQLSecurityTesting_Execute_AllProbesFailed(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	ts.Close()
 
-	module := NewGraphQLSecurityTesting(ts.URL)
+	module := newGraphQLSecurityTesting(ts.URL)
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -115,7 +115,7 @@ func TestGraphQLSecurityTesting_Execute_AllProbesFailed(t *testing.T) {
 }
 
 func TestGraphQLSecurityTesting_Execute_CanceledContext(t *testing.T) {
-	module := NewGraphQLSecurityTesting("http://example.com")
+	module := newGraphQLSecurityTesting("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -123,7 +123,7 @@ func TestGraphQLSecurityTesting_Execute_CanceledContext(t *testing.T) {
 }
 
 func TestGraphQLSecurityTesting_Execute_InvalidURL(t *testing.T) {
-	module := NewGraphQLSecurityTesting("http://invalid-url-:foo")
+	module := newGraphQLSecurityTesting("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -141,7 +141,7 @@ func TestGraphQLSecurityTesting_Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewGraphQLSecurityTesting("http://example.com")
+	module := newGraphQLSecurityTesting("http://example.com")
 	ctx := context.Background()
 	result, _ := module.Execute(ctx)
 	for _, r := range result {
@@ -164,7 +164,7 @@ func TestGraphQLSecurityTesting_Execute_AdvancedBatching(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewGraphQLSecurityTesting("http://example.com")
+	module := newGraphQLSecurityTesting("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -202,7 +202,7 @@ func TestGraphQLSecurityTesting_Execute_BatchingWithEmptyErrorArrays(t *testing.
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewGraphQLSecurityTesting("http://example.com")
+	module := newGraphQLSecurityTesting("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -236,7 +236,7 @@ func TestGraphQLSecurityTesting_Execute_AliasData(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewGraphQLSecurityTesting("http://example.com")
+	module := newGraphQLSecurityTesting("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -266,7 +266,7 @@ func TestGraphQLSecurityTesting_Execute_RejectionError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewGraphQLSecurityTesting("http://example.com")
+	module := newGraphQLSecurityTesting("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -290,7 +290,7 @@ func TestGraphQLSecurityTesting_Execute_AdvancedAllProbesFailed(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	ts.Close()
 
-	module := NewGraphQLSecurityTesting(ts.URL)
+	module := newGraphQLSecurityTesting(ts.URL)
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -306,7 +306,7 @@ func TestGraphQLSecurityTesting_Execute_AdvancedAllProbesFailed(t *testing.T) {
 }
 
 func TestGraphQLSecurityTesting_Execute_AdvancedCanceledContext(t *testing.T) {
-	module := NewGraphQLSecurityTesting("http://example.com")
+	module := newGraphQLSecurityTesting("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -326,7 +326,7 @@ func TestGraphQLSecurityTesting_Execute_AdvancedNoVulnerability(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewGraphQLSecurityTesting("http://example.com")
+	module := newGraphQLSecurityTesting("http://example.com")
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	if len(res) > 0 {
@@ -350,7 +350,7 @@ func TestGraphQLSecurityTesting_Execute_BatchingWithoutTypenames(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewGraphQLSecurityTesting("http://example.com")
+	module := newGraphQLSecurityTesting("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {

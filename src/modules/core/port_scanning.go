@@ -16,34 +16,32 @@ import (
 	"github.com/charmbracelet/log"
 )
 
-type PortScanningResult = ProbeResult
 
-// PortScanning executes the port_scanning security technique.
-type PortScanning struct {
+// portScanning executes the port_scanning security technique.
+type portScanning struct {
 	BaseModule
-	Target  string
-	results []PortScanningResult
+	results []ProbeResult
 	// scanPorts is the resolved port list from the scan_mode payload key
 	// (empty = default common ports), and scanDialTimeout its optional
 	// per-socket dial deadline override.
 	scanPorts       []int
 	scanDialTimeout time.Duration
-	// scan is an optional test hook replacing the default PortScanner run.
+	// scan is an optional test hook replacing the default portScanner run.
 	scan func(ctx context.Context) ([]portResult, error)
 }
 
-// NewPortScanning creates a new instance.
-func NewPortScanning(target string) *PortScanning {
-	return &PortScanning{
+// newPortScanning creates a new instance.
+func newPortScanning(target string) *portScanning {
+	return &portScanning{
 		BaseModule: BaseModule{
 			MaxThreads: 5,
+			Target:     target,
 		},
-		Target: target,
 	}
 }
 
-func (m *PortScanning) Execute(ctx context.Context) ([]PortScanningResult, error) {
-	m.results = make([]PortScanningResult, 0)
+func (m *portScanning) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 
 	targetHost := ExtractTargetHost(m.Target)
 
@@ -52,7 +50,7 @@ func (m *PortScanning) Execute(ctx context.Context) ([]PortScanningResult, error
 	if m.scan != nil {
 		portResults, err = m.scan(ctx)
 	} else {
-		scanner := NewPortScanner(targetHost, m.scanPorts)
+		scanner := newPortScanner(targetHost, m.scanPorts)
 		scanner.SetThreads(m.MaxThreads)
 		if m.scanDialTimeout > 0 {
 			scanner.Timeout = m.scanDialTimeout
@@ -60,7 +58,7 @@ func (m *PortScanning) Execute(ctx context.Context) ([]PortScanningResult, error
 		if len(m.scanPorts) > 0 {
 			portResults, err = scanner.Scan(ctx)
 		} else {
-			// Use the existing PortScanner component and scan top common ports.
+			// Use the existing portScanner component and scan top common ports.
 			portResults, err = scanner.ScanCommonPorts(ctx)
 		}
 	}
@@ -77,7 +75,7 @@ func (m *PortScanning) Execute(ctx context.Context) ([]PortScanningResult, error
 			if pr.Service != "" {
 				detail = fmt.Sprintf("Port %d is open. Service: %s. Banner: %s", pr.Port, pr.Service, pr.Banner)
 			}
-			m.results = append(m.results, PortScanningResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: statusFromEvidence(EvidenceWeak, false),
 				Detail: detail,
@@ -95,13 +93,13 @@ func (m *PortScanning) Execute(ctx context.Context) ([]PortScanningResult, error
 			// A clean "all closed" verdict requires every scanned port to have
 			// been definitively refused; any dial failure leaves those ports
 			// unverified, so the run stays inconclusive.
-			m.results = append(m.results, PortScanningResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: statusFromEvidence(EvidenceConfirmed, true),
 				Detail: "Target host was reachable and all scanned common ports are closed.",
 			})
 		default:
-			m.results = append(m.results, PortScanningResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: statusFromEvidence(EvidenceWeak, false),
 				Detail: fmt.Sprintf("Port scan could not verify all common ports on %s: %d closed, %d of %d dial attempts errored (filtered); unverified ports need a reachable-network re-scan.", targetHost, closedCount, dialFailures, len(portResults)),
@@ -118,7 +116,7 @@ func init() {
 		target := PayloadString(payload, "url", "")
 		onLog(fmt.Sprintf("Starting PortScanning on: %s", target))
 
-		tester := NewPortScanning(target)
+		tester := newPortScanning(target)
 
 		// scan_mode selects the port list ("common" by default, "top100",
 		// "full", or "custom" driven by the ports payload key); absent or
@@ -136,8 +134,8 @@ func init() {
 	})
 }
 
-// PortScanner performs TCP port scanning on a target host
-type PortScanner struct {
+// portScanner performs TCP port scanning on a target host
+type portScanner struct {
 	Target  string
 	Ports   []int
 	Timeout time.Duration
@@ -153,9 +151,9 @@ type portResult struct {
 	Service string `json:"service,omitempty"`
 }
 
-// NewPortScanner creates a new port scanner instance
-func NewPortScanner(target string, ports []int) *PortScanner {
-	return &PortScanner{
+// newPortScanner creates a new port scanner instance
+func newPortScanner(target string, ports []int) *portScanner {
+	return &portScanner{
 		Target:  target,
 		Ports:   ports,
 		Timeout: 2 * time.Second,
@@ -165,7 +163,7 @@ func NewPortScanner(target string, ports []int) *PortScanner {
 }
 
 // SetThreads sets the number of concurrent scanning threads (default: 100)
-func (ps *PortScanner) SetThreads(count int) {
+func (ps *portScanner) SetThreads(count int) {
 	if count < 1 {
 		count = 1
 	}
@@ -173,7 +171,7 @@ func (ps *PortScanner) SetThreads(count int) {
 }
 
 // Scan performs the port scan and returns results
-func (ps *PortScanner) Scan(ctx context.Context) ([]portResult, error) {
+func (ps *portScanner) Scan(ctx context.Context) ([]portResult, error) {
 	var wg sync.WaitGroup
 	jobs := make(chan int, len(ps.Ports))
 
@@ -217,7 +215,7 @@ func (ps *PortScanner) Scan(ctx context.Context) ([]portResult, error) {
 }
 
 // scanPort performs a TCP connect scan on a single port
-func (ps *PortScanner) scanPort(ctx context.Context, port int) portResult {
+func (ps *portScanner) scanPort(ctx context.Context, port int) portResult {
 	addr := net.JoinHostPort(ps.Target, fmt.Sprintf("%d", port))
 
 	if ctx.Err() != nil {
@@ -259,7 +257,7 @@ func (ps *PortScanner) scanPort(ctx context.Context, port int) portResult {
 }
 
 // sortAndReturnResults sorts results by port number and returns them as a slice
-func (ps *PortScanner) sortAndReturnResults() []portResult {
+func (ps *portScanner) sortAndReturnResults() []portResult {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 
@@ -278,7 +276,7 @@ func (ps *PortScanner) sortAndReturnResults() []portResult {
 }
 
 // ScanCommonPorts scans a minimal set of highly common web and remote administration ports
-func (ps *PortScanner) ScanCommonPorts(ctx context.Context) ([]portResult, error) {
+func (ps *portScanner) ScanCommonPorts(ctx context.Context) ([]portResult, error) {
 	ps.Ports = append([]int(nil), commonScanPorts...)
 	return ps.Scan(ctx)
 }

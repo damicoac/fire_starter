@@ -21,7 +21,7 @@ func TestSessionFixationTesting_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSessionFixationTesting("http://example.com")
+	module := newSessionFixationTesting("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -54,7 +54,7 @@ func TestSessionFixationTesting_Execute_NoVulnerableOnFailedLogin(t *testing.T) 
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSessionFixationTesting("http://example.com")
+	module := newSessionFixationTesting("http://example.com")
 	ctx := context.Background()
 	result, _ := module.Execute(ctx)
 	for _, r := range result {
@@ -77,7 +77,7 @@ func TestSessionFixationTesting_Execute_DetectsUnrotatedSessionOnSuccess(t *test
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSessionFixationTesting("http://example.com")
+	module := newSessionFixationTesting("http://example.com")
 	ctx := context.Background()
 	result, _ := module.Execute(ctx)
 	found := false
@@ -107,7 +107,7 @@ func TestSessionFixationTesting_Execute_RotationCookieOn302HopIsVisible(t *testi
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSessionFixationTesting("http://example.com")
+	module := newSessionFixationTesting("http://example.com")
 	ctx := context.Background()
 	result, _ := module.Execute(ctx)
 	for _, r := range result {
@@ -134,7 +134,7 @@ func TestSessionFixationTesting_Execute_NavWordsWithoutSetCookieNotVulnerable(t 
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSessionFixationTesting("http://example.com")
+	module := newSessionFixationTesting("http://example.com")
 	ctx := context.Background()
 	result, _ := module.Execute(ctx)
 	for _, r := range result {
@@ -174,7 +174,7 @@ func TestSessionFixationTesting_Execute_NoFollowupAuthDowngrades(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSessionFixationTesting("http://example.com")
+	module := newSessionFixationTesting("http://example.com")
 	ctx := context.Background()
 	result, _ := module.Execute(ctx)
 	for _, r := range result {
@@ -188,7 +188,7 @@ func TestSessionFixationTesting_Execute_NoFollowupAuthDowngrades(t *testing.T) {
 }
 
 func TestSessionFixationTesting__Execute_CanceledContext(t *testing.T) {
-	module := NewSessionFixationTesting("http://example.com")
+	module := newSessionFixationTesting("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -196,7 +196,7 @@ func TestSessionFixationTesting__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestSessionFixationTesting__Execute_InvalidURL(t *testing.T) {
-	module := NewSessionFixationTesting("http://invalid-url-:foo")
+	module := newSessionFixationTesting("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -214,7 +214,7 @@ func TestSessionFixationTesting__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSessionFixationTesting("http://example.com")
+	module := newSessionFixationTesting("http://example.com")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }

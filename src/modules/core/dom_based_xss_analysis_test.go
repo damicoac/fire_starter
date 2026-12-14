@@ -21,7 +21,7 @@ func TestDOMBasedXSSAnalysis_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewDOMBasedXSSAnalysis("http://example.com")
+	module := newDOMBasedXSSAnalysis("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -56,7 +56,7 @@ func TestDOMBasedXSSAnalysis__Execute_Benign(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewDOMBasedXSSAnalysis("http://example.com")
+	module := newDOMBasedXSSAnalysis("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -89,7 +89,7 @@ func TestDOMBasedXSSAnalysis__Execute_ScriptFetchFailure(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewDOMBasedXSSAnalysis("http://example.com")
+	module := newDOMBasedXSSAnalysis("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -109,7 +109,7 @@ func TestDOMBasedXSSAnalysis__Execute_ScriptFetchFailure(t *testing.T) {
 }
 
 func TestDOMBasedXSSAnalysis__Execute_CanceledContext(t *testing.T) {
-	module := NewDOMBasedXSSAnalysis("http://example.com")
+	module := newDOMBasedXSSAnalysis("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -117,7 +117,7 @@ func TestDOMBasedXSSAnalysis__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestDOMBasedXSSAnalysis__Execute_InvalidURL(t *testing.T) {
-	module := NewDOMBasedXSSAnalysis("http://invalid-url-:foo")
+	module := newDOMBasedXSSAnalysis("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -135,7 +135,7 @@ func TestDOMBasedXSSAnalysis__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewDOMBasedXSSAnalysis("http://example.com")
+	module := newDOMBasedXSSAnalysis("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {

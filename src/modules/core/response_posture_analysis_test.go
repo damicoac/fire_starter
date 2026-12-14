@@ -41,7 +41,7 @@ func TestResponsePosture_Execute_MissingHeadersInformational(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewResponsePostureAnalysis("http://example.com")
+	module := newResponsePostureAnalysis("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -62,7 +62,7 @@ func TestResponsePosture_Execute_MissingHeadersInformational(t *testing.T) {
 }
 
 func TestResponsePosture_Execute_CanceledContext(t *testing.T) {
-	module := NewResponsePostureAnalysis("http://example.com")
+	module := newResponsePostureAnalysis("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -86,7 +86,7 @@ func TestResponsePosture_Execute_CompliantHeadersSecure(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewResponsePostureAnalysis("http://example.com")
+	module := newResponsePostureAnalysis("http://example.com")
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	found := false
@@ -118,7 +118,7 @@ func TestResponsePosture_Execute_Twice_IdenticalResults(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewResponsePostureAnalysis("http://example.com")
+	module := newResponsePostureAnalysis("http://example.com")
 	ctx := context.Background()
 
 	first, err := module.Execute(ctx)
@@ -155,7 +155,7 @@ func TestResponsePosture_Execute_CompliantAfterFindings(t *testing.T) {
 	cleanupMissing := SetMockTransport(missing)
 	defer cleanupMissing()
 
-	module := NewResponsePostureAnalysis("http://example.com")
+	module := newResponsePostureAnalysis("http://example.com")
 	ctx := context.Background()
 
 	first, err := module.Execute(ctx)
@@ -220,7 +220,7 @@ func TestResponsePosture_Execute_404(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewResponsePostureAnalysis("http://example.com/dump.sql")
+	module := newResponsePostureAnalysis("http://example.com/dump.sql")
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	if len(res) != 1 {
@@ -240,7 +240,7 @@ func TestResponsePosture_Execute_ProbeError(t *testing.T) {
 	restore := SetDefaultTransport(custom)
 	defer restore()
 
-	module := NewResponsePostureAnalysis("http://example.com")
+	module := newResponsePostureAnalysis("http://example.com")
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	if len(res) != 1 {
@@ -266,7 +266,7 @@ func TestResponsePosture_Execute_JSON_NoHeaderGaps(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewResponsePostureAnalysis("http://example.com/api/v1")
+	module := newResponsePostureAnalysis("http://example.com/api/v1")
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	// CSP is only judged on HTML responses and HSTS only on https origins,
@@ -338,7 +338,7 @@ func TestResponsePosture_Execute_LowEntropySessionCookie(t *testing.T) {
 	cleanup := SetMockTransport(cookieTransport("sessionid=1000000000000000; Path=/"))
 	defer cleanup()
 
-	module := NewResponsePostureAnalysis("http://example.com")
+	module := newResponsePostureAnalysis("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -364,7 +364,7 @@ func TestResponsePosture_Execute_BenignCookiesSecure(t *testing.T) {
 	))
 	defer cleanup()
 
-	module := NewResponsePostureAnalysis("http://example.com")
+	module := newResponsePostureAnalysis("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -388,7 +388,7 @@ func TestResponsePosture_Execute_NoCookiesInconclusive(t *testing.T) {
 	cleanup := SetMockTransport(cookieTransport())
 	defer cleanup()
 
-	module := NewResponsePostureAnalysis("http://example.com")
+	module := newResponsePostureAnalysis("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -406,7 +406,7 @@ func TestResponsePosture_Execute_NoCookiesInconclusive(t *testing.T) {
 }
 
 func TestResponsePosture_Execute_CanceledContextEntropy(t *testing.T) {
-	module := NewResponsePostureAnalysis("http://example.com")
+	module := newResponsePostureAnalysis("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -414,7 +414,7 @@ func TestResponsePosture_Execute_CanceledContextEntropy(t *testing.T) {
 }
 
 func TestResponsePosture_Execute_InvalidURL(t *testing.T) {
-	module := NewResponsePostureAnalysis("http://invalid-url-:foo")
+	module := newResponsePostureAnalysis("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -432,7 +432,7 @@ func TestResponsePosture_Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewResponsePostureAnalysis("http://example.com")
+	module := newResponsePostureAnalysis("http://example.com")
 	ctx := context.Background()
 	result, _ := module.Execute(ctx)
 	if len(result) != 1 || result[0].Status != "inconclusive" {
@@ -452,7 +452,7 @@ func TestResponsePosture_Execute_FingerprintPassive(t *testing.T) {
 	}))
 	defer server.Close()
 
-	analyzer := NewResponsePostureAnalysis(server.URL)
+	analyzer := newResponsePostureAnalysis(server.URL)
 	results, err := analyzer.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
@@ -510,7 +510,7 @@ func TestResponsePosture_Execute_RunTwiceIdentical(t *testing.T) {
 	}))
 	defer server.Close()
 
-	analyzer := NewResponsePostureAnalysis(server.URL)
+	analyzer := newResponsePostureAnalysis(server.URL)
 	first, err := analyzer.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
@@ -537,7 +537,7 @@ func TestResponsePosture_Execute_BaselineFailureInconclusive(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	analyzer := NewResponsePostureAnalysis("http://example.com")
+	analyzer := newResponsePostureAnalysis("http://example.com")
 	results, err := analyzer.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
@@ -551,7 +551,7 @@ func TestResponsePosture_Execute_BaselineFailureInconclusive(t *testing.T) {
 }
 
 func TestResponsePosture_Execute_CanceledContextError(t *testing.T) {
-	analyzer := NewResponsePostureAnalysis("http://example.com")
+	analyzer := newResponsePostureAnalysis("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -582,7 +582,7 @@ func TestResponsePosture_Execute_HTTPErrorFingerprint(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	analyzer := NewResponsePostureAnalysis("http://example.com")
+	analyzer := newResponsePostureAnalysis("http://example.com")
 	ctx := context.Background()
 	result, err := analyzer.Execute(ctx)
 	if err != nil {

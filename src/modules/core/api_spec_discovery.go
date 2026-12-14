@@ -1,6 +1,6 @@
 package core
 
-// APISpecDiscovery probes well-known API specification locations and
+// apiSpecDiscovery probes well-known API specification locations and
 // spec-looking links harvested from the target's own HTML, then inventories
 // what it finds:
 //
@@ -12,7 +12,7 @@ package core
 //     .json/.yaml/.yml extension).
 //
 // Discovery seam: a single root-page fetch plus an anchor link scan is used
-// instead of the WebCrawler. The crawler's full breadth-first walk (up to 150
+// instead of the webCrawler. The crawler's full breadth-first walk (up to 150
 // pages) is disproportionate for harvesting the handful of spec links sites
 // actually publish, and the fixed-path probe already covers the common
 // locations; one bounded root GET keeps the module deterministic and cheap.
@@ -36,7 +36,6 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-	"time"
 
 	"golang.org/x/net/html"
 )
@@ -64,37 +63,32 @@ var apiSpecFixedPaths = []string{
 // apiSpecMethods fixes the inventory method order so rows are deterministic.
 var apiSpecMethods = []string{"get", "post", "put", "patch", "delete", "head", "options", "trace"}
 
-// APISpecResult is one finding row of the discovery run.
-type APISpecResult struct {
+// apiSpecResult is one finding row of the discovery run.
+type apiSpecResult struct {
 	Target string `json:"target"`
 	Path   string `json:"path,omitempty"`
 	Status string `json:"status"`
 	Detail string `json:"detail,omitempty"`
 }
 
-// APISpecDiscovery executes the api_spec_discovery technique.
-type APISpecDiscovery struct {
+// apiSpecDiscovery executes the api_spec_discovery technique.
+type apiSpecDiscovery struct {
 	BaseModule
-	Target    string
-	results   []APISpecResult
+	results   []apiSpecResult
 	seen      map[string]bool
 	endpoints int
 }
 
-// NewAPISpecDiscovery creates a new instance of APISpecDiscovery.
-func NewAPISpecDiscovery(target string) *APISpecDiscovery {
-	return &APISpecDiscovery{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+// newAPISpecDiscovery creates a new instance of apiSpecDiscovery.
+func newAPISpecDiscovery(target string) *apiSpecDiscovery {
+	return &apiSpecDiscovery{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
 // Execute probes every candidate URL and inventories parseable specs.
-func (m *APISpecDiscovery) Execute(ctx context.Context) ([]APISpecResult, error) {
-	m.results = make([]APISpecResult, 0)
+func (m *apiSpecDiscovery) Execute(ctx context.Context) ([]apiSpecResult, error) {
+	m.results = make([]apiSpecResult, 0)
 	m.seen = make(map[string]bool)
 	m.endpoints = 0
 
@@ -156,7 +150,7 @@ func (m *APISpecDiscovery) Execute(ctx context.Context) ([]APISpecResult, error)
 
 // collectLinksFromRoot fetches the target root once and adds spec-looking
 // anchor hrefs as extra candidates.
-func (m *APISpecDiscovery) collectLinksFromRoot(ctx context.Context, add func(string)) {
+func (m *apiSpecDiscovery) collectLinksFromRoot(ctx context.Context, add func(string)) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.Target, nil)
 	if err != nil {
 		return
@@ -247,7 +241,7 @@ func looksLikeYAMLSpec(body string) bool {
 }
 
 // emitSpecSummary reports the exposed JSON spec with its title and version.
-func (m *APISpecDiscovery) emitSpecSummary(specURL string, doc map[string]any) {
+func (m *apiSpecDiscovery) emitSpecSummary(specURL string, doc map[string]any) {
 	title, version := "untitled", "unknown"
 	if info, ok := doc["info"].(map[string]any); ok {
 		if t, ok := info["title"].(string); ok && t != "" {
@@ -269,7 +263,7 @@ func (m *APISpecDiscovery) emitSpecSummary(specURL string, doc map[string]any) {
 // endpoint (capped at maxAPISpecEndpoints total across all specs, deduped by
 // method+path+params so identical endpoints shared between specs appear once)
 // and a counts-by-tag summary row when any operation carries tags.
-func (m *APISpecDiscovery) emitInventory(specURL string, doc map[string]any) {
+func (m *apiSpecDiscovery) emitInventory(specURL string, doc map[string]any) {
 	paths, _ := doc["paths"].(map[string]any)
 	if len(paths) == 0 {
 		return
@@ -359,7 +353,7 @@ func apiSpecTagNames(op map[string]any) []string {
 }
 
 // addRow appends one deduplicated finding row.
-func (m *APISpecDiscovery) addRow(path, status, detail string) {
+func (m *apiSpecDiscovery) addRow(path, status, detail string) {
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
 
@@ -369,7 +363,7 @@ func (m *APISpecDiscovery) addRow(path, status, detail string) {
 	}
 	m.seen[key] = true
 
-	m.results = append(m.results, APISpecResult{
+	m.results = append(m.results, apiSpecResult{
 		Target: m.Target,
 		Path:   path,
 		Status: status,
@@ -384,7 +378,7 @@ func init() {
 			return nil, fmt.Errorf("api_spec_discovery: target url is required")
 		}
 
-		module := NewAPISpecDiscovery(target)
+		module := newAPISpecDiscovery(target)
 
 		onLog(fmt.Sprintf("Starting api_spec_discovery on: %s (%d fixed paths + root-page link scan)", target, len(apiSpecFixedPaths)))
 

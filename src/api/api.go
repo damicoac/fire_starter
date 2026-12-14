@@ -92,10 +92,9 @@ func FromAgent(cfg agent.Config) ScanConfig {
 	}
 }
 
-// ToAgent maps the wire form back into an agent config. The error return is
-// reserved for future validation (scope checks, field ranges); today the
-// mapping is total and always succeeds.
-func (c ScanConfig) ToAgent() (agent.Config, error) {
+// ToAgent maps the wire form back into an agent config. The mapping is total
+// and always succeeds.
+func (c ScanConfig) ToAgent() agent.Config {
 	creds := make([]agent.Credential, 0, len(c.Credentials))
 	for _, cred := range c.Credentials {
 		creds = append(creds, agent.Credential{Username: cred.Username, Password: cred.Password})
@@ -118,7 +117,7 @@ func (c ScanConfig) ToAgent() (agent.Config, error) {
 		OOBPublicHost:     c.OOBPublicHost,
 		FreshRun:          c.FreshRun,
 		ReportPath:        c.ReportPath,
-	}, nil
+	}
 }
 
 // DefaultScanConfig returns the agent's default configuration in wire form

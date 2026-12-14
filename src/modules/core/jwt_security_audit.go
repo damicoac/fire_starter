@@ -5,23 +5,16 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 )
 
-type JWTSecurityAuditResult = ProbeResult
-type JWTSecurityAudit struct {
+type jwtSecurityAudit struct {
 	BaseModule
-	Target  string
-	results []JWTSecurityAuditResult
+	results []ProbeResult
 }
 
-func NewJWTSecurityAudit(target string) *JWTSecurityAudit {
-	return &JWTSecurityAudit{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+func newJWTSecurityAudit(target string) *jwtSecurityAudit {
+	return &jwtSecurityAudit{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -53,7 +46,7 @@ type jwtProbeOutcome struct {
 // captureBaseline keeps its own request/response plumbing instead of the
 // shared GetBody: the JWT verdict needs the raw response headers
 // (WWW-Authenticate, Set-Cookie), which GetBody does not return.
-func (m *JWTSecurityAudit) captureBaseline(ctx context.Context) jwtBaselineSnapshot {
+func (m *jwtSecurityAudit) captureBaseline(ctx context.Context) jwtBaselineSnapshot {
 	req, err := http.NewRequestWithContext(ctx, "GET", m.Target, nil)
 	if err != nil {
 		return jwtBaselineSnapshot{}
@@ -104,7 +97,7 @@ func baselineUsesJWTSession(b jwtBaselineSnapshot) bool {
 	return false
 }
 
-func (m *JWTSecurityAudit) probeNoToken(ctx context.Context) jwtProbeOutcome {
+func (m *jwtSecurityAudit) probeNoToken(ctx context.Context) jwtProbeOutcome {
 	req, err := http.NewRequestWithContext(ctx, "GET", m.Target, nil)
 	if err != nil {
 		return jwtProbeOutcome{name: "no_token", err: err}
@@ -122,7 +115,7 @@ func (m *JWTSecurityAudit) probeNoToken(ctx context.Context) jwtProbeOutcome {
 // it must carry an Authorization header, which GetBody does not support, and
 // stays cookie-free like captureBaseline and probeNoToken so all three probes
 // remain comparable.
-func (m *JWTSecurityAudit) probeToken(ctx context.Context, name string, token string) jwtProbeOutcome {
+func (m *jwtSecurityAudit) probeToken(ctx context.Context, name string, token string) jwtProbeOutcome {
 	req, err := http.NewRequestWithContext(ctx, "GET", m.Target, nil)
 	if err != nil {
 		return jwtProbeOutcome{name: name, err: err}
@@ -171,12 +164,12 @@ func tokenOutcomeIndicatesClaimBinding(outcome jwtProbeOutcome, controlOutcome *
 	return tier == EvidenceConfirmed
 }
 
-func (m *JWTSecurityAudit) Execute(ctx context.Context) ([]JWTSecurityAuditResult, error) {
-	m.results = make([]JWTSecurityAuditResult, 0)
+func (m *jwtSecurityAudit) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 
 	baseline := m.captureBaseline(ctx)
 	if !baselineUsesJWTSession(baseline) {
-		m.results = append(m.results, JWTSecurityAuditResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, "Endpoint did not present JWT-based authentication artifacts, so alg=none attribution is inconclusive."),
@@ -185,7 +178,7 @@ func (m *JWTSecurityAudit) Execute(ctx context.Context) ([]JWTSecurityAuditResul
 	}
 
 	if baseline.statusCode != http.StatusUnauthorized && baseline.statusCode != http.StatusForbidden {
-		m.results = append(m.results, JWTSecurityAuditResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, "Endpoint baseline was not clearly auth-gated (401/403), so alg=none acceptance cannot be causally attributed."),
@@ -255,7 +248,7 @@ func (m *JWTSecurityAudit) Execute(ctx context.Context) ([]JWTSecurityAuditResul
 	switch {
 	case noneAccepted && !nonNoneAccepted && noneClaimBound:
 		summary := "Differential matrix rejected random/invalid JWT probes while accepting alg=none tokens with claim-linked authorization outcome changes."
-		m.results = append(m.results, JWTSecurityAuditResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceConfirmed, false),
 			Detail: formatEvidenceDetail(EvidenceConfirmed, summary),
@@ -265,13 +258,13 @@ func (m *JWTSecurityAudit) Execute(ctx context.Context) ([]JWTSecurityAuditResul
 		if len(failedProbes) > 0 {
 			summary = fmt.Sprintf("Differential matrix incomplete: control probe(s) failed (%s); alg=none acceptance could not be differentially judged against a rejected control.", strings.Join(failedProbes, ", "))
 		}
-		m.results = append(m.results, JWTSecurityAuditResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceStrong, false),
 			Detail: formatEvidenceDetail(EvidenceStrong, summary),
 		})
 	case noneAccepted && nonNoneAccepted:
-		m.results = append(m.results, JWTSecurityAuditResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceStrong, false),
 			Detail: formatEvidenceDetail(EvidenceStrong, "Bearer bypass was observed for multiple token classes, so acceptance is not uniquely attributable to alg=none."),
@@ -281,7 +274,7 @@ func (m *JWTSecurityAudit) Execute(ctx context.Context) ([]JWTSecurityAuditResul
 		if len(failedProbes) > 0 {
 			detail = fmt.Sprintf("Differential matrix incomplete: %d probe(s) failed (%s); alg=none acceptance could not be confirmed or ruled out.", len(failedProbes), strings.Join(failedProbes, ", "))
 		}
-		m.results = append(m.results, JWTSecurityAuditResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, true),
 			Detail: formatEvidenceDetail(EvidenceWeak, detail),
@@ -290,7 +283,7 @@ func (m *JWTSecurityAudit) Execute(ctx context.Context) ([]JWTSecurityAuditResul
 
 	if nonNoneAccepted {
 		summary := "Endpoint accepts arbitrary bearer tokens: random and/or invalid-signed JWTs (or requests with no token) are accepted without verification."
-		m.results = append(m.results, JWTSecurityAuditResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceConfirmed, false),
 			Detail: formatEvidenceDetail(EvidenceConfirmed, summary),
@@ -301,5 +294,5 @@ func (m *JWTSecurityAudit) Execute(ctx context.Context) ([]JWTSecurityAuditResul
 }
 
 func init() {
-	registerSimpleModule("jwt_security_audit", "JWTSecurityAudit", NewJWTSecurityAudit)
+	registerSimpleModule("jwt_security_audit", "JWTSecurityAudit", newJWTSecurityAudit)
 }

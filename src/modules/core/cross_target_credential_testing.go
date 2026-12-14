@@ -6,10 +6,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 )
 
-// CrossTargetCredentialTesting replays every credential set supplied in the
+// crossTargetCredentialTesting replays every credential set supplied in the
 // payload (configured and harvested sets reach the module through the session
 // plumbing and the payload contract) against the login forms of the other
 // in-scope URL targets. A reuse is confirmed only on a genuine post-login
@@ -17,7 +16,7 @@ import (
 // shared login_cookie_extractor verdict logic. Confirmed reuse is recorded as
 // a full PoC and the session cookies gained on the other target are returned
 // so the knowledge-graph ingestion can store them for that target.
-type CrossTargetCredentialTesting struct {
+type crossTargetCredentialTesting struct {
 	BaseModule
 	CurrentTarget string
 	Targets       []string
@@ -30,11 +29,11 @@ type CrossTargetCredentialTesting struct {
 // CrossTargetCredential is one username/password pair to replay.
 type CrossTargetCredential = Credential
 
-// NewCrossTargetCredentialTesting creates the module with a redirect-capturing
+// newCrossTargetCredentialTesting creates the module with a redirect-capturing
 // client so 302 logins are judged on the POST response, not the redirect target.
-func NewCrossTargetCredentialTesting(currentTarget string, targets []string, credentials []CrossTargetCredential) *CrossTargetCredentialTesting {
-	client := NewHTTPClientNoRedirect(10 * time.Second)
-	return &CrossTargetCredentialTesting{
+func newCrossTargetCredentialTesting(currentTarget string, targets []string, credentials []CrossTargetCredential) *crossTargetCredentialTesting {
+	client := newNoRedirectProbeClient()
+	return &crossTargetCredentialTesting{
 		BaseModule: BaseModule{
 			Client:     client,
 			MaxThreads: 3,
@@ -61,7 +60,7 @@ type crossTargetResult struct {
 	Cookies  []string `json:"cookies,omitempty"`
 }
 
-func (c *CrossTargetCredentialTesting) Execute(ctx context.Context) ([]crossTargetResult, error) {
+func (c *crossTargetCredentialTesting) Execute(ctx context.Context) ([]crossTargetResult, error) {
 	store := func(rows []crossTargetResult) {
 		c.Mu.Lock()
 		c.results = rows
@@ -79,7 +78,7 @@ func (c *CrossTargetCredentialTesting) Execute(ctx context.Context) ([]crossTarg
 
 	client := c.Client
 	if client == nil {
-		client = NewHTTPClientNoRedirect(10 * time.Second)
+		client = newNoRedirectProbeClient()
 	}
 
 	results := make([]crossTargetResult, 0)
@@ -114,8 +113,11 @@ func (c *CrossTargetCredentialTesting) Execute(ctx context.Context) ([]crossTarg
 // contract). Findings mirror the Execute rows one-to-one; Data carries the
 // extras the legacy result rows exposed so the knowledge-graph structural
 // extractor keeps its behavior: the gained post-login cookies (ingested as
-// scoped session tokens) and the contacted target URLs.
-func (c *CrossTargetCredentialTesting) Results() (*ModuleResult, error) {
+// scoped session tokens) and the contacted target URLs. This body predates
+// buildProbeModuleResult and stays: crossTargetResult is a distinct struct
+// whose evidence fallback, summary phrasing, and extras the shared builder
+// cannot express.
+func (c *crossTargetCredentialTesting) Results() (*ModuleResult, error) {
 	c.Mu.Lock()
 	rows := make([]crossTargetResult, len(c.results))
 	copy(rows, c.results)
@@ -162,7 +164,7 @@ func (c *CrossTargetCredentialTesting) Results() (*ModuleResult, error) {
 // attemptLogin replays one credential against one target's detected login
 // form using the shared form parsing and success verdict from the login
 // cookie extractor (CSRF-aware hidden fields, marker-based verdicts).
-func (c *CrossTargetCredentialTesting) attemptLogin(ctx context.Context, client *http.Client, targetURL string, cred CrossTargetCredential) crossTargetResult {
+func (c *crossTargetCredentialTesting) attemptLogin(ctx context.Context, client *http.Client, targetURL string, cred CrossTargetCredential) crossTargetResult {
 	// 1. GET the target to harvest the login form's hidden fields and any
 	// pre-authentication cookies.
 	reqGet, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
@@ -306,7 +308,7 @@ func init() {
 
 		onLog(fmt.Sprintf("Starting cross_target_credential_testing from %s over %d target(s) with %d credential set(s)", current, len(targets), len(credentials)))
 
-		module := NewCrossTargetCredentialTesting(current, targets, credentials)
+		module := newCrossTargetCredentialTesting(current, targets, credentials)
 
 		return ModuleWrapper{
 			Module: module,

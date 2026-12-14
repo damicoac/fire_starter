@@ -63,6 +63,23 @@ func formatEvidenceDetail(tier EvidenceTier, summary string) string {
 	return "[evidence:" + string(tier) + "] " + summary
 }
 
+// noteInconclusiveRow appends a weak-evidence inconclusive row for target,
+// deduplicating on the wrapped detail so repeated probe failures do not flood
+// the report. The caller must hold the owning module's mutex.
+func noteInconclusiveRow(rows *[]ProbeResult, target, detail string) {
+	wrapped := formatEvidenceDetail(EvidenceWeak, detail)
+	for _, r := range *rows {
+		if r.Status == "inconclusive" && r.Detail == wrapped {
+			return
+		}
+	}
+	*rows = append(*rows, ProbeResult{
+		Target: target,
+		Status: statusFromEvidence(EvidenceWeak, false),
+		Detail: wrapped,
+	})
+}
+
 // EvaluateDifferentialEvidence compares responses from true and false conditions against a baseline.
 // Bodies are normalized (lowercased, whitespace-stripped) so volatile tokens such as
 // CSRF fields or timestamps do not force every comparison to diverge.

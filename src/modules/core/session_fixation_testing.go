@@ -9,13 +9,11 @@ import (
 	"time"
 )
 
-type SessionFixationTestingResult = ProbeResult
 
-// SessionFixationTesting executes the session_fixation_testing security technique.
-type SessionFixationTesting struct {
+// sessionFixationTesting executes the session_fixation_testing security technique.
+type sessionFixationTesting struct {
 	BaseModule
-	Target  string
-	results []SessionFixationTestingResult
+	results []ProbeResult
 
 	probeAttempts int
 	probeErrors   int
@@ -30,15 +28,13 @@ type SessionFixationTesting struct {
 	followupClient *http.Client
 }
 
-// NewSessionFixationTesting creates a new instance.
-func NewSessionFixationTesting(target string) *SessionFixationTesting {
-	m := &SessionFixationTesting{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target:     EnsureHTTPPrefix(target),
-		postClient: NewHTTPClientNoRedirect(10 * time.Second),
+// newSessionFixationTesting creates a new instance.
+func newSessionFixationTesting(target string) *sessionFixationTesting {
+	m := &sessionFixationTesting{
+		BaseModule: newProbeBase(5, target),
+		// postClient does not follow redirects: the rotation cookie is issued
+		// on the 302 hop, which a redirect-following client never sees.
+		postClient: newNoRedirectProbeClient(),
 	}
 	m.followupClient = &http.Client{Timeout: 10 * time.Second, Transport: m.Client.Transport}
 	return m
@@ -62,8 +58,8 @@ var sessionFixationLoginSuccessSignals = []string{"logged in", "logged_in", "log
 // Set-Cookie are also present.
 var sessionFixationLoginFailureSignals = []string{"invalid", "incorrect", "wrong password", "login failed", "authentication failed", "bad credentials", "account locked", "locked", "denied", "failed"}
 
-func (m *SessionFixationTesting) Execute(ctx context.Context) ([]SessionFixationTestingResult, error) {
-	m.results = make([]SessionFixationTestingResult, 0)
+func (m *sessionFixationTesting) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 
 	// Perform a GET request to see if there's a password field
 	getReq, err := http.NewRequestWithContext(ctx, "GET", m.Target, nil)
@@ -73,7 +69,7 @@ func (m *SessionFixationTesting) Execute(ctx context.Context) ([]SessionFixation
 
 	getResp, err := m.Client.Do(getReq)
 	if err != nil {
-		m.results = append(m.results, SessionFixationTestingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("Could not fetch login page: %v", err)),
@@ -87,7 +83,7 @@ func (m *SessionFixationTesting) Execute(ctx context.Context) ([]SessionFixation
 
 	if !loginCookiePasswordPattern.MatchString(getBodyStr) {
 		// Not a login endpoint, skip blind POST to reduce false positives.
-		m.results = append(m.results, SessionFixationTestingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, "No password input found on the page (quoted or unquoted); session fixation testing skipped."),
@@ -128,7 +124,7 @@ func (m *SessionFixationTesting) Execute(ctx context.Context) ([]SessionFixation
 		// run is inconclusive, not a clean scan — session rotation could
 		// not be observed on any probe.
 		detail := fmt.Sprintf("Login POST probes completed (%d attempts, %d transport errors) with no session-fixation finding; session rotation could not be observed.", attempts, errors)
-		m.results = append(m.results, SessionFixationTestingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, detail),
@@ -180,7 +176,7 @@ func sessionFixationLoginSucceeded(statusCode int, body, location string, preAut
 // failure markers. The shared loginCookiePostSucceeded 2xx branch is tried
 // first; the module's original condition is preserved as the fallback branch
 // (the shared oracle additionally vetoes bodies containing a password input).
-func (m *SessionFixationTesting) sessionFixationFollowupAuthed(ctx context.Context, cookieName, fakeSessionID, postTarget string) bool {
+func (m *sessionFixationTesting) sessionFixationFollowupAuthed(ctx context.Context, cookieName, fakeSessionID, postTarget string) bool {
 	req, err := http.NewRequestWithContext(ctx, "GET", postTarget, nil)
 	if err != nil {
 		return false
@@ -208,7 +204,7 @@ func (m *SessionFixationTesting) sessionFixationFollowupAuthed(ctx context.Conte
 	return containsAnyToken(bodyLower, sessionFixationLoginSuccessSignals)
 }
 
-func (m *SessionFixationTesting) testCookie(ctx context.Context, cookieName string, postTarget string) {
+func (m *sessionFixationTesting) testCookie(ctx context.Context, cookieName string, postTarget string) {
 	fakeSessionID := "1234567890abcdef1234567890abcdef"
 
 	req, err := http.NewRequestWithContext(ctx, "POST", postTarget, strings.NewReader("username=test&password=test"))
@@ -267,7 +263,7 @@ func (m *SessionFixationTesting) testCookie(ctx context.Context, cookieName stri
 				// Server echoed our fake session ID back without changing it
 				m.Mu.Lock()
 				m.RecordPoC(req, nil, "Potential Session Fixation: Server accepted and retained fake session ID for "+cookieName)
-				m.results = append(m.results, SessionFixationTestingResult{
+				m.results = append(m.results, ProbeResult{
 					Target: m.Target,
 					Status: statusFromEvidence(EvidenceConfirmed, false),
 					Detail: formatEvidenceDetail(EvidenceConfirmed, "Potential Session Fixation: Server accepted and retained fake session ID for "+cookieName),
@@ -283,7 +279,7 @@ func (m *SessionFixationTesting) testCookie(ctx context.Context, cookieName stri
 		// bound to the new session is our attacker-chosen fake ID — a directly
 		// confirmed session fixation.
 		m.Mu.Lock()
-		m.results = append(m.results, SessionFixationTestingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceConfirmed, false),
 			Detail: formatEvidenceDetail(EvidenceConfirmed, "Session Fixation: Server did not rotate the pre-authenticated session cookie "+cookieName+" after a successful login; the attacker-chosen session ID remains valid post-authentication."),
@@ -293,5 +289,5 @@ func (m *SessionFixationTesting) testCookie(ctx context.Context, cookieName stri
 }
 
 func init() {
-	registerSimpleModule("session_fixation_testing", "SessionFixationTesting", NewSessionFixationTesting)
+	registerSimpleModule("session_fixation_testing", "SessionFixationTesting", newSessionFixationTesting)
 }

@@ -1262,6 +1262,15 @@ func TestLoopbackSiblingCORS(t *testing.T) {
 		}
 	}
 
+	// b2) Hostname-shaped look-alikes are NOT siblings: only real loopback
+	//     literals and localhost names grant. "127."-prefixed hostnames an
+	//     attacker can register (e.g. 127.evil.com) must stay rejected.
+	for _, origin := range []string{"http://127.evil.com:" + port, "http://127.0.0.1.evil.com:" + port} {
+		if got := get(origin).Header.Get("Access-Control-Allow-Origin"); got != "" {
+			t.Fatalf("attacker origin %q: Access-Control-Allow-Origin = %q, want no grant", origin, got)
+		}
+	}
+
 	// c) Preflight with Authorization is answered 204 with the grant.
 	pre, err := http.NewRequest(http.MethodOptions, ts.URL+"/api/v1/scans", nil)
 	if err != nil {

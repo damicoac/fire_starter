@@ -40,7 +40,7 @@ func TestPathTraversalAttack_ContentMatch(t *testing.T) {
 	defer server.Close()
 
 	targetURL := server.URL + "/?file=report.pdf"
-	attack := NewPathTraversalAttack(targetURL)
+	attack := newPathTraversalAttack(targetURL)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -68,7 +68,7 @@ func TestPathTraversalAttack_ContentMatch(t *testing.T) {
 // be judged against the zero-value baseline (which disables the soft-404
 // gate) — the run yields a single inconclusive row instead.
 func TestPathTraversalAttack_NoBaselineSkipsJudging(t *testing.T) {
-	module := NewPathTraversalAttack("http://example.com")
+	module := newPathTraversalAttack("http://example.com")
 	module.Client = &http.Client{Transport: &customTransport{roundTrip: func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("connection refused by mock")
 	}}}
@@ -89,7 +89,7 @@ func TestPathTraversalAttack_NoBaselineSkipsJudging(t *testing.T) {
 }
 
 func TestPathTraversalAttack_Execute_CanceledContext(t *testing.T) {
-	module := NewPathTraversalAttack("http://example.com")
+	module := newPathTraversalAttack("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -97,7 +97,7 @@ func TestPathTraversalAttack_Execute_CanceledContext(t *testing.T) {
 }
 
 func TestPathTraversalAttack_Execute_InvalidURL(t *testing.T) {
-	module := NewPathTraversalAttack("http://invalid-url-:foo")
+	module := newPathTraversalAttack("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -115,7 +115,7 @@ func TestPathTraversalAttack_Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewPathTraversalAttack("http://example.com")
+	module := newPathTraversalAttack("http://example.com")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }

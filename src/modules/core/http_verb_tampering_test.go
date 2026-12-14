@@ -23,7 +23,7 @@ func TestHttpVerbTampering_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewHttpVerbTampering("http://example.com")
+	module := newHttpVerbTampering("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -64,7 +64,7 @@ func TestHttpVerbTampering_Execute_Options200NotFlagged(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewHttpVerbTampering("http://example.com")
+	module := newHttpVerbTampering("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -105,7 +105,7 @@ func TestHttpVerbTampering_Execute_MutationOptIn_ConfirmedPut(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewHttpVerbTampering("http://example.com")
+	module := newHttpVerbTampering("http://example.com")
 	module.SetAllowMutating(true)
 
 	ctx := context.Background()
@@ -149,7 +149,7 @@ func TestHttpVerbTampering_Execute_AuthBypassViaTrace(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewHttpVerbTampering("http://example.com")
+	module := newHttpVerbTampering("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -176,7 +176,7 @@ func TestHttpVerbTampering_Execute_BaselineFailure(t *testing.T) {
 	restore := SetDefaultTransport(custom)
 	defer restore()
 
-	module := NewHttpVerbTampering("http://example.com")
+	module := newHttpVerbTampering("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -192,7 +192,7 @@ func TestHttpVerbTampering_Execute_BaselineFailure(t *testing.T) {
 }
 
 func TestHttpVerbTampering__Execute_CanceledContext(t *testing.T) {
-	module := NewHttpVerbTampering("http://example.com")
+	module := newHttpVerbTampering("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -200,7 +200,7 @@ func TestHttpVerbTampering__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestHttpVerbTampering__Execute_InvalidURL(t *testing.T) {
-	module := NewHttpVerbTampering("http://invalid-url-:foo")
+	module := newHttpVerbTampering("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -218,7 +218,7 @@ func TestHttpVerbTampering__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewHttpVerbTampering("http://example.com")
+	module := newHttpVerbTampering("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -258,7 +258,7 @@ func TestHttpVerbTampering_Execute_MixedCaseMatchesBogusBaseline(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewHttpVerbTampering("http://example.com")
+	module := newHttpVerbTampering("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -308,7 +308,7 @@ func TestHttpVerbTampering_Execute_MixedCaseFilterBypass(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewHttpVerbTampering("http://example.com")
+	module := newHttpVerbTampering("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -364,7 +364,7 @@ func TestHttpVerbTampering_Execute_VolatilePageNotStateChange(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewHttpVerbTampering("http://example.com")
+	module := newHttpVerbTampering("http://example.com")
 	module.SetAllowMutating(true)
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -417,7 +417,7 @@ func TestHttpVerbTampering_Execute_ResourceChangeConfirmed(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewHttpVerbTampering("http://example.com")
+	module := newHttpVerbTampering("http://example.com")
 	module.SetAllowMutating(true)
 	ctx := context.Background()
 	result, err := module.Execute(ctx)

@@ -390,25 +390,15 @@ func unionSlices[T comparable](base, add []T) []T {
 }
 
 // buildAllowlist seeds the IP allowlist from the configured whitelist entries,
-// registering each entry in the knowledge graph.
+// registering each canonical entry in the knowledge graph. It consumes the
+// same canonicalWhitelistIPs output ConfigScopeGuard does so the run-mode
+// allowlist and the scope guard agree on what the whitelist covers.
 func buildAllowlist(env *agentEnv) map[string]bool {
 	allowlist := make(map[string]bool)
-	for _, ip := range env.cfg.IPWhitelist {
-		trimmed := strings.TrimSpace(ip)
-		if parsed := net.ParseIP(trimmed); parsed != nil {
-			allowlist[parsed.String()] = true
-			env.kg.AddAllowedIP(parsed.String())
-			env.kg.AddIP(parsed.String())
-			continue
-		}
-		// Non-IP entries are hostnames; resolve them the same way
-		// ConfigScopeGuard does so the run-mode allowlist and the scope
-		// guard agree on what the whitelist covers.
-		for _, resolved := range scope.ResolveIPs(trimmed) {
-			allowlist[resolved] = true
-			env.kg.AddAllowedIP(resolved)
-			env.kg.AddIP(resolved)
-		}
+	for _, ip := range canonicalWhitelistIPs(env.cfg.IPWhitelist) {
+		allowlist[ip] = true
+		env.kg.AddAllowedIP(ip)
+		env.kg.AddIP(ip)
 	}
 	return allowlist
 }
@@ -579,11 +569,7 @@ func runOrchestrationLoop(ctx context.Context, env *agentEnv) (map[string]bool, 
 func buildGlobalHelperTools(env *agentEnv) []fantasy.Tool {
 	var activeTools []fantasy.Tool
 	for _, t := range env.executor.Tools() {
-		activeTools = append(activeTools, fantasy.FunctionTool{
-			Name:        t.Name,
-			Description: t.Description,
-			InputSchema: t.InputSchema,
-		})
+		activeTools = append(activeTools, toolDefToFunctionTool(t))
 	}
 	activeTools = append(activeTools, queryKnowledgeGraphTool())
 	activeTools = append(activeTools, logVulnerabilityTool())

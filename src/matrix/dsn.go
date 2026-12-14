@@ -50,10 +50,10 @@ func ResolveDBURI() string {
 	}
 }
 
-// TestDSN returns the DSN of the disposable PostgreSQL instance used by the
+// testDSN returns the DSN of the disposable PostgreSQL instance used by the
 // database-backed tests, and whether the variable is set. Tests skip when it
 // is unset so a plain `go test` never requires a live database.
-func TestDSN() (string, bool) {
+func testDSN() (string, bool) {
 	v := strings.TrimSpace(os.Getenv("FIRE_STARTER_TEST_POSTGRES_DSN"))
 	return v, v != ""
 }
@@ -89,7 +89,7 @@ func TestDSNFor(packageName string) (string, bool) {
 	if v, loaded := testDBOnce.Load(sanitized); loaded {
 		return v.(string), true
 	}
-	base, ok := TestDSN()
+	base, ok := testDSN()
 	if !ok {
 		return "", false
 	}

@@ -8,31 +8,23 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
-	"time"
 )
 
-type CSRFTestingResult = ProbeResult
 
-// CSRFTesting executes the csrf_testing security technique.
+// csrfTesting executes the csrf_testing security technique.
 // Probing is restricted to POST forms discovered on the target page; the
 // module never POSTs to guessed endpoints. Judging is differential: the form
 // is submitted with and without its discovered token fields and the responses
 // are compared via EvaluateDifferentialEvidence.
-type CSRFTesting struct {
+type csrfTesting struct {
 	BaseModule
-	Target  string
-	results []CSRFTestingResult
+	results []ProbeResult
 }
 
-// NewCSRFTesting creates a new instance.
-func NewCSRFTesting(target string) *CSRFTesting {
-	return &CSRFTesting{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+// newCSRFTesting creates a new instance.
+func newCSRFTesting(target string) *csrfTesting {
+	return &csrfTesting{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -119,12 +111,12 @@ func csrfParseForms(pageHTML string, base *url.URL) []csrfForm {
 // csrfNoRedirectClient returns a client that does not follow redirects so the
 // 3xx status, Location, and Set-Cookie headers of the first POST response hop
 // remain visible for judging.
-func (m *CSRFTesting) csrfNoRedirectClient() *http.Client {
-	return NewHTTPClientNoRedirect(10 * time.Second)
+func (m *csrfTesting) csrfNoRedirectClient() *http.Client {
+	return newNoRedirectProbeClient()
 }
 
 // doRequest performs an HTTP request with session cookies attached.
-func (m *CSRFTesting) doRequest(ctx context.Context, method, targetURL, contentType, body string) (*http.Response, error) {
+func (m *csrfTesting) doRequest(ctx context.Context, method, targetURL, contentType, body string) (*http.Response, error) {
 	var reader io.Reader
 	if body != "" {
 		reader = strings.NewReader(body)
@@ -142,9 +134,9 @@ func (m *CSRFTesting) doRequest(ctx context.Context, method, targetURL, contentT
 	return m.csrfNoRedirectClient().Do(req)
 }
 
-func (m *CSRFTesting) Execute(ctx context.Context) ([]CSRFTestingResult, error) {
+func (m *csrfTesting) Execute(ctx context.Context) ([]ProbeResult, error) {
 	m.Mu.Lock()
-	m.results = make([]CSRFTestingResult, 0)
+	m.results = make([]ProbeResult, 0)
 	m.Mu.Unlock()
 
 	parsedURL, err := url.Parse(m.Target)
@@ -157,7 +149,7 @@ func (m *CSRFTesting) Execute(ctx context.Context) ([]CSRFTestingResult, error) 
 	getResp, err := m.doRequest(ctx, "GET", parsedURL.String(), "", "")
 	if err != nil {
 		m.Mu.Lock()
-		m.results = append(m.results, CSRFTestingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, "Baseline GET failed: "+err.Error()),
@@ -170,7 +162,7 @@ func (m *CSRFTesting) Execute(ctx context.Context) ([]CSRFTestingResult, error) 
 	getBodyBytes, readErr := ReadBoundedBody(getResp.Body, MaxResponseBodyBytes)
 	if readErr != nil {
 		m.Mu.Lock()
-		m.results = append(m.results, CSRFTestingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, "Baseline GET body read failed: "+readErr.Error()),
@@ -182,7 +174,7 @@ func (m *CSRFTesting) Execute(ctx context.Context) ([]CSRFTestingResult, error) 
 
 	if getResp.StatusCode >= 300 {
 		m.Mu.Lock()
-		m.results = append(m.results, CSRFTestingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("Baseline GET returned status %d; no POST forms could be discovered for CSRF assessment.", getResp.StatusCode)),
@@ -194,7 +186,7 @@ func (m *CSRFTesting) Execute(ctx context.Context) ([]CSRFTestingResult, error) 
 	forms := csrfParseForms(getBody, parsedURL)
 	if len(forms) == 0 {
 		m.Mu.Lock()
-		m.results = append(m.results, CSRFTestingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, "No POST forms were discovered on the target page; CSRF protection could not be assessed."),
@@ -204,37 +196,12 @@ func (m *CSRFTesting) Execute(ctx context.Context) ([]CSRFTestingResult, error) 
 	}
 
 	// Step 2: submit each discovered form with and without its token fields.
-	var wg sync.WaitGroup
-	semaphore := make(chan struct{}, m.MaxThreads)
-	for _, form := range forms {
-		wg.Add(1)
-		go func(f csrfForm) {
-			defer wg.Done()
-			semaphore <- struct{}{}
-			defer func() { <-semaphore }()
-
-			select {
-			case <-ctx.Done():
-				return
-			default:
-				m.testForm(ctx, f, getBody)
-			}
-		}(form)
+	if err := runPool(ctx, m.MaxThreads, forms, func(f csrfForm) {
+		m.testForm(ctx, f, getBody)
+	}); err != nil {
+		return m.results, err
 	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		return m.results, nil
-	case <-ctx.Done():
-		<-done
-		return m.results, ctx.Err()
-	}
+	return m.results, nil
 }
 
 // csrfClassifyResponse maps a POST response to accepted/rejected/uncertain for
@@ -295,7 +262,7 @@ func csrfMissingSameSite(setCookies []string) (bool, string) {
 
 // postForm submits the form with (or without) its hidden token fields. Visible
 // fields carry inert marker values so no guessed state changes are attempted.
-func (m *CSRFTesting) postForm(ctx context.Context, form csrfForm, withToken bool) (int, string, string, []string, error) {
+func (m *csrfTesting) postForm(ctx context.Context, form csrfForm, withToken bool) (int, string, string, []string, error) {
 	values := url.Values{}
 	for name := range form.VisibleFields {
 		values.Set(name, csrfMarkerVal)
@@ -321,23 +288,7 @@ func (m *CSRFTesting) postForm(ctx context.Context, form csrfForm, withToken boo
 	return resp.StatusCode, string(bodyBytes), resp.Header.Get("Location"), setCookies, nil
 }
 
-// noteInconclusive appends an inconclusive row (deduplicated by detail).
-// Callers must hold m.Mu.
-func (m *CSRFTesting) noteInconclusive(detail string) {
-	wrapped := formatEvidenceDetail(EvidenceWeak, detail)
-	for _, r := range m.results {
-		if r.Status == "inconclusive" && r.Detail == wrapped {
-			return
-		}
-	}
-	m.results = append(m.results, CSRFTestingResult{
-		Target: m.Target,
-		Status: statusFromEvidence(EvidenceWeak, false),
-		Detail: wrapped,
-	})
-}
-
-func (m *CSRFTesting) testForm(ctx context.Context, form csrfForm, getBody string) {
+func (m *csrfTesting) testForm(ctx context.Context, form csrfForm, getBody string) {
 	noTokStatus, noTokBody, noTokLoc, _, noTokErr := m.postForm(ctx, form, false)
 	if noTokErr != nil {
 		m.Mu.Lock()
@@ -378,7 +329,7 @@ func (m *CSRFTesting) testForm(ctx context.Context, form csrfForm, getBody strin
 		// accepted: the differential is the CSRF protection evidence.
 		tier := EvaluateDifferentialEvidence(withTokEff, noTokEff, getBody, true)
 		if tier == EvidenceConfirmed {
-			m.results = append(m.results, CSRFTestingResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: statusFromEvidence(EvidenceConfirmed, true),
 				Detail: formatEvidenceDetail(EvidenceConfirmed, fmt.Sprintf("CSRF protection present at %s: token-less POST was rejected (HTTP %d) while the token-bearing POST was accepted (HTTP %d).",
@@ -400,7 +351,7 @@ func (m *CSRFTesting) testForm(ctx context.Context, form csrfForm, getBody strin
 			tier := EvaluateDifferentialEvidence(noTokEff, getBody, getBody, true)
 			if tier == EvidenceConfirmed && normalizedCompactLower(noTokEff) != normalizedCompactLower(getBody) {
 				detail := fmt.Sprintf("POST form at %s was accepted without any CSRF token field and produced a response differing from the page baseline.", form.Action)
-				m.results = append(m.results, CSRFTestingResult{
+				m.results = append(m.results, ProbeResult{
 					Target: m.Target,
 					Status: statusFromEvidence(EvidenceConfirmed, false),
 					Detail: formatEvidenceDetail(EvidenceConfirmed, detail),
@@ -415,7 +366,7 @@ func (m *CSRFTesting) testForm(ctx context.Context, form csrfForm, getBody strin
 			tier := EvaluateDifferentialEvidence(noTokEff, withTokEff, getBody, true)
 			if tier == EvidenceConfirmed && normalizedCompactLower(noTokEff) != normalizedCompactLower(getBody) {
 				detail := fmt.Sprintf("POST form at %s was accepted without its CSRF token and produced a response differing from the token-bearing baseline.", form.Action)
-				m.results = append(m.results, CSRFTestingResult{
+				m.results = append(m.results, ProbeResult{
 					Target: m.Target,
 					Status: statusFromEvidence(EvidenceConfirmed, false),
 					Detail: formatEvidenceDetail(EvidenceConfirmed, detail),
@@ -432,5 +383,5 @@ func (m *CSRFTesting) testForm(ctx context.Context, form csrfForm, getBody strin
 }
 
 func init() {
-	registerSimpleModule("csrf_testing", "CSRFTesting", NewCSRFTesting)
+	registerSimpleModule("csrf_testing", "CSRFTesting", newCSRFTesting)
 }

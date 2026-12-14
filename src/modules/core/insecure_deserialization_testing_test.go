@@ -22,7 +22,7 @@ func TestInsecureDeserializationTesting_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewInsecureDeserializationTesting("http://example.com")
+	module := newInsecureDeserializationTesting("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -54,7 +54,7 @@ func TestInsecureDeserializationTesting_JavaExceptionDetected(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewInsecureDeserializationTesting("http://example.com")
+	module := newInsecureDeserializationTesting("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -88,7 +88,7 @@ func TestInsecureDeserializationTesting_MarkerInBaselineNotVulnerable(t *testing
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewInsecureDeserializationTesting("http://example.com")
+	module := newInsecureDeserializationTesting("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -104,7 +104,7 @@ func TestInsecureDeserializationTesting_MarkerInBaselineNotVulnerable(t *testing
 }
 
 func TestInsecureDeserializationTesting__Execute_CanceledContext(t *testing.T) {
-	module := NewInsecureDeserializationTesting("http://example.com")
+	module := newInsecureDeserializationTesting("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -112,7 +112,7 @@ func TestInsecureDeserializationTesting__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestInsecureDeserializationTesting__Execute_InvalidURL(t *testing.T) {
-	module := NewInsecureDeserializationTesting("http://invalid-url-:foo")
+	module := newInsecureDeserializationTesting("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -130,7 +130,7 @@ func TestInsecureDeserializationTesting__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewInsecureDeserializationTesting("http://example.com")
+	module := newInsecureDeserializationTesting("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {

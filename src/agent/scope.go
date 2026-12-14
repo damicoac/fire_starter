@@ -17,27 +17,36 @@ func LoopbackScopeGuard() *scope.Guard {
 	return scope.NewLoopbackGuard()
 }
 
-// ConfigScopeGuard derives the engagement scope from the config: the allowed
-// set is the canonicalized cfg.IPWhitelist entries (IP literals directly,
-// hostnames resolved via scope.ResolveIPs; unresolvable entries contribute
-// nothing) plus every IP cfg.Target resolves to.
-func ConfigScopeGuard(cfg Config) *scope.Guard {
-	allowed := make([]string, 0, len(cfg.IPWhitelist)+1)
-	for _, entry := range cfg.IPWhitelist {
+// canonicalWhitelistIPs canonicalizes cfg.IPWhitelist entries the way every
+// consumer must treat them: IP literals to their canonical string form,
+// hostnames resolved via scope.ResolveIPs. Unresolvable entries contribute
+// nothing. ConfigScopeGuard and buildAllowlist share it so the scope guard
+// and the run-mode allowlist can never disagree on what the whitelist covers.
+func canonicalWhitelistIPs(entries []string) []string {
+	ips := make([]string, 0, len(entries))
+	for _, entry := range entries {
 		trimmed := strings.TrimSpace(entry)
 		if parsed := net.ParseIP(trimmed); parsed != nil {
-			allowed = append(allowed, parsed.String())
+			ips = append(ips, parsed.String())
 			continue
 		}
-		// Whitelist entries may be hostnames; resolve them the same way
-		// buildAllowlist seeds the run-mode allowlist. Unresolvable entries
-		// simply contribute nothing.
-		allowed = append(allowed, scope.ResolveIPs(trimmed)...)
+		ips = append(ips, scope.ResolveIPs(trimmed)...)
 	}
-	allowed = append(allowed, scope.ResolveIPs(cfg.Target)...)
+	return ips
+}
+
+// ConfigScopeGuard derives the engagement scope from the config: the allowed
+// set is canonicalWhitelistIPs(cfg.IPWhitelist) plus every IP cfg.Target
+// resolves to.
+func ConfigScopeGuard(cfg Config) *scope.Guard {
+	allowed := append(canonicalWhitelistIPs(cfg.IPWhitelist), scope.ResolveIPs(cfg.Target)...)
 	var denyCIDRs []string
 	if raw := strings.TrimSpace(os.Getenv("FIRE_STARTER_DENY_CIDRS")); raw != "" {
-		denyCIDRs = strings.Split(raw, ",")
+		if strings.EqualFold(raw, "none") {
+			denyCIDRs = nil // explicit opt-out, matching resolveDenyCIDRsEnv
+		} else {
+			denyCIDRs = strings.Split(raw, ",")
+		}
 	}
 	return scope.NewGuardWithDeny(allowed, denyCIDRs)
 }

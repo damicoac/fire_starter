@@ -7,14 +7,11 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
 )
 
-type OAuthMisconfigurationResult = ProbeResult
-type OAuthMisconfiguration struct {
+type oauthMisconfiguration struct {
 	BaseModule
-	Target  string
-	results []OAuthMisconfigurationResult
+	results []ProbeResult
 
 	probeSuccesses int
 	probeFailures  int
@@ -25,19 +22,15 @@ type OAuthMisconfiguration struct {
 	noRedirectClient *http.Client
 }
 
-func NewOAuthMisconfiguration(target string) *OAuthMisconfiguration {
-	return &OAuthMisconfiguration{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target:           EnsureHTTPPrefix(target),
-		noRedirectClient: NewHTTPClientNoRedirect(10 * time.Second),
+func newOAuthMisconfiguration(target string) *oauthMisconfiguration {
+	return &oauthMisconfiguration{
+		BaseModule:       newProbeBase(5, target),
+		noRedirectClient: newNoRedirectProbeClient(),
 	}
 }
 
-func (m *OAuthMisconfiguration) Execute(ctx context.Context) ([]OAuthMisconfigurationResult, error) {
-	m.results = make([]OAuthMisconfigurationResult, 0)
+func (m *oauthMisconfiguration) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 
 	endpoints := []string{
 		"/oauth/authorize",
@@ -79,7 +72,7 @@ func (m *OAuthMisconfiguration) Execute(ctx context.Context) ([]OAuthMisconfigur
 	successes, failures, lastErr := m.probeSuccesses, m.probeFailures, m.lastProbeErr
 	m.Mu.Unlock()
 	if successes == 0 && failures > 0 {
-		m.results = append(m.results, OAuthMisconfigurationResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("All %d OAuth probes failed with transport errors; no authorization endpoint could be tested. Last error: %v", failures, lastErr)),
@@ -161,7 +154,7 @@ func oauthAnchorHrefContainsURL(body string, rawURL string) bool {
 	return false
 }
 
-func (m *OAuthMisconfiguration) testOAuth(ctx context.Context, endpoint, payload string, isXSS bool, match string) {
+func (m *oauthMisconfiguration) testOAuth(ctx context.Context, endpoint, payload string, isXSS bool, match string) {
 	testURL := m.Target + endpoint + payload
 
 	req, err := http.NewRequestWithContext(ctx, "GET", testURL, nil)
@@ -205,7 +198,7 @@ func (m *OAuthMisconfiguration) testOAuth(ctx context.Context, endpoint, payload
 			if isVulnerable {
 				m.Mu.Lock()
 				m.RecordPoC(req, nil, fmt.Sprintf("OAuth redirect_uri manipulation successful at: %s", testURL))
-				m.results = append(m.results, OAuthMisconfigurationResult{
+				m.results = append(m.results, ProbeResult{
 					Target: m.Target,
 					Status: statusFromEvidence(EvidenceConfirmed, false),
 					Detail: formatEvidenceDetail(EvidenceConfirmed, fmt.Sprintf("OAuth redirect_uri manipulation allowed to %s", loc)),
@@ -223,7 +216,7 @@ func (m *OAuthMisconfiguration) testOAuth(ctx context.Context, endpoint, payload
 			case oauthRedirectConstructContainsURL(bodyStr, "http://"+match) || oauthRedirectConstructContainsURL(bodyStr, "https://"+match):
 				m.Mu.Lock()
 				m.RecordPoC(req, nil, fmt.Sprintf("OAuth redirect_uri reflected in body for client-side redirect at: %s", testURL))
-				m.results = append(m.results, OAuthMisconfigurationResult{
+				m.results = append(m.results, ProbeResult{
 					Target: m.Target,
 					Status: statusFromEvidence(EvidenceConfirmed, false),
 					Detail: formatEvidenceDetail(EvidenceConfirmed, fmt.Sprintf("OAuth redirect_uri reflected, potential client-side redirect at %s", testURL)),
@@ -233,7 +226,7 @@ func (m *OAuthMisconfiguration) testOAuth(ctx context.Context, endpoint, payload
 				// Only a plain anchor link: user-initiated navigation, not an
 				// automatic client-side redirect.
 				m.Mu.Lock()
-				m.results = append(m.results, OAuthMisconfigurationResult{
+				m.results = append(m.results, ProbeResult{
 					Target: m.Target,
 					Status: statusFromEvidence(EvidenceWeak, false),
 					Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("OAuth redirect_uri appears only in an anchor href at %s; user-initiated navigation, client-side redirect unconfirmed.", testURL)),
@@ -249,7 +242,7 @@ func (m *OAuthMisconfiguration) testOAuth(ctx context.Context, endpoint, payload
 				// Reflection into the Location header alone is input
 				// reflection, not confirmed XSS: exploitation depends on how
 				// the client handles the redirect target.
-				m.results = append(m.results, OAuthMisconfigurationResult{
+				m.results = append(m.results, ProbeResult{
 					Target: m.Target,
 					Status: "informational",
 					Detail: fmt.Sprintf("OAuth redirect_uri reflected in Location header at %s; input reflection noted, XSS not confirmed.", testURL),
@@ -263,7 +256,7 @@ func (m *OAuthMisconfiguration) testOAuth(ctx context.Context, endpoint, payload
 			case oauthRedirectConstructContainsURL(bodyStr, match):
 				m.Mu.Lock()
 				m.RecordPoC(req, nil, fmt.Sprintf("OAuth redirect_uri XSS reflected in body at: %s", testURL))
-				m.results = append(m.results, OAuthMisconfigurationResult{
+				m.results = append(m.results, ProbeResult{
 					Target: m.Target,
 					Status: statusFromEvidence(EvidenceConfirmed, false),
 					Detail: formatEvidenceDetail(EvidenceConfirmed, fmt.Sprintf("OAuth redirect_uri reflected causing potential XSS at %s", testURL)),
@@ -273,7 +266,7 @@ func (m *OAuthMisconfiguration) testOAuth(ctx context.Context, endpoint, payload
 				// A plain anchor link to the evil URL requires a user click:
 				// not an automatic redirect construct, not confirmed XSS.
 				m.Mu.Lock()
-				m.results = append(m.results, OAuthMisconfigurationResult{
+				m.results = append(m.results, ProbeResult{
 					Target: m.Target,
 					Status: statusFromEvidence(EvidenceWeak, false),
 					Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("OAuth redirect_uri appears only in an anchor href at %s; user-initiated navigation, XSS unconfirmed.", testURL)),
@@ -325,14 +318,14 @@ func oauthLoginPageBody(bodyLower string) bool {
 	})
 }
 
-func (m *OAuthMisconfiguration) recordProbeFailure(err error) {
+func (m *oauthMisconfiguration) recordProbeFailure(err error) {
 	m.Mu.Lock()
 	m.probeFailures++
 	m.lastProbeErr = err
 	m.Mu.Unlock()
 }
 
-func (m *OAuthMisconfiguration) recordProbeSuccess() {
+func (m *oauthMisconfiguration) recordProbeSuccess() {
 	m.Mu.Lock()
 	m.probeSuccesses++
 	m.Mu.Unlock()
@@ -342,7 +335,7 @@ func (m *OAuthMisconfiguration) recordProbeSuccess() {
 // state parameter. A valid OAuth client must reject the request (usually 400)
 // or redirect back with an error; proceeding to a redirect/consent page
 // without state indicates a CSRF-vulnerable authorization flow.
-func (m *OAuthMisconfiguration) testOAuthState(ctx context.Context, endpoint string) {
+func (m *oauthMisconfiguration) testOAuthState(ctx context.Context, endpoint string) {
 	testURL := m.Target + endpoint + "?response_type=code&client_id=test&redirect_uri=https://example.com/callback"
 
 	req, err := http.NewRequestWithContext(ctx, "GET", testURL, nil)
@@ -372,7 +365,7 @@ func (m *OAuthMisconfiguration) testOAuthState(ctx context.Context, endpoint str
 			// unauthenticated behavior, not a state-less authorize flow: keep
 			// the row inconclusive without asserting CSRF exposure.
 			m.Mu.Lock()
-			m.results = append(m.results, OAuthMisconfigurationResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: statusFromEvidence(EvidenceWeak, false),
 				Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("Authorize endpoint redirected to an authentication page (%s); state enforcement could not be assessed from this redirect.", loc)),
@@ -383,7 +376,7 @@ func (m *OAuthMisconfiguration) testOAuthState(ctx context.Context, endpoint str
 		// Proceeding to a redirect without state: the authorize flow accepted
 		// the request with no CSRF protection parameter.
 		m.Mu.Lock()
-		m.results = append(m.results, OAuthMisconfigurationResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceStrong, false),
 			Detail: formatEvidenceDetail(EvidenceStrong, fmt.Sprintf("Authorize endpoint proceeded without a state parameter (redirected to %s), leaving the flow open to CSRF.", loc)),
@@ -394,7 +387,7 @@ func (m *OAuthMisconfiguration) testOAuthState(ctx context.Context, endpoint str
 			// The 2xx body is a login/register page with consent-shaped
 			// wording, not a proceeding authorize flow: stay inconclusive.
 			m.Mu.Lock()
-			m.results = append(m.results, OAuthMisconfigurationResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: statusFromEvidence(EvidenceWeak, false),
 				Detail: formatEvidenceDetail(EvidenceWeak, "Authorize endpoint returned an authentication page; state enforcement could not be assessed from this response."),
@@ -405,7 +398,7 @@ func (m *OAuthMisconfiguration) testOAuthState(ctx context.Context, endpoint str
 		// A 2xx consent/authorization page without state means the flow
 		// proceeded without CSRF protection.
 		m.Mu.Lock()
-		m.results = append(m.results, OAuthMisconfigurationResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceStrong, false),
 			Detail: formatEvidenceDetail(EvidenceStrong, "Authorize endpoint proceeded without a state parameter, leaving the flow open to CSRF."),
@@ -415,5 +408,5 @@ func (m *OAuthMisconfiguration) testOAuthState(ctx context.Context, endpoint str
 }
 
 func init() {
-	registerSimpleModule("oauth_misconfiguration_testing", "OAuthMisconfiguration", NewOAuthMisconfiguration)
+	registerSimpleModule("oauth_misconfiguration_testing", "OAuthMisconfiguration", newOAuthMisconfiguration)
 }

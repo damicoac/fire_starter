@@ -812,7 +812,7 @@ func TestExecWithRetry(t *testing.T) {
 // password. Needs no live database — the port is refused on loopback.
 func TestPingUnreachableFailsFast(t *testing.T) {
 	dsn := "postgres://postgres:sekret@127.0.0.1:1/fire_starter?sslmode=disable"
-	err := Ping(context.Background(), dsn)
+	err := PingStore(context.Background(), dsn)
 	if err == nil {
 		t.Fatalf("expected ping failure for a refused loopback port")
 	}

@@ -25,7 +25,7 @@ func TestUnrestrictedFileUpload_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewUnrestrictedFileUpload("http://example.com")
+	module := newUnrestrictedFileUpload("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -68,7 +68,7 @@ func TestUnrestrictedFileUpload_Execute_StorageVerified(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewUnrestrictedFileUpload("http://example.com")
+	module := newUnrestrictedFileUpload("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -107,7 +107,7 @@ func TestUnrestrictedFileUpload_Execute_NoStorageProof(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewUnrestrictedFileUpload("http://example.com")
+	module := newUnrestrictedFileUpload("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -127,7 +127,7 @@ func TestUnrestrictedFileUpload_Execute_NoStorageProof(t *testing.T) {
 }
 
 func TestUnrestrictedFileUpload_Execute_CanceledContext(t *testing.T) {
-	module := NewUnrestrictedFileUpload("http://example.com")
+	module := newUnrestrictedFileUpload("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -147,7 +147,7 @@ func TestUnrestrictedFileUpload_Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewUnrestrictedFileUpload("http://example.com")
+	module := newUnrestrictedFileUpload("http://example.com")
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	if len(res) != 1 {
@@ -173,7 +173,7 @@ func TestUnrestrictedFileUpload_Execute_RejectionBodyOn200(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewUnrestrictedFileUpload("http://example.com")
+	module := newUnrestrictedFileUpload("http://example.com")
 	ctx := context.Background()
 	res, err := module.Execute(ctx)
 	if err != nil {

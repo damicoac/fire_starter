@@ -1,6 +1,6 @@
 package core
 
-// ResponsePostureAnalysis merges the passive halves of three former modules
+// responsePostureAnalysis merges the passive halves of three former modules
 // behind a single baseline GET:
 //
 //   - security headers: missing hardening headers (CSP / X-Frame-Options on
@@ -23,28 +23,21 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
-type ResponsePostureResult = ProbeResult
 
-// ResponsePostureAnalysis executes the response_posture_analysis technique.
-type ResponsePostureAnalysis struct {
+// responsePostureAnalysis executes the response_posture_analysis technique.
+type responsePostureAnalysis struct {
 	BaseModule
-	Target  string
-	results []ResponsePostureResult
+	results []ProbeResult
 	seen    map[string]bool
 }
 
-// NewResponsePostureAnalysis creates a new instance of ResponsePostureAnalysis.
-func NewResponsePostureAnalysis(target string) *ResponsePostureAnalysis {
-	return &ResponsePostureAnalysis{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+// newResponsePostureAnalysis creates a new instance of responsePostureAnalysis.
+func newResponsePostureAnalysis(target string) *responsePostureAnalysis {
+	return &responsePostureAnalysis{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -71,8 +64,8 @@ func calcEntropy(data string) float64 {
 // Execute performs ONE baseline GET of the target and evaluates all three
 // passive families against that response: security headers, version
 // fingerprints and session-cookie entropy.
-func (m *ResponsePostureAnalysis) Execute(ctx context.Context) ([]ResponsePostureResult, error) {
-	m.results = make([]ResponsePostureResult, 0)
+func (m *responsePostureAnalysis) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 	m.seen = make(map[string]bool)
 
 	req, err := http.NewRequestWithContext(ctx, "GET", m.Target, nil)
@@ -106,7 +99,7 @@ func (m *ResponsePostureAnalysis) Execute(ctx context.Context) ([]ResponsePostur
 
 // checkHeaders ports the former security-headers judgment: only judge 2xx
 // HTML responses for CSP/X-Frame-Options, and HTTPS origins for HSTS.
-func (m *ResponsePostureAnalysis) checkHeaders(ctx context.Context, req *http.Request, resp *http.Response) {
+func (m *responsePostureAnalysis) checkHeaders(ctx context.Context, req *http.Request, resp *http.Response) {
 	testURL := m.Target
 
 	missing := []string{}
@@ -147,7 +140,7 @@ var (
 // analyzer:
 // response headers, generator meta tags and script sources that reveal the
 // component/technology stack (no active file probing happens here).
-func (m *ResponsePostureAnalysis) checkFingerprints(ctx context.Context, resp *http.Response) {
+func (m *responsePostureAnalysis) checkFingerprints(ctx context.Context, resp *http.Response) {
 	if server := resp.Header.Get("Server"); server != "" {
 		m.addResult("Found Server header: "+server+" (version comparison not performed)", statusFromEvidence(EvidenceWeak, false))
 	}
@@ -176,7 +169,7 @@ func (m *ResponsePostureAnalysis) checkFingerprints(ctx context.Context, resp *h
 
 // checkCookieEntropy ports the former token-entropy judgment: session-like cookies with
 // a realistic token length and low Shannon entropy are weak tokens.
-func (m *ResponsePostureAnalysis) checkCookieEntropy(ctx context.Context, req *http.Request, resp *http.Response) {
+func (m *responsePostureAnalysis) checkCookieEntropy(ctx context.Context, req *http.Request, resp *http.Response) {
 	cookies := resp.Cookies()
 	lowEntropy := 0
 	for _, cookie := range cookies {
@@ -200,7 +193,7 @@ func (m *ResponsePostureAnalysis) checkCookieEntropy(ctx context.Context, req *h
 }
 
 // addResult appends one deduplicated finding row.
-func (m *ResponsePostureAnalysis) addResult(detail, status string) {
+func (m *responsePostureAnalysis) addResult(detail, status string) {
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
 
@@ -209,7 +202,7 @@ func (m *ResponsePostureAnalysis) addResult(detail, status string) {
 	}
 	m.seen[detail] = true
 
-	m.results = append(m.results, ResponsePostureResult{
+	m.results = append(m.results, ProbeResult{
 		Target: m.Target,
 		Status: status,
 		Detail: detail,
@@ -217,5 +210,5 @@ func (m *ResponsePostureAnalysis) addResult(detail, status string) {
 }
 
 func init() {
-	registerSimpleModule("response_posture_analysis", "ResponsePostureAnalysis", NewResponsePostureAnalysis)
+	registerSimpleModule("response_posture_analysis", "ResponsePostureAnalysis", newResponsePostureAnalysis)
 }

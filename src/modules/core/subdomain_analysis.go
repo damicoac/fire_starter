@@ -12,13 +12,11 @@ import (
 	"time"
 )
 
-type SubdomainAnalysisResult = ProbeResult
 
-// SubdomainAnalysis executes the subdomain_analysis security technique.
-type SubdomainAnalysis struct {
+// subdomainAnalysis executes the subdomain_analysis security technique.
+type subdomainAnalysis struct {
 	BaseModule
-	Target      string
-	results     []SubdomainAnalysisResult
+	results     []ProbeResult
 	resolve     func(host string) ([]string, error)
 	lookupCNAME func(ctx context.Context, host string) (string, error)
 	wordlist    []string
@@ -28,38 +26,37 @@ func defaultLookupCNAME(ctx context.Context, host string) (string, error) {
 	return net.DefaultResolver.LookupCNAME(ctx, host)
 }
 
-// NewSubdomainAnalysis creates a new instance of SubdomainAnalysis.
-func NewSubdomainAnalysis(target string) *SubdomainAnalysis {
+// newSubdomainAnalysis creates a new instance of subdomainAnalysis.
+func newSubdomainAnalysis(target string) *subdomainAnalysis {
 	// Strip scheme, path and port: DNS lookups need a bare hostname.
 	target = ExtractTargetHost(target)
-	return &SubdomainAnalysis{
+	return &subdomainAnalysis{
 		BaseModule: BaseModule{
 			Client:     NewHTTPClient(10 * time.Second),
 			MaxThreads: 5,
 		},
-		Target:      target,
 		lookupCNAME: defaultLookupCNAME,
 		wordlist:    getDefaultWordlist(),
 	}
 }
 
 // SetResolver injects a custom DNS resolution function (used by tests).
-func (m *SubdomainAnalysis) SetResolver(fn func(host string) ([]string, error)) {
+func (m *subdomainAnalysis) SetResolver(fn func(host string) ([]string, error)) {
 	m.resolve = fn
 }
 
 // SetLookupCNAME injects a custom CNAME lookup function (used by tests).
-func (m *SubdomainAnalysis) SetLookupCNAME(fn func(ctx context.Context, host string) (string, error)) {
+func (m *subdomainAnalysis) SetLookupCNAME(fn func(ctx context.Context, host string) (string, error)) {
 	m.lookupCNAME = fn
 }
 
 // SetWordlist injects a custom wordlist (used by tests).
-func (m *SubdomainAnalysis) SetWordlist(words []string) {
+func (m *subdomainAnalysis) SetWordlist(words []string) {
 	m.wordlist = words
 }
 
-func (m *SubdomainAnalysis) Execute(ctx context.Context) ([]SubdomainAnalysisResult, error) {
-	m.results = make([]SubdomainAnalysisResult, 0)
+func (m *subdomainAnalysis) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 
 	if m.Target == "" {
 		m.addResult("No resolvable target hostname after normalization", statusFromEvidence(EvidenceWeak, false))
@@ -242,10 +239,10 @@ func randomHexLabel() string {
 	return randomHexToken(8, "")
 }
 
-func (m *SubdomainAnalysis) addResult(detail, status string) {
+func (m *subdomainAnalysis) addResult(detail, status string) {
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
-	m.results = append(m.results, SubdomainAnalysisResult{
+	m.results = append(m.results, ProbeResult{
 		Target: m.Target,
 		Status: status,
 		Detail: detail,
@@ -263,7 +260,7 @@ var takeoverSignatures = map[string]string{
 // checkTakeover performs the takeover half of the analysis for one label: a
 // single CNAME lookup, and only when the CNAME matches a provider signature
 // an HTTP fetch with the provider-marker check.
-func (m *SubdomainAnalysis) checkTakeover(ctx context.Context, sub string) {
+func (m *subdomainAnalysis) checkTakeover(ctx context.Context, sub string) {
 	lookup := m.lookupCNAME
 	if lookup == nil {
 		lookup = defaultLookupCNAME
@@ -301,7 +298,7 @@ func (m *SubdomainAnalysis) checkTakeover(ctx context.Context, sub string) {
 // probeTakeover fetches the subdomain over the given scheme and reports
 // whether the fetch succeeded and whether the provider error marker was
 // served (takeover confirmed).
-func (m *SubdomainAnalysis) probeTakeover(ctx context.Context, sub, scheme, cname, errorSig string) (fetched, confirmed bool) {
+func (m *subdomainAnalysis) probeTakeover(ctx context.Context, sub, scheme, cname, errorSig string) (fetched, confirmed bool) {
 	req, err := http.NewRequestWithContext(ctx, "GET", scheme+"://"+sub, nil)
 	if err != nil {
 		return false, false
@@ -322,7 +319,7 @@ func (m *SubdomainAnalysis) probeTakeover(ctx context.Context, sub, scheme, cnam
 	if strings.Contains(string(bodyBytes), errorSig) {
 		m.Mu.Lock()
 		m.RecordPoC(req, nil, "Subdomain "+sub+" is vulnerable to takeover via "+cname)
-		m.results = append(m.results, SubdomainAnalysisResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "vulnerable",
 			Detail: "Subdomain " + sub + " is vulnerable to takeover via " + cname,
@@ -334,7 +331,7 @@ func (m *SubdomainAnalysis) probeTakeover(ctx context.Context, sub, scheme, cnam
 }
 
 func init() {
-	registerSimpleModule("subdomain_analysis", "SubdomainAnalysis", NewSubdomainAnalysis)
+	registerSimpleModule("subdomain_analysis", "SubdomainAnalysis", newSubdomainAnalysis)
 }
 
 // getDefaultWordlist returns a common subdomain wordlist for brute-force enumeration

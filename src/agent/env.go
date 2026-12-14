@@ -81,11 +81,7 @@ func dispatchToolCall(ctx context.Context, env *agentEnv, call fantasy.ToolCallC
 	}
 
 	if !helperMode {
-		selectedPhase := matrix.PhaseReconnaissance
-		if stage, ok := env.toolStageByName[call.ToolName]; ok {
-			selectedPhase = stage
-		}
-		log.Infof("TOOL_SELECTED tool=%s phase=%s", call.ToolName, selectedPhase)
+		logToolSelected(env, call.ToolName)
 	}
 
 	switch call.ToolName {
@@ -97,6 +93,29 @@ func dispatchToolCall(ctx context.Context, env *agentEnv, call fantasy.ToolCallC
 		return dispatchQueryKnowledgeGraph(env, call, currentTarget)
 	}
 	return dispatchTechniqueTool(ctx, env, call, helperMode, currentTarget)
+}
+
+// logToolSelected emits the TOOL_SELECTED phase-attribution log line,
+// resolving the tool's stage from the run's toolStageByName map
+// (reconnaissance when unknown). Shared by the target loop's dispatch and its
+// submit-turn logging.
+func logToolSelected(env *agentEnv, toolName string) {
+	selectedPhase := matrix.PhaseReconnaissance
+	if stage, ok := env.toolStageByName[toolName]; ok {
+		selectedPhase = stage
+	}
+	log.Infof("TOOL_SELECTED tool=%s phase=%s", toolName, selectedPhase)
+}
+
+// dispatchToolResultPart dispatches one tool call and wraps the result text as
+// a tool-result part for the transcript. The shared construction site for the
+// target loop's per-turn dispatch and the helper sub-agent's turn dispatch.
+func dispatchToolResultPart(ctx context.Context, env *agentEnv, tc fantasy.ToolCallContent, origVulnID, currentTarget string) fantasy.ToolResultPart {
+	res := dispatchToolCall(ctx, env, tc, origVulnID, currentTarget)
+	return fantasy.ToolResultPart{
+		ToolCallID: tc.ToolCallID,
+		Output:     fantasy.ToolResultOutputContentText{Text: res},
+	}
 }
 
 // dispatchAdvanceTargetPhase advances a target to the next red team phase. The

@@ -184,7 +184,7 @@ const ANSI_DARK_TEXT = new Set([46, 214, 220, 226, 245, 86, 111, 205]);
 // `.badge.b-dark`); derived so the two tables cannot drift.
 const BRIGHT_FILLS = new Set([...ANSI_DARK_TEXT].map((code) => ANSI_VAR[code]));
 
-export function severityLabel(sev) {
+function severityLabel(sev) {
   return String(sev ?? "").trim().toLowerCase();
 }
 
@@ -193,13 +193,8 @@ export function severityRankOf(sev) {
   return r === undefined ? 5 : r; // unknown sorts last (Go len(severityRank))
 }
 
-export function severityColorVar(sev) {
+function severityColorVar(sev) {
   const ansi = ownGet(SEVERITY_ANSI, severityLabel(sev));
-  return ANSI_VAR[ansi ?? 240];
-}
-
-export function statusColorVar(status) {
-  const ansi = ownGet(STATUS_ANSI, String(status ?? "").trim().toLowerCase());
   return ANSI_VAR[ansi ?? 240];
 }
 

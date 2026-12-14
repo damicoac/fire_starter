@@ -1,7 +1,7 @@
 // sitemap-shared.js — sitemap tree/filter semantics shared by the netmap SVG
 // engine (netmap.js) and the Sitemap tree view (views/sitemap.js). Pure ports
-// of the terminal-era sitemap semantics and matrix.SiteNode.SortedChildren.
-// Zero dependencies.
+// of the terminal-era sitemap semantics: children ordered alphabetically by
+// path key, status filters over HTTP bands. Zero dependencies.
 
 /** siteFilter.matches: structural (0) never
  * matches; no3xx hides 300≤s<400, no4xx hides s≥400. */
@@ -18,8 +18,7 @@ export function joinSitePath(parent, segment) {
   return parent + '/' + segment;
 }
 
-/** Mirror of matrix.SiteNode.SortedChildren: [path, node] entries of
- * node.children, alphabetical by path key. */
+/** [path, node] entries of node.children, alphabetical by path key. */
 export function sortedChildren(node) {
   const kids = node && node.children ? Object.entries(node.children) : [];
   kids.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));

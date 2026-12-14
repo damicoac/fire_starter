@@ -1,6 +1,6 @@
 // Package core_test drives host_header_injection end to end through the
 // registry: candidate discovery is exercised on the honest path by planting
-// links/forms on an httptest root page the WebCrawler can crawl.
+// links/forms on an httptest root page the webCrawler can crawl.
 package core_test
 
 import (

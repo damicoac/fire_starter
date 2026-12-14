@@ -11,20 +11,19 @@ import (
 	"time"
 )
 
-type PathTraversalAttackResult = ProbeResult
 type baselineInfo struct {
 	statusCode int
 	bodySize   int
 	body       string
 }
 
-// PathValidator implements reflection and status/size diffing logic.
-type PathValidator struct {
+// pathValidator implements reflection and status/size diffing logic.
+type pathValidator struct {
 	Baseline baselineInfo
 }
 
 // Validate checks if the response indicates a successful path traversal.
-func (v *PathValidator) Validate(resp *http.Response, body string, payload string) (bool, string) {
+func (v *pathValidator) Validate(resp *http.Response, body string, payload string) (bool, string) {
 	// A response identical to the nonexistent-file baseline in both status and
 	// body size carries no new information; judging it would flag soft-404
 	// pages and pre-existing published content as traversal successes.
@@ -46,20 +45,15 @@ func (v *PathValidator) Validate(resp *http.Response, body string, payload strin
 	return false, ""
 }
 
-// PathTraversalAttack executes the path_traversal_attack security technique.
-type PathTraversalAttack struct {
+// pathTraversalAttack executes the path_traversal_attack security technique.
+type pathTraversalAttack struct {
 	BaseModule
-	Target string
 }
 
-// NewPathTraversalAttack creates a new instance of PathTraversalAttack.
-func NewPathTraversalAttack(target string) *PathTraversalAttack {
-	return &PathTraversalAttack{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+// newPathTraversalAttack creates a new instance of pathTraversalAttack.
+func newPathTraversalAttack(target string) *pathTraversalAttack {
+	return &pathTraversalAttack{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -79,7 +73,7 @@ var traversalPayloads = []string{
 	"../../../etc/passwd%00",
 }
 
-func (m *PathTraversalAttack) getBaseline(ctx context.Context, u *url.URL, vectors []InputVector) (map[string]baselineInfo, error) {
+func (m *pathTraversalAttack) getBaseline(ctx context.Context, u *url.URL, vectors []InputVector) (map[string]baselineInfo, error) {
 	baselines := make(map[string]baselineInfo)
 	var firstErr error
 	for _, v := range vectors {
@@ -123,7 +117,7 @@ func (m *PathTraversalAttack) getBaseline(ctx context.Context, u *url.URL, vecto
 // path_append vector cannot go through BuildRequestWithVector (its key is not
 // a "path[i]" segment and the payload must reach the wire verbatim), so it is
 // constructed as a raw URL string instead.
-func (m *PathTraversalAttack) newRequestForVector(ctx context.Context, u *url.URL, vector InputVector, payload string) (*http.Request, error) {
+func (m *pathTraversalAttack) newRequestForVector(ctx context.Context, u *url.URL, vector InputVector, payload string) (*http.Request, error) {
 	var req *http.Request
 	var err error
 	if vector.Type == VectorPathSegment && vector.Key == "path_append" {
@@ -163,8 +157,8 @@ func rawTraversalURL(u *url.URL, payload string) string {
 }
 
 // Execute performs the path traversal scan.
-func (m *PathTraversalAttack) Execute(ctx context.Context) ([]PathTraversalAttackResult, error) {
-	var results []PathTraversalAttackResult
+func (m *pathTraversalAttack) Execute(ctx context.Context) ([]ProbeResult, error) {
+	var results []ProbeResult
 	var mu sync.Mutex
 	var firstErr error
 
@@ -247,7 +241,7 @@ func (m *PathTraversalAttack) Execute(ctx context.Context) ([]PathTraversalAttac
 		if firstErr != nil {
 			detail += " First error: " + firstErr.Error()
 		}
-		results = append(results, PathTraversalAttackResult{
+		results = append(results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, detail),
@@ -264,7 +258,7 @@ func (m *PathTraversalAttack) Execute(ctx context.Context) ([]PathTraversalAttac
 	return results, nil
 }
 
-func (m *PathTraversalAttack) testVector(ctx context.Context, u *url.URL, vector InputVector, payload string, baseline baselineInfo) (*PathTraversalAttackResult, error) {
+func (m *pathTraversalAttack) testVector(ctx context.Context, u *url.URL, vector InputVector, payload string, baseline baselineInfo) (*ProbeResult, error) {
 	req, err := m.newRequestForVector(ctx, u, vector, payload)
 	if err != nil {
 		return nil, err
@@ -282,13 +276,13 @@ func (m *PathTraversalAttack) testVector(ctx context.Context, u *url.URL, vector
 	}
 	bodyStr := string(bodyBytes)
 
-	// Step 3: Use PathValidator
-	validator := PathValidator{Baseline: baseline}
+	// Step 3: Use pathValidator
+	validator := pathValidator{Baseline: baseline}
 	isVulnerable, detail := validator.Validate(resp, bodyStr, payload)
 
 	if isVulnerable {
 		m.RecordPoC(req, nil, detail)
-		return &PathTraversalAttackResult{
+		return &ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceConfirmed, false),
 			Detail: detail,
@@ -299,5 +293,5 @@ func (m *PathTraversalAttack) testVector(ctx context.Context, u *url.URL, vector
 }
 
 func init() {
-	registerSimpleModule("path_traversal_attack", "PathTraversalAttack", NewPathTraversalAttack)
+	registerSimpleModule("path_traversal_attack", "PathTraversalAttack", newPathTraversalAttack)
 }

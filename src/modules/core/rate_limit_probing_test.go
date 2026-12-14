@@ -21,7 +21,7 @@ func TestRateLimitProbing_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRateLimitProbing("http://example.com")
+	module := newRateLimitProbing("http://example.com")
 	module.SetThreads(1)
 
 	ctx := context.Background()
@@ -65,7 +65,7 @@ func TestRateLimitProbing_Execute_SecureWhenCorroboratedThrottleDetected(t *test
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRateLimitProbing("http://example.com")
+	module := newRateLimitProbing("http://example.com")
 	module.SetThreads(1)
 
 	results, err := module.Execute(context.Background())
@@ -94,7 +94,7 @@ func TestRateLimitProbing_Execute_SecureWhenFullyThrottled(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRateLimitProbing("http://example.com")
+	module := newRateLimitProbing("http://example.com")
 	module.SetThreads(1)
 
 	results, err := module.Execute(context.Background())
@@ -116,7 +116,7 @@ func TestRateLimitProbing_Execute_InconclusiveWhenBaselineFails(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRateLimitProbing("http://example.com")
+	module := newRateLimitProbing("http://example.com")
 	module.SetThreads(1)
 
 	results, err := module.Execute(context.Background())
@@ -141,7 +141,7 @@ func TestRateLimitProbing_Execute_InconclusiveWhenAuthProtected(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRateLimitProbing("http://example.com")
+	module := newRateLimitProbing("http://example.com")
 	module.SetThreads(1)
 
 	results, err := module.Execute(context.Background())
@@ -173,7 +173,7 @@ func TestRateLimitProbing_Execute_InconclusiveWhenWeakSignalOnly(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRateLimitProbing("http://example.com")
+	module := newRateLimitProbing("http://example.com")
 	module.SetThreads(1)
 
 	results, err := module.Execute(context.Background())
@@ -186,7 +186,7 @@ func TestRateLimitProbing_Execute_InconclusiveWhenWeakSignalOnly(t *testing.T) {
 }
 
 func TestRateLimitProbing__Execute_CanceledContext(t *testing.T) {
-	module := NewRateLimitProbing("http://example.com")
+	module := newRateLimitProbing("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -194,7 +194,7 @@ func TestRateLimitProbing__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestRateLimitProbing__Execute_InvalidURL(t *testing.T) {
-	module := NewRateLimitProbing("http://invalid-url-:foo")
+	module := newRateLimitProbing("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -212,7 +212,7 @@ func TestRateLimitProbing__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRateLimitProbing("http://example.com")
+	module := newRateLimitProbing("http://example.com")
 	ctx := context.Background()
 	results, err := module.Execute(ctx)
 	if err != nil {

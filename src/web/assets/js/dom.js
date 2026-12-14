@@ -9,6 +9,21 @@ export function updateScrollPct(scrollEl, pctEl) {
   pctEl.textContent = `${pct}%`;
 }
 
+/** Focus a filter input and select its text; no-op on a null input. */
+export function focusFilterInput(input) {
+  if (!input) return;
+  input.focus();
+  input.select();
+}
+
+/** Write value into a filter input unless the user is editing it, so an
+ * in-progress keystroke is never clobbered by a render. */
+export function syncFilterInput(input, value) {
+  if (input && input.value !== value && document.activeElement !== input) {
+    input.value = value;
+  }
+}
+
 /** Synthetic double-click detector for list containers whose rows are replaced
  * on selection (preventing native dblclick). Returns true on the second click
  * on the same key within windowMs, resetting the latch. */

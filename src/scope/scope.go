@@ -245,6 +245,24 @@ func (g *Guard) DialGuard() func(ctx context.Context, network, addr string) erro
 	}
 }
 
+// IsLoopbackHost reports whether host is a loopback name or address: ""
+// (unspecified bind target), "localhost" case-insensitively (including
+// dot-suffixed forms), "::1", or any loopback IP literal (127.0.0.0/8
+// included). Bracketed IPv6 ("[::1]") and surrounding space are normalized.
+// Hostnames that merely start with "127." (e.g. "127.evil.com") are NOT
+// loopback: the grant feeds user-controlled hostnames (the CORS
+// sibling-origin gate), so only parseable literals count.
+func IsLoopbackHost(host string) bool {
+	host = strings.TrimSpace(host)
+	host = strings.Trim(host, "[]")
+	host = strings.ToLower(host)
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "::1" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // ResolveIPs resolves a target string (URL, IP literal, or hostname) to its
 // routable IP addresses, excluding unspecified addresses (0.0.0.0, ::) and
 // duplicates. URLs are reduced to their hostname first; unresolvable input

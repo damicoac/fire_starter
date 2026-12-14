@@ -55,7 +55,7 @@ func TestOSCommandInjection_Comprehensive(t *testing.T) {
 	defer ts.Close()
 
 	ctx := context.Background()
-	m := NewOSCommandInjection(ts.URL)
+	m := newOSCommandInjection(ts.URL)
 	m.SetThreshold(200 * time.Millisecond) // Set threshold to be triggered by our mock sleep
 	m.MaxThreads = 1                       // Sequential for easier debugging if needed
 
@@ -106,7 +106,7 @@ func TestOSCommandInjection_FalsePositive_TimeBased(t *testing.T) {
 	defer ts.Close()
 
 	ctx := context.Background()
-	m := NewOSCommandInjection(ts.URL)
+	m := newOSCommandInjection(ts.URL)
 	m.SetThreshold(200 * time.Millisecond)
 
 	results, err := m.Execute(ctx)
@@ -133,7 +133,7 @@ func TestOSCommandInjection_EchoPageNoFalsePositive(t *testing.T) {
 	defer ts.Close()
 
 	ctx := context.Background()
-	m := NewOSCommandInjection(ts.URL)
+	m := newOSCommandInjection(ts.URL)
 	m.MaxThreads = 1
 
 	results, err := m.Execute(ctx)
@@ -147,7 +147,7 @@ func TestOSCommandInjection_EchoPageNoFalsePositive(t *testing.T) {
 }
 
 func TestOSCommandInjection_Execute_CanceledContext(t *testing.T) {
-	module := NewOSCommandInjection("http://example.com")
+	module := newOSCommandInjection("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -169,7 +169,7 @@ func TestOSCommandInjection_Execute_CanceledContext(t *testing.T) {
 }
 
 func TestOSCommandInjection_Execute_InvalidURL(t *testing.T) {
-	module := NewOSCommandInjection("http://invalid-url-:foo")
+	module := newOSCommandInjection("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -187,7 +187,7 @@ func TestOSCommandInjection_Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewOSCommandInjection("http://example.com")
+	module := newOSCommandInjection("http://example.com")
 	ctx := context.Background()
 	results, err := module.Execute(ctx)
 	if err != nil {

@@ -1,7 +1,6 @@
 package matrix
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -88,20 +87,14 @@ func InitDB(dsn string) (*sql.DB, error) {
 	return nil, nil
 }
 
-// ActiveStore returns the active Store singleton, or ErrDBNotInitialized.
-func ActiveStore() (Store, error) {
+// activeStore returns the active Store singleton, or ErrDBNotInitialized.
+func activeStore() (Store, error) {
 	dbMu.RLock()
 	defer dbMu.RUnlock()
 	if storeInstance == nil {
 		return nil, ErrDBNotInitialized
 	}
 	return storeInstance, nil
-}
-
-// Ping verifies the configured database is reachable without touching the
-// singleton. An empty dsn resolves through ResolveDBURI.
-func Ping(ctx context.Context, dsn string) error {
-	return PingStore(ctx, dsn)
 }
 
 // CloseDB closes the active database store if one is open.
@@ -156,7 +149,7 @@ func retryExec(maxAttempts int, initialBackoff, maxBackoff time.Duration, isRetr
 
 // LogExecution writes an execution output to the active store.
 func LogExecution(targetDomain string, jsonOutput string) error {
-	st, err := ActiveStore()
+	st, err := activeStore()
 	if err != nil {
 		return err
 	}
@@ -266,7 +259,7 @@ func prepareVulnParams(status, severity string, evidence VulnEvidence) (resolved
 }
 
 func LogVulnerabilityWithStatus(vulnID string, targetDomain string, finding string, testCode string, exploitable string, status string, severity string, evidence VulnEvidence) error {
-	st, err := ActiveStore()
+	st, err := activeStore()
 	if err != nil {
 		return err
 	}
@@ -311,7 +304,7 @@ func FilterResolvedVulnerabilities(records []VulnInfo) []VulnInfo {
 }
 
 func MarkVulnerabilityDisproven(vulnID string) error {
-	st, err := ActiveStore()
+	st, err := activeStore()
 	if err != nil {
 		return err
 	}
@@ -414,7 +407,7 @@ func scanScanRows(rows *sql.Rows) ([]StoredScan, error) {
 
 // GetVulnerabilities retrieves all vulnerability findings from the active store.
 func GetVulnerabilities() ([]VulnInfo, error) {
-	st, err := ActiveStore()
+	st, err := activeStore()
 	if err != nil {
 		return nil, err
 	}
@@ -423,7 +416,7 @@ func GetVulnerabilities() ([]VulnInfo, error) {
 
 // GetVulnerabilitiesByTarget retrieves vulnerability findings filtered by a target domain.
 func GetVulnerabilitiesByTarget(targetDomain string) ([]VulnInfo, error) {
-	st, err := ActiveStore()
+	st, err := activeStore()
 	if err != nil {
 		return nil, err
 	}
@@ -432,7 +425,7 @@ func GetVulnerabilitiesByTarget(targetDomain string) ([]VulnInfo, error) {
 
 // VulnerabilityStatusByID returns the persisted status of vulnID.
 func VulnerabilityStatusByID(vulnID string) (status string, found bool, err error) {
-	st, err := ActiveStore()
+	st, err := activeStore()
 	if err != nil {
 		return "", false, err
 	}
@@ -441,7 +434,7 @@ func VulnerabilityStatusByID(vulnID string) (status string, found bool, err erro
 
 // IsPayloadExecuted reports whether payloadHash was already executed against target.
 func IsPayloadExecuted(payloadHash, target string) (bool, error) {
-	st, err := ActiveStore()
+	st, err := activeStore()
 	if err != nil {
 		return false, err
 	}
@@ -450,7 +443,7 @@ func IsPayloadExecuted(payloadHash, target string) (bool, error) {
 
 // RecordPayloadExecuted records a tool execution hash in the active store.
 func RecordPayloadExecuted(payloadHash, toolName, target string) error {
-	st, err := ActiveStore()
+	st, err := activeStore()
 	if err != nil {
 		return err
 	}
@@ -477,7 +470,7 @@ var targetStateJSONColumns = map[string]bool{
 }
 
 func SaveTargetState(st StoredTargetState) error {
-	store, err := ActiveStore()
+	store, err := activeStore()
 	if err != nil {
 		return err
 	}
@@ -485,7 +478,7 @@ func SaveTargetState(st StoredTargetState) error {
 }
 
 func SaveTargetExecutedTools(targetDomain string, executedTools []string) error {
-	store, err := ActiveStore()
+	store, err := activeStore()
 	if err != nil {
 		return err
 	}
@@ -493,7 +486,7 @@ func SaveTargetExecutedTools(targetDomain string, executedTools []string) error 
 }
 
 func SaveTargetCredentials(targetDomain string, creds []CredentialInfo) error {
-	store, err := ActiveStore()
+	store, err := activeStore()
 	if err != nil {
 		return err
 	}
@@ -501,7 +494,7 @@ func SaveTargetCredentials(targetDomain string, creds []CredentialInfo) error {
 }
 
 func SaveTargetPortServices(targetDomain string, services map[int]string) error {
-	store, err := ActiveStore()
+	store, err := activeStore()
 	if err != nil {
 		return err
 	}
@@ -509,7 +502,7 @@ func SaveTargetPortServices(targetDomain string, services map[int]string) error 
 }
 
 func LoadTargetStates() ([]StoredTargetState, error) {
-	store, err := ActiveStore()
+	store, err := activeStore()
 	if err != nil {
 		return nil, err
 	}
@@ -517,7 +510,7 @@ func LoadTargetStates() ([]StoredTargetState, error) {
 }
 
 func ResetTargetState(targetDomain string) error {
-	store, err := ActiveStore()
+	store, err := activeStore()
 	if err != nil {
 		return err
 	}

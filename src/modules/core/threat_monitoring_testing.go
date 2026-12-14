@@ -15,28 +15,22 @@ import (
 	"time"
 )
 
-type ThreatMonitoringResult = ProbeResult
 
-// ThreatMonitoringTesting encapsulates the state and logic for testing if a target has active threat monitoring.
-type ThreatMonitoringTesting struct {
+// threatMonitoringTesting encapsulates the state and logic for testing if a target has active threat monitoring.
+type threatMonitoringTesting struct {
 	BaseModule
-	Target     string
 	burstCount int
 }
 
-// NewThreatMonitoringTesting creates a new instance of ThreatMonitoringTesting with the specified target URL.
-func NewThreatMonitoringTesting(target string) *ThreatMonitoringTesting {
-	return &ThreatMonitoringTesting{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target:     EnsureHTTPPrefix(target),
+// newThreatMonitoringTesting creates a new instance of threatMonitoringTesting with the specified target URL.
+func newThreatMonitoringTesting(target string) *threatMonitoringTesting {
+	return &threatMonitoringTesting{
+		BaseModule: newProbeBase(5, target),
 		burstCount: 50,
 	}
 }
 
-func (m *ThreatMonitoringTesting) SetBurstCount(count int) {
+func (m *threatMonitoringTesting) SetBurstCount(count int) {
 	if count < 1 {
 		count = 1
 	}
@@ -45,8 +39,8 @@ func (m *ThreatMonitoringTesting) SetBurstCount(count int) {
 
 // Execute runs the threat monitoring test against the configured target.
 // It sends a burst of potentially malicious payloads to see if the server actively blocks or rate-limits the connection.
-func (m *ThreatMonitoringTesting) Execute(ctx context.Context) ([]ThreatMonitoringResult, error) {
-	results := make([]ThreatMonitoringResult, 0)
+func (m *threatMonitoringTesting) Execute(ctx context.Context) ([]ProbeResult, error) {
+	results := make([]ProbeResult, 0)
 
 	// Baseline: a successful pre-burst baseline is required before burst behavior can
 	// be attributed to active blocking rather than plain overload.
@@ -56,14 +50,14 @@ func (m *ThreatMonitoringTesting) Execute(ctx context.Context) ([]ThreatMonitori
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return results, ctxErr
 		}
-		return append(results, ThreatMonitoringResult{
+		return append(results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("Target is down or unreachable during baseline check: %v", err)),
 		}), nil
 	}
 	if baselineStatus == http.StatusUnauthorized || baselineStatus == http.StatusForbidden {
-		return append(results, ThreatMonitoringResult{
+		return append(results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, "Baseline endpoint is auth-gated (401/403), so unauthenticated threat-monitoring probing is inconclusive."),
@@ -72,14 +66,14 @@ func (m *ThreatMonitoringTesting) Execute(ctx context.Context) ([]ThreatMonitori
 	if baselineStatus == http.StatusTooManyRequests || baselineStatus == http.StatusNotAcceptable {
 		// A baseline that already throttles/refuses makes burst-driven block
 		// statuses indistinguishable from steady-state behavior.
-		return append(results, ThreatMonitoringResult{
+		return append(results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: fmt.Sprintf("Baseline endpoint already returns HTTP %d (429/406), so burst behavior cannot be attributed to active threat monitoring.", baselineStatus),
 		}), nil
 	}
 	if baselineStatus >= http.StatusInternalServerError {
-		return append(results, ThreatMonitoringResult{
+		return append(results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("Baseline returned HTTP %d; burst behavior cannot be attributed to active blocking.", baselineStatus)),
@@ -216,13 +210,13 @@ func (m *ThreatMonitoringTesting) Execute(ctx context.Context) ([]ThreatMonitori
 		// Only refused/reset-style failures after the burst support an active-block
 		// attribution; timeouts alone are indistinguishable from overload.
 		if refusedDuringBurst && threatMonitorIsRefusalErr(verifyErr) {
-			return append(results, ThreatMonitoringResult{
+			return append(results, ProbeResult{
 				Target: m.Target,
 				Status: statusFromEvidence(EvidenceConfirmed, true),
 				Detail: formatEvidenceDetail(EvidenceConfirmed, "Active blocking detected: connections were refused or reset during and after the aggressive burst."),
 			}), nil
 		}
-		return append(results, ThreatMonitoringResult{
+		return append(results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("Verification request failed (%v; burst refusals: %d, burst timeouts: %d); cannot distinguish server overload from active blocking.", verifyErr, refusedCount, timeoutCount)),
@@ -230,7 +224,7 @@ func (m *ThreatMonitoringTesting) Execute(ctx context.Context) ([]ThreatMonitori
 	}
 
 	if blockedDuringBurst || (verifyStatus != baselineStatus && (verifyStatus == http.StatusForbidden || verifyStatus == http.StatusNotAcceptable || verifyStatus == http.StatusTooManyRequests || verifyStatus == http.StatusUnauthorized)) {
-		return append(results, ThreatMonitoringResult{
+		return append(results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceConfirmed, true),
 			Detail: formatEvidenceDetail(EvidenceConfirmed, "Active monitoring detected. Server actively blocked requests during or after aggressive burst."),
@@ -241,7 +235,7 @@ func (m *ThreatMonitoringTesting) Execute(ctx context.Context) ([]ThreatMonitori
 	if readFailures > 0 {
 		cleanDetail += fmt.Sprintf(" (%d burst response(s) could not be read; WAF-marker check was skipped for them)", readFailures)
 	}
-	return append(results, ThreatMonitoringResult{
+	return append(results, ProbeResult{
 		Target: m.Target,
 		// "No monitoring observed" is an observation about controls, not a
 		// confirmed vulnerability; report it as informational.
@@ -250,7 +244,7 @@ func (m *ThreatMonitoringTesting) Execute(ctx context.Context) ([]ThreatMonitori
 	}), nil
 }
 
-func (m *ThreatMonitoringTesting) getBaseline(ctx context.Context) (int, string, error) {
+func (m *threatMonitoringTesting) getBaseline(ctx context.Context) (int, string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", m.Target, nil)
 	if err != nil {
 		return 0, "", err
@@ -315,7 +309,7 @@ func init() {
 		target := PayloadString(payload, "url", "")
 		onLog(fmt.Sprintf("Starting ThreatMonitoringTesting on: %s", target))
 
-		tester := NewThreatMonitoringTesting(target)
+		tester := newThreatMonitoringTesting(target)
 		tester.SetBurstCount(PayloadInt(payload, "burst_count", 50))
 
 		return ModuleWrapper{

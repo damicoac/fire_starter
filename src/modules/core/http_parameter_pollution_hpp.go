@@ -6,16 +6,13 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 )
 
-type HttpParameterPollutionHppResult = ProbeResult
 
-// HttpParameterPollutionHpp executes the http_parameter_pollution_hpp security technique.
-type HttpParameterPollutionHpp struct {
+// httpParameterPollutionHpp executes the http_parameter_pollution_hpp security technique.
+type httpParameterPollutionHpp struct {
 	BaseModule
-	Target  string
-	results []HttpParameterPollutionHppResult
+	results []ProbeResult
 	// Count of probes that failed on transport/build/body-read errors.
 	probeErrs []string
 }
@@ -23,20 +20,16 @@ type HttpParameterPollutionHpp struct {
 // hppPollutedValue is the benign marker appended for the polluted probe.
 const hppPollutedValue = "polluted_value_12345"
 
-// NewHttpParameterPollutionHpp creates a new instance.
-func NewHttpParameterPollutionHpp(target string) *HttpParameterPollutionHpp {
-	return &HttpParameterPollutionHpp{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+// newHttpParameterPollutionHpp creates a new instance.
+func newHttpParameterPollutionHpp(target string) *httpParameterPollutionHpp {
+	return &httpParameterPollutionHpp{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
-func (m *HttpParameterPollutionHpp) Execute(ctx context.Context) ([]HttpParameterPollutionHppResult, error) {
+func (m *httpParameterPollutionHpp) Execute(ctx context.Context) ([]ProbeResult, error) {
 	m.Mu.Lock()
-	m.results = make([]HttpParameterPollutionHppResult, 0)
+	m.results = make([]ProbeResult, 0)
 	m.probeErrs = nil
 	m.Mu.Unlock()
 
@@ -74,7 +67,7 @@ func (m *HttpParameterPollutionHpp) Execute(ctx context.Context) ([]HttpParamete
 
 	m.Mu.Lock()
 	if len(m.results) == 0 && len(m.probeErrs) > 0 {
-		m.results = append(m.results, HttpParameterPollutionHppResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("All probes failed; first error: %s", m.probeErrs[0])),
@@ -88,7 +81,7 @@ func (m *HttpParameterPollutionHpp) Execute(ctx context.Context) ([]HttpParamete
 // It runs on the shared session-aware GetBody helper; failures surface as
 // errors so the caller's probe-error accounting and the all-probes-failed
 // summary keep their shape.
-func (m *HttpParameterPollutionHpp) hppFetch(ctx context.Context, u *url.URL, rawQuery string) (int, string, error) {
+func (m *httpParameterPollutionHpp) hppFetch(ctx context.Context, u *url.URL, rawQuery string) (int, string, error) {
 	testURL := *u
 	testURL.RawQuery = rawQuery
 
@@ -99,7 +92,7 @@ func (m *HttpParameterPollutionHpp) hppFetch(ctx context.Context, u *url.URL, ra
 	return status, string(body), nil
 }
 
-func (m *HttpParameterPollutionHpp) testParameter(ctx context.Context, u *url.URL, originalQuery url.Values, paramToPollute string, baselineStatus int) {
+func (m *httpParameterPollutionHpp) testParameter(ctx context.Context, u *url.URL, originalQuery url.Values, paramToPollute string, baselineStatus int) {
 	// Control: the target parameter alone set to a benign value; other params
 	// kept. Distinguishes "server chokes on garbage input" from true HPP.
 	qControl := url.Values{}
@@ -171,7 +164,7 @@ func (m *HttpParameterPollutionHpp) testParameter(ctx context.Context, u *url.UR
 		req, _ := http.NewRequestWithContext(ctx, "GET", (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawQuery: rawPolluted}).String(), nil)
 		m.Mu.Lock()
 		m.RecordPoC(req, nil, detail)
-		m.results = append(m.results, HttpParameterPollutionHppResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceConfirmed, false),
 			Detail: formatEvidenceDetail(EvidenceConfirmed, detail),
@@ -198,5 +191,5 @@ func hppConcatenationEvidence(body, originalVal, pollutedVal string) bool {
 }
 
 func init() {
-	registerSimpleModule("http_parameter_pollution_hpp", "HttpParameterPollutionHpp", NewHttpParameterPollutionHpp)
+	registerSimpleModule("http_parameter_pollution_hpp", "HttpParameterPollutionHpp", newHttpParameterPollutionHpp)
 }

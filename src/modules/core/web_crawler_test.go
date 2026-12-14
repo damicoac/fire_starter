@@ -14,13 +14,13 @@ import (
 func TestWebCrawler_Crawl_RejectsNonPositiveMaxDepth(t *testing.T) {
 	// MaxDepth <= 0 previously crawled nothing and reported success; it must
 	// be an explicit error instead of a silent no-op.
-	crawler := NewWebCrawler("http://example.com", nil, 0)
+	crawler := newWebCrawler("http://example.com", nil, 0)
 	_, err := crawler.Crawl(context.Background())
 	if err == nil {
 		t.Fatal("expected an error for MaxDepth <= 0, got nil")
 	}
 
-	crawler = NewWebCrawler("http://example.com", nil, -3)
+	crawler = newWebCrawler("http://example.com", nil, -3)
 	if _, err := crawler.Crawl(context.Background()); err == nil {
 		t.Fatal("expected an error for negative MaxDepth, got nil")
 	}
@@ -78,7 +78,7 @@ func TestWebCrawler_Crawl(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
-	crawler := NewWebCrawler(ts.URL, nil, 2)
+	crawler := newWebCrawler(ts.URL, nil, 2)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -155,7 +155,7 @@ func TestWebCrawler_Crawl_SubpathRelativeLinks(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
-	crawler := NewWebCrawler(ts.URL+"/blog/post1", nil, 3)
+	crawler := newWebCrawler(ts.URL+"/blog/post1", nil, 3)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -189,7 +189,7 @@ func TestWebCrawler_ContextCancel(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	crawler := NewWebCrawler(ts.URL, nil, 3)
+	crawler := newWebCrawler(ts.URL, nil, 3)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 

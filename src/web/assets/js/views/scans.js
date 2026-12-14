@@ -9,7 +9,11 @@
 import { getState, setState } from '/js/state.js';
 import { escapeHTML, formatDuration, scanGlyph, scanStatusColorVar } from '/js/format.js';
 import { followScan, stopScan, deleteScan, refreshScans } from '/js/actions.js';
-import { createDblClickTracker } from '/js/dom.js';
+import {
+  createDblClickTracker,
+  focusFilterInput,
+  syncFilterInput as applyFilterInput,
+} from '/js/dom.js';
 
 const DISCONNECTED_EMPTY = '⚠ server unreachable — retrying…';
 const FILTER_EMPTY = 'No scans match the current filter.';
@@ -135,11 +139,7 @@ function listHTML(list, now, s) {
 }
 
 function syncFilterInput(root, s) {
-  const input = root.querySelector('#scan-filter');
-  const want = s.scansFilter || '';
-  if (input && input.value !== want && document.activeElement !== input) {
-    input.value = want;
-  }
+  applyFilterInput(root.querySelector('#scan-filter'), s.scansFilter || '');
 }
 
 export function mount(root) {
@@ -181,8 +181,7 @@ export function render(root) {
   updateDurations(listEl, list, now);
 }
 
-/** Focus the filter input — wired to the `/` key by the app.js router. */
+/** Focus (and select) the filter input — wired to the `/` key by the app.js router. */
 export function focusFilter() {
-  const el = lastRoot && lastRoot.querySelector('#scan-filter');
-  if (el) el.focus();
+  focusFilterInput(lastRoot && lastRoot.querySelector('#scan-filter'));
 }

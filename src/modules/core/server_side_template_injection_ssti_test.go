@@ -12,19 +12,19 @@ import (
 )
 
 func TestSSTIValidator(t *testing.T) {
-	validator := &SSTIValidator{}
+	validator := &sstiValidator{}
 
 	tests := []struct {
 		name    string
 		body    string
-		payload SSTIPayload
+		payload sstiPayload
 		oobHits []OOBHit
 		want    bool
 	}{
 		{
 			name: "Math success",
 			body: "Result is 19749136",
-			payload: SSTIPayload{
+			payload: sstiPayload{
 				Type:     SSTIMath,
 				Value:    "{{4444*4444}}",
 				Expected: "19749136",
@@ -34,7 +34,7 @@ func TestSSTIValidator(t *testing.T) {
 		{
 			name: "Math failure (echoed)",
 			body: "Result is {{4444*4444}}",
-			payload: SSTIPayload{
+			payload: sstiPayload{
 				Type:     SSTIMath,
 				Value:    "{{4444*4444}}",
 				Expected: "19749136",
@@ -44,7 +44,7 @@ func TestSSTIValidator(t *testing.T) {
 		{
 			name: "OOB success",
 			body: "Processed",
-			payload: SSTIPayload{
+			payload: sstiPayload{
 				Type:  SSTIOOB,
 				Value: "{{req('http://OOB')}}",
 				OOBID: "test-id",
@@ -55,7 +55,7 @@ func TestSSTIValidator(t *testing.T) {
 		{
 			name: "OOB failure",
 			body: "Processed",
-			payload: SSTIPayload{
+			payload: sstiPayload{
 				Type:  SSTIOOB,
 				Value: "{{req('http://OOB')}}",
 				OOBID: "test-id",
@@ -68,7 +68,7 @@ func TestSSTIValidator(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := validator.IsVulnerable(tt.body, tt.payload, tt.oobHits); got != tt.want {
-				t.Errorf("SSTIValidator.IsVulnerable() = %v, want %v", got, tt.want)
+				t.Errorf("sstiValidator.IsVulnerable() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -88,7 +88,7 @@ func TestSSTI_MathReflection(t *testing.T) {
 	server := httptest.NewServer(mux)
 	defer server.Close()
 
-	m := NewServerSideTemplateInjectionSsti(server.URL + "/vulnerable")
+	m := newServerSideTemplateInjectionSsti(server.URL + "/vulnerable")
 	m.SetThreads(1)
 
 	ctx := context.Background()
@@ -119,7 +119,7 @@ func TestSSTI_MathEchoNotVulnerable(t *testing.T) {
 	server := httptest.NewServer(mux)
 	defer server.Close()
 
-	m := NewServerSideTemplateInjectionSsti(server.URL + "/vulnerable")
+	m := newServerSideTemplateInjectionSsti(server.URL + "/vulnerable")
 	m.SetThreads(1)
 
 	results, err := m.Execute(context.Background())
@@ -145,7 +145,7 @@ func TestSSTI_MathBaselineNotVulnerable(t *testing.T) {
 	server := httptest.NewServer(mux)
 	defer server.Close()
 
-	m := NewServerSideTemplateInjectionSsti(server.URL + "/vulnerable")
+	m := newServerSideTemplateInjectionSsti(server.URL + "/vulnerable")
 	m.SetThreads(1)
 
 	results, err := m.Execute(context.Background())
@@ -204,7 +204,7 @@ func TestSSTI_OOB(t *testing.T) {
 	server := httptest.NewServer(mux)
 	defer server.Close()
 
-	m := NewServerSideTemplateInjectionSsti(server.URL + "/vulnerable")
+	m := newServerSideTemplateInjectionSsti(server.URL + "/vulnerable")
 	m.SetThreads(1)
 	m.OOB = oob
 
@@ -226,7 +226,7 @@ func TestSSTI_OOB(t *testing.T) {
 }
 
 func TestSSTIValidator_Execute_CanceledContext(t *testing.T) {
-	m := NewServerSideTemplateInjectionSsti("http://example.com")
+	m := newServerSideTemplateInjectionSsti("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -234,7 +234,7 @@ func TestSSTIValidator_Execute_CanceledContext(t *testing.T) {
 }
 
 func TestSSTIValidator_Execute_InvalidURL(t *testing.T) {
-	m := NewServerSideTemplateInjectionSsti("http://invalid-url-:foo")
+	m := newServerSideTemplateInjectionSsti("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = m.Execute(ctx)
 }
@@ -252,7 +252,7 @@ func TestSSTIValidator_Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	m := NewServerSideTemplateInjectionSsti("http://example.com")
+	m := newServerSideTemplateInjectionSsti("http://example.com")
 	ctx := context.Background()
 	result, err := m.Execute(ctx)
 	if err != nil {

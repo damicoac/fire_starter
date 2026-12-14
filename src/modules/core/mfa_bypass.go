@@ -5,28 +5,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 )
 
-type MFABypassResult = ProbeResult
-type MFABypass struct {
+type mfaBypass struct {
 	BaseModule
-	Target  string
-	results []MFABypassResult
+	results []ProbeResult
 }
 
-func NewMFABypass(target string) *MFABypass {
-	return &MFABypass{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+func newMFABypass(target string) *mfaBypass {
+	return &mfaBypass{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
-func (m *MFABypass) Execute(ctx context.Context) ([]MFABypassResult, error) {
-	m.results = make([]MFABypassResult, 0)
+func (m *mfaBypass) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 
 	endpoints := []string{
 		"/api/mfa/verify",
@@ -53,7 +46,7 @@ func (m *MFABypass) Execute(ctx context.Context) ([]MFABypassResult, error) {
 
 	if len(m.results) == 0 {
 		m.Mu.Lock()
-		m.results = append(m.results, MFABypassResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: "No MFA endpoint accepted a code-verification bypass payload on the tested endpoints.",
@@ -101,7 +94,7 @@ func mfaErrorVeto(v any) bool {
 	}
 }
 
-func (m *MFABypass) testMFA(ctx context.Context, endpoint, payload string) {
+func (m *mfaBypass) testMFA(ctx context.Context, endpoint, payload string) {
 	testURL := m.Target + endpoint
 
 	probeReq, probeBody, probeStatus, ok := m.PostJSON(ctx, testURL, json.RawMessage(payload))
@@ -132,7 +125,7 @@ func (m *MFABypass) testMFA(ctx context.Context, endpoint, payload string) {
 
 	m.Mu.Lock()
 	m.RecordPoC(probeReq, []byte(payload), fmt.Sprintf("MFA code-verification bypass demonstrated at: %s", testURL))
-	m.results = append(m.results, MFABypassResult{
+	m.results = append(m.results, ProbeResult{
 		Target: m.Target,
 		Status: "vulnerable",
 		Detail: fmt.Sprintf("MFA code-verification bypass at %s with payload: %s (an invalid code was rejected or answered differently)", testURL, payload),
@@ -141,5 +134,5 @@ func (m *MFABypass) testMFA(ctx context.Context, endpoint, payload string) {
 }
 
 func init() {
-	registerSimpleModule("mfa_bypass_testing", "MFABypass", NewMFABypass)
+	registerSimpleModule("mfa_bypass_testing", "MFABypass", newMFABypass)
 }

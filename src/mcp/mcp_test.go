@@ -47,8 +47,8 @@ func TestDualMCPClientAndServer(t *testing.T) {
 		t.Fatalf("failed to list tools: %v", err)
 	}
 
-	if len(tools) < 7 {
-		t.Fatalf("expected at least 7 tools registered on MCP server, got %d", len(tools))
+	if len(tools) < 6 {
+		t.Fatalf("expected at least 6 tools registered on MCP server, got %d", len(tools))
 	}
 
 	toolMap := make(map[string]bool)
@@ -61,9 +61,7 @@ func TestDualMCPClientAndServer(t *testing.T) {
 		"fire_starter_get_sitemap",
 		"fire_starter_get_vulnerabilities",
 		"fire_starter_execute_module",
-		"fire_starter_execute_tool",
 		"fire_starter_list_modules",
-		"fire_starter_list_tools",
 		"fire_starter_get_target",
 	}
 	for _, exp := range expectedTools {
@@ -72,9 +70,10 @@ func TestDualMCPClientAndServer(t *testing.T) {
 		}
 	}
 
-	// Execute/list builtin tools must advertise the registry's input schema
-	// (argument shapes previously existed only in the registry).
-	for _, name := range []string{"fire_starter_execute_module", "fire_starter_execute_tool", "fire_starter_list_modules", "fire_starter_list_tools"} {
+	// The execute builtin must advertise the registry's input schema
+	// (argument shapes previously existed only in the registry); the list
+	// tools take no arguments and ship without one, like get_target.
+	for _, name := range []string{"fire_starter_execute_module"} {
 		for _, tDesc := range tools {
 			if tDesc.Name == name && len(tDesc.InputSchema) == 0 {
 				t.Errorf("expected tool %q to advertise an input schema", name)
@@ -221,7 +220,7 @@ func TestMCPExecScopeGuard(t *testing.T) {
 	//    ConfigureTransport in the MCP entrypoint) closes the egress gap.
 	//    The module call itself may fail with its own (module-level) error —
 	//    only the scope rejection matters here.
-	_, err = client.CallTool(ctx, "fire_starter_execute_tool", map[string]interface{}{
+	_, err = client.CallTool(ctx, "fire_starter_execute_module", map[string]interface{}{
 		"module_name": "tool_scope",
 		"payload":     map[string]interface{}{},
 	})
@@ -244,8 +243,8 @@ func TestMCPExecScopeGuard(t *testing.T) {
 	}
 
 	// 2c. Same bypass through the ip key.
-	_, err = client.CallTool(ctx, "fire_starter_execute_tool", map[string]interface{}{
-		"tool_name": "tool_scope",
+	_, err = client.CallTool(ctx, "fire_starter_execute_module", map[string]interface{}{
+		"module_name": "tool_scope",
 		"payload": map[string]interface{}{
 			"url": "http://127.0.0.1:59999/",
 			"ip":  "198.51.100.7",
@@ -308,7 +307,7 @@ func TestMCPExecScopeGuard(t *testing.T) {
 
 	// 2h. A comma-separated bare string under a target-bearing key is split
 	//     and each part checked.
-	_, err = client.CallTool(ctx, "fire_starter_execute_tool", map[string]interface{}{
+	_, err = client.CallTool(ctx, "fire_starter_execute_module", map[string]interface{}{
 		"module_name": "tool_scope",
 		"payload": map[string]interface{}{
 			"domain": "127.0.0.1,198.51.100.7",

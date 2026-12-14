@@ -30,7 +30,7 @@ func TestCrlfInjectionTesting_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCrlfInjectionTesting("http://example.com")
+	module := newCrlfInjectionTesting("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -62,7 +62,7 @@ func TestCrlfInjectionTesting_VulnerableHeader(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCrlfInjectionTesting("http://example.com")
+	module := newCrlfInjectionTesting("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -94,7 +94,7 @@ func TestCrlfInjectionTesting_WireEncoding(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	module := NewCrlfInjectionTesting(ts.URL)
+	module := newCrlfInjectionTesting(ts.URL)
 	ctx := context.Background()
 	if _, err := module.Execute(ctx); err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -109,7 +109,7 @@ func TestCrlfInjectionTesting_WireEncoding(t *testing.T) {
 }
 
 func TestCrlfInjectionTesting__Execute_CanceledContext(t *testing.T) {
-	module := NewCrlfInjectionTesting("http://example.com")
+	module := newCrlfInjectionTesting("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -117,7 +117,7 @@ func TestCrlfInjectionTesting__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestCrlfInjectionTesting__Execute_InvalidURL(t *testing.T) {
-	module := NewCrlfInjectionTesting("http://invalid-url-:foo")
+	module := newCrlfInjectionTesting("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -132,7 +132,7 @@ func TestCrlfInjectionTesting__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCrlfInjectionTesting("http://example.com")
+	module := newCrlfInjectionTesting("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {

@@ -14,22 +14,22 @@ import (
 	"github.com/charmbracelet/log"
 )
 
-type SQLCmdType string
+type sqlCmdType string
 
 const (
-	SQLCmdError     SQLCmdType = "error_based"
-	SQLCmdBoolean   SQLCmdType = "boolean_blind"
-	SQLCmdTimeBased SQLCmdType = "time_blind"
+	SQLCmdError     sqlCmdType = "error_based"
+	SQLCmdBoolean   sqlCmdType = "boolean_blind"
+	SQLCmdTimeBased sqlCmdType = "time_blind"
 )
 
-type SQLPayload struct {
+type sqlPayload struct {
 	Value       string
 	VerifyValue string // For differential analysis
-	Type        SQLCmdType
+	Type        sqlCmdType
 	DB          string // "mysql", "postgres", etc.
 }
 
-// SQLInjectionTestingResult holds the result of the SQLInjectionTesting module execution.
+// SQLInjectionTestingResult holds the result of the sqlInjectionTesting module execution.
 type SQLInjectionTestingResult struct {
 	Target  string `json:"target"`
 	Payload string `json:"payload"`
@@ -37,11 +37,10 @@ type SQLInjectionTestingResult struct {
 	Detail  string `json:"detail,omitempty"`
 }
 
-// SQLInjectionTesting executes the sql_injection_testing security technique.
+// sqlInjectionTesting executes the sql_injection_testing security technique.
 // Description: inject malicious SQL statements into user input fields to manipulate database queries
-type SQLInjectionTesting struct {
+type sqlInjectionTesting struct {
 	BaseModule
-	Target    string
 	Threshold time.Duration
 	results   []SQLInjectionTestingResult
 	// timeMu serializes time-based probes and the baselines measured against
@@ -51,21 +50,20 @@ type SQLInjectionTesting struct {
 	probeFailures int
 }
 
-// NewSQLInjectionTesting creates a new instance of SQLInjectionTesting.
-func NewSQLInjectionTesting(target string) *SQLInjectionTesting {
-	target = EnsureHTTPPrefix(target)
-	return &SQLInjectionTesting{
+// newSQLInjectionTesting creates a new instance of sqlInjectionTesting.
+func newSQLInjectionTesting(target string) *sqlInjectionTesting {
+	return &sqlInjectionTesting{
 		BaseModule: BaseModule{
 			Client:     NewHTTPClient(15 * time.Second),
 			MaxThreads: 5,
+			Target:     EnsureHTTPPrefix(target),
 		},
-		Target:    target,
 		Threshold: 4 * time.Second,
 	}
 }
 
 // SetThreshold sets the time threshold for blind time-based injection detection.
-func (m *SQLInjectionTesting) SetThreshold(threshold time.Duration) {
+func (m *sqlInjectionTesting) SetThreshold(threshold time.Duration) {
 	m.Threshold = threshold
 }
 
@@ -83,7 +81,7 @@ var sqlErrors = []string{
 	"ora-01756",
 }
 
-type SQLValidator struct {
+type sqlValidator struct {
 	Threshold        time.Duration
 	BaselineDuration time.Duration
 }
@@ -91,14 +89,14 @@ type SQLValidator struct {
 // timeThreshold returns the minimum duration a time-based probe must exceed to be
 // considered a candidate: the configured threshold above the measured baseline
 // duration (or the raw threshold when no positive baseline was captured).
-func (v *SQLValidator) timeThreshold() time.Duration {
+func (v *sqlValidator) timeThreshold() time.Duration {
 	if v.BaselineDuration > 0 {
 		return v.BaselineDuration + v.Threshold
 	}
 	return v.Threshold
 }
 
-func (v *SQLValidator) IsVulnerable(resp *http.Response, body string, payload SQLPayload, duration time.Duration, baseBody string) bool {
+func (v *sqlValidator) IsVulnerable(resp *http.Response, body string, payload sqlPayload, duration time.Duration, baseBody string) bool {
 	bodyLower := strings.ToLower(body)
 
 	switch payload.Type {
@@ -127,7 +125,7 @@ func (v *SQLValidator) IsVulnerable(resp *http.Response, body string, payload SQ
 	return false
 }
 
-var defaultSQLPayloads = []SQLPayload{
+var defaultSQLPayloads = []sqlPayload{
 	{Value: "'", Type: SQLCmdError},
 	{Value: "\"", Type: SQLCmdError},
 	{Value: "';--", Type: SQLCmdError},
@@ -141,8 +139,8 @@ var defaultSQLPayloads = []SQLPayload{
 // Always-true polyglots are mapped to boolean-blind payloads paired with a false variant so
 // they are judged by differential analysis instead of error markers they never emit.
 // The result is deduplicated by normalized payload value and built once per scan.
-func getCombinedSQLPayloads() []SQLPayload {
-	payloads := append([]SQLPayload(nil), defaultSQLPayloads...)
+func getCombinedSQLPayloads() []sqlPayload {
+	payloads := append([]sqlPayload(nil), defaultSQLPayloads...)
 	polyGen := generator.NewPolyglotGenerator()
 
 	// Universal and WAF-bypass polyglots are always-true conditions; pair each with a
@@ -150,28 +148,28 @@ func getCombinedSQLPayloads() []SQLPayload {
 	// condition keep their original classification.
 	for _, poly := range polyGen.GenerateUniversalPolyglots() {
 		if verify, ok := sqlTrueToFalseVariant(poly.Payload); ok {
-			payloads = append(payloads, SQLPayload{
+			payloads = append(payloads, sqlPayload{
 				Value:       poly.Payload,
 				VerifyValue: verify,
 				Type:        SQLCmdBoolean,
 			})
 			continue
 		}
-		payloads = append(payloads, SQLPayload{
+		payloads = append(payloads, sqlPayload{
 			Value: poly.Payload,
 			Type:  SQLCmdError,
 		})
 	}
 	for _, poly := range polyGen.GenerateWAFBypassPolyglots() {
 		if verify, ok := sqlTrueToFalseVariant(poly.Payload); ok {
-			payloads = append(payloads, SQLPayload{
+			payloads = append(payloads, sqlPayload{
 				Value:       poly.Payload,
 				VerifyValue: verify,
 				Type:        SQLCmdBoolean,
 			})
 			continue
 		}
-		payloads = append(payloads, SQLPayload{
+		payloads = append(payloads, sqlPayload{
 			Value: poly.Payload,
 			Type:  SQLCmdBoolean,
 		})
@@ -181,7 +179,7 @@ func getCombinedSQLPayloads() []SQLPayload {
 		if len(poly.DBMS) > 0 {
 			dbms = poly.DBMS[0]
 		}
-		payloads = append(payloads, SQLPayload{
+		payloads = append(payloads, sqlPayload{
 			Value: poly.Payload,
 			Type:  SQLCmdTimeBased,
 			DB:    dbms,
@@ -212,7 +210,7 @@ func sqlTrueToFalseVariant(payload string) (string, bool) {
 }
 
 // Execute performs the module's core tasks concurrently using discovery.
-func (m *SQLInjectionTesting) Execute(ctx context.Context) ([]SQLInjectionTestingResult, error) {
+func (m *sqlInjectionTesting) Execute(ctx context.Context) ([]SQLInjectionTestingResult, error) {
 	m.Mu.Lock()
 	m.results = make([]SQLInjectionTestingResult, 0)
 	m.probeFailures = 0
@@ -240,8 +238,13 @@ func (m *SQLInjectionTesting) Execute(ctx context.Context) ([]SQLInjectionTestin
 
 	payloads := getCombinedSQLPayloads()
 
-	var wg sync.WaitGroup
-	semaphore := make(chan struct{}, m.MaxThreads)
+	type sqlJob struct {
+		vector    InputVector
+		payload   sqlPayload
+		base      string
+		validator *sqlValidator
+	}
+	var jobs []sqlJob
 	baselineFailures := 0
 	for _, vector := range vectors {
 		// Get base response for differential analysis. Time-based probes hold
@@ -256,29 +259,21 @@ func (m *SQLInjectionTesting) Execute(ctx context.Context) ([]SQLInjectionTestin
 			continue
 		}
 
-		validator := &SQLValidator{
+		validator := &sqlValidator{
 			Threshold:        m.Threshold,
 			BaselineDuration: baseDuration,
 		}
 
 		for _, payload := range payloads {
-			wg.Add(1)
-			go func(v InputVector, p SQLPayload, base string) {
-				defer wg.Done()
-				semaphore <- struct{}{}
-				defer func() { <-semaphore }()
-
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					m.testVector(ctx, parsedURL, v, p, base, validator)
-				}
-			}(vector, payload, baseBody)
+			jobs = append(jobs, sqlJob{vector: vector, payload: payload, base: baseBody, validator: validator})
 		}
 	}
 
-	wg.Wait()
+	// Cancellation skips the remaining jobs; partial rows are returned as a
+	// completed run (the hand-rolled pool returned nil on cancel as well).
+	_ = runPool(ctx, m.MaxThreads, jobs, func(j sqlJob) {
+		m.testVector(ctx, parsedURL, j.vector, j.payload, j.base, j.validator)
+	})
 
 	// Never render an all-failed scan as a clean result.
 	m.Mu.Lock()
@@ -300,7 +295,7 @@ func (m *SQLInjectionTesting) Execute(ctx context.Context) ([]SQLInjectionTestin
 	return m.results, nil
 }
 
-func (m *SQLInjectionTesting) getBaseResponse(ctx context.Context, u *url.URL, vector InputVector) (string, time.Duration, error) {
+func (m *sqlInjectionTesting) getBaseResponse(ctx context.Context, u *url.URL, vector InputVector) (string, time.Duration, error) {
 	// Send request with original vector value to get a baseline
 	req, err := m.buildVectorRequest(ctx, u, vector, vector.Value)
 	if err != nil {
@@ -325,7 +320,7 @@ func (m *SQLInjectionTesting) getBaseResponse(ctx context.Context, u *url.URL, v
 // buildVectorRequest builds the probe request through the shared base logic so
 // form bodies keep their untouched original fields, path-segment keys are
 // validated, and session cookies merge with (not clobber) cookie vectors.
-func (m *SQLInjectionTesting) buildVectorRequest(ctx context.Context, u *url.URL, vector InputVector, value string) (*http.Request, error) {
+func (m *sqlInjectionTesting) buildVectorRequest(ctx context.Context, u *url.URL, vector InputVector, value string) (*http.Request, error) {
 	method := "GET"
 	if vector.Type == VectorFormBody || vector.Type == VectorJSONBody {
 		method = "POST"
@@ -345,7 +340,7 @@ func (m *SQLInjectionTesting) buildVectorRequest(ctx context.Context, u *url.URL
 	return req, nil
 }
 
-func (m *SQLInjectionTesting) testVector(ctx context.Context, u *url.URL, vector InputVector, payload SQLPayload, baseBody string, validator *SQLValidator) {
+func (m *sqlInjectionTesting) testVector(ctx context.Context, u *url.URL, vector InputVector, payload sqlPayload, baseBody string, validator *sqlValidator) {
 	// Serialize time-based probes so concurrent SLEEP/WAITFOR/pg_sleep payloads
 	// cannot inflate each other's measured duration.
 	if payload.Type == SQLCmdTimeBased {
@@ -449,13 +444,13 @@ func (m *SQLInjectionTesting) testVector(ctx context.Context, u *url.URL, vector
 
 // recordProbeFailure counts a transport/read failure so an all-failed scan can be
 // reported as inconclusive instead of a silently empty (clean-looking) result.
-func (m *SQLInjectionTesting) recordProbeFailure() {
+func (m *sqlInjectionTesting) recordProbeFailure() {
 	m.Mu.Lock()
 	m.probeFailures++
 	m.Mu.Unlock()
 }
 
-func (m *SQLInjectionTesting) addResult(vector InputVector, payload SQLPayload, status string, detail string) {
+func (m *sqlInjectionTesting) addResult(vector InputVector, payload sqlPayload, status string, detail string) {
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
 	m.results = append(m.results, SQLInjectionTestingResult{
@@ -467,35 +462,18 @@ func (m *SQLInjectionTesting) addResult(vector InputVector, payload SQLPayload, 
 }
 
 // Results reports the typed result of the last Execute run (ResultProvider
-// contract). The findings mirror m.results one-to-one; the evidence text is
-// the module's evidence-tagged detail, probe PoCs ride in PoCs, and Data
-// keeps the scanned target reachable for URL extraction consumers.
-func (m *SQLInjectionTesting) Results() (*ModuleResult, error) {
+// contract) via the shared probe-module builder. SQLInjectionTestingResult is
+// a defined struct (it carries the matched payload), so rows convert to the
+// shared ProbeResult shape first.
+func (m *sqlInjectionTesting) Results() (*ModuleResult, error) {
 	m.Mu.Lock()
-	rows := make([]SQLInjectionTestingResult, len(m.results))
-	copy(rows, m.results)
-	m.Mu.Unlock()
-
-	vulnerable := 0
-	findings := make([]FindingRow, 0, len(rows))
-	for _, r := range rows {
-		if r.Status == "vulnerable" {
-			vulnerable++
-		}
-		findings = append(findings, FindingRow{
-			Detail:   r.Detail,
-			Severity: SeverityFromFindingStatus(r.Status),
-			Status:   r.Status,
-			Evidence: r.Detail,
-		})
+	rows := make([]ProbeResult, len(m.results))
+	for i, r := range m.results {
+		rows[i] = ProbeResult{Target: r.Target, Status: r.Status, Detail: r.Detail}
 	}
-	return &ModuleResult{
-		Status:   "ok",
-		Summary:  fmt.Sprintf("SQL injection testing on %s: %d finding(s), %d vulnerable", m.Target, len(rows), vulnerable),
-		Findings: findings,
-		Data:     map[string]any{"target": m.Target},
-		PoCs:     m.GetPoCs(),
-	}, nil
+	m.Mu.Unlock()
+	res := buildProbeModuleResult(&m.BaseModule, m.Target, rows, "SQL injection testing")
+	return &res, nil
 }
 
 func init() {
@@ -504,7 +482,7 @@ func init() {
 		target := PayloadString(payload, "url", "")
 		onLog(fmt.Sprintf("Starting SQLInjectionTesting on: %s", target))
 
-		tester := NewSQLInjectionTesting(target)
+		tester := newSQLInjectionTesting(target)
 		tester.SetThreads(PayloadInt(payload, "threads", 5))
 		threshold := PayloadInt(payload, "threshold", 4)
 		tester.SetThreshold(time.Duration(threshold) * time.Second)

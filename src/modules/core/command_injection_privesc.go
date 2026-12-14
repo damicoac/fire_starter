@@ -1,6 +1,6 @@
 package core
 
-// CommandInjectionPrivesc turns a CONFIRMED os_command_injection finding into
+// commandInjectionPrivesc turns a CONFIRMED os_command_injection finding into
 // post-exploitation evidence: it replays read-only enumeration commands
 // through the injection vector the agent already verified, so the knowledge
 // graph learns what the injected process could actually do.
@@ -62,18 +62,17 @@ var privescCommands = []string{
 	"find / -maxdepth 4 -perm -4000 -type f 2>/dev/null | head -20",
 }
 
-// CommandInjectionPrivescResult is one finding row of the privesc run.
-type CommandInjectionPrivescResult struct {
+// commandInjectionPrivescResult is one finding row of the privesc run.
+type commandInjectionPrivescResult struct {
 	Target  string `json:"target"`
 	Command string `json:"command,omitempty"`
 	Status  string `json:"status"`
 	Detail  string `json:"detail,omitempty"`
 }
 
-// CommandInjectionPrivesc executes the command_injection_privesc technique.
-type CommandInjectionPrivesc struct {
+// commandInjectionPrivesc executes the command_injection_privesc technique.
+type commandInjectionPrivesc struct {
 	BaseModule
-	Target          string
 	InjectionURL    string
 	Method          string
 	Param           string
@@ -84,17 +83,17 @@ type CommandInjectionPrivesc struct {
 	parsedURL *url.URL
 	vector    InputVector
 
-	results []CommandInjectionPrivescResult
+	results []commandInjectionPrivescResult
 }
 
-// NewCommandInjectionPrivesc creates a new instance of CommandInjectionPrivesc.
-func NewCommandInjectionPrivesc(target string) *CommandInjectionPrivesc {
-	return &CommandInjectionPrivesc{
+// newCommandInjectionPrivesc creates a new instance of commandInjectionPrivesc.
+func newCommandInjectionPrivesc(target string) *commandInjectionPrivesc {
+	return &commandInjectionPrivesc{
 		BaseModule: BaseModule{
 			Client:     NewHTTPClient(privescCommandTimeout),
 			MaxThreads: 1, // serial: five commands, injection endpoints are stateful
+			Target:     EnsureHTTPPrefix(target),
 		},
-		Target: EnsureHTTPPrefix(target),
 	}
 }
 
@@ -144,8 +143,8 @@ func privescDefaultMethod(vector InputVector) string {
 
 // Execute runs each enumeration command through the injection template and
 // analyzes the captured output.
-func (m *CommandInjectionPrivesc) Execute(ctx context.Context) ([]CommandInjectionPrivescResult, error) {
-	m.results = make([]CommandInjectionPrivescResult, 0)
+func (m *commandInjectionPrivesc) Execute(ctx context.Context) ([]commandInjectionPrivescResult, error) {
+	m.results = make([]commandInjectionPrivescResult, 0)
 
 	injURL, err := url.Parse(m.InjectionURL)
 	if err != nil {
@@ -156,7 +155,7 @@ func (m *CommandInjectionPrivesc) Execute(ctx context.Context) ([]CommandInjecti
 	// request five times: report the malformed payload as an error row
 	// instead of a silent no-op.
 	if !strings.Contains(m.PayloadTemplate, cmdPlaceholder) {
-		m.results = append(m.results, CommandInjectionPrivescResult{
+		m.results = append(m.results, commandInjectionPrivescResult{
 			Target: m.Target,
 			Status: privescStatusError,
 			Detail: formatEvidenceDetail(EvidenceWeak,
@@ -183,7 +182,7 @@ func (m *CommandInjectionPrivesc) Execute(ctx context.Context) ([]CommandInjecti
 // runCommand substitutes one command into the template, sends the injected
 // request, captures the output, records the full PoC, and appends the
 // analysis rows.
-func (m *CommandInjectionPrivesc) runCommand(ctx context.Context, cmd string) {
+func (m *commandInjectionPrivesc) runCommand(ctx context.Context, cmd string) {
 	payload := strings.ReplaceAll(m.PayloadTemplate, cmdPlaceholder, cmd)
 
 	method := m.Method
@@ -330,8 +329,8 @@ func privescNonEmptyLines(body string) []string {
 }
 
 // appendRow records one result row under the module lock.
-func (m *CommandInjectionPrivesc) appendRow(command, status, detail string) {
-	m.results = append(m.results, CommandInjectionPrivescResult{
+func (m *commandInjectionPrivesc) appendRow(command, status, detail string) {
+	m.results = append(m.results, commandInjectionPrivescResult{
 		Target:  m.Target,
 		Command: command,
 		Status:  status,
@@ -341,7 +340,7 @@ func (m *CommandInjectionPrivesc) appendRow(command, status, detail string) {
 
 // addErrorRow records a per-command failure so a transport outage cannot look
 // like a clean scan.
-func (m *CommandInjectionPrivesc) addErrorRow(command, detail string) {
+func (m *commandInjectionPrivesc) addErrorRow(command, detail string) {
 	m.appendRow(command, privescStatusError, detail)
 }
 
@@ -362,7 +361,7 @@ func init() {
 		target := PayloadString(payload, "url", injURL)
 		onLog(fmt.Sprintf("Starting CommandInjectionPrivesc on: %s", target))
 
-		tester := NewCommandInjectionPrivesc(target)
+		tester := newCommandInjectionPrivesc(target)
 		tester.InjectionURL = injURL
 		tester.Param = param
 		tester.PayloadTemplate = template

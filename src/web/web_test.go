@@ -381,7 +381,7 @@ const dom = await load('dom.js');
 const sm = await load('sitemap-shared.js');
 const { ApiClient } = await load('api.js');
 
-// 1. Scan status helpers (distinct from finding statusColorVar)
+// 1. Scan status helpers
 assert.equal(fmt.scanGlyph('running'), '●');
 assert.equal(fmt.scanGlyph('finished'), '✔');
 assert.equal(fmt.scanGlyph('error'), '✖');

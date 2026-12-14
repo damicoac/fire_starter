@@ -110,30 +110,31 @@ func compactHistory(history []fantasy.Message, maxRecentMessages int) []fantasy.
 func buildAssistantMessage(resp *fantasy.Response, logChat bool) (fantasy.Message, []string) {
 	assistantMsg := fantasy.Message{Role: "assistant"}
 	var textParts []string
-	for _, c := range resp.Content {
-		switch v := c.(type) {
-		case fantasy.TextContent:
-			nonEmpty := strings.TrimSpace(v.Text) != ""
-			if nonEmpty {
-				textParts = append(textParts, v.Text)
-				if logChat {
-					textToLog := v.Text
-					if len(textToLog) > 500 {
-						textToLog = textToLog[:500] + "... [Message truncated for display]"
-					}
-					log.Infof("LLM_CHAT_MESSAGE text=%q", textToLog)
+	// Text parts share extractFantasyText's walk; tool calls reuse the
+	// Content.ToolCalls() accessor. Text precedes tool calls — the canonical
+	// provider order for assistant turns.
+	for _, tc := range fantasyTextContents(resp) {
+		nonEmpty := strings.TrimSpace(tc.Text) != ""
+		if nonEmpty {
+			textParts = append(textParts, tc.Text)
+			if logChat {
+				textToLog := tc.Text
+				if len(textToLog) > 500 {
+					textToLog = textToLog[:500] + "... [Message truncated for display]"
 				}
+				log.Infof("LLM_CHAT_MESSAGE text=%q", textToLog)
 			}
-			if logChat || nonEmpty {
-				assistantMsg.Content = append(assistantMsg.Content, fantasy.TextPart{Text: v.Text})
-			}
-		case fantasy.ToolCallContent:
-			assistantMsg.Content = append(assistantMsg.Content, fantasy.ToolCallPart{
-				ToolCallID: v.ToolCallID,
-				ToolName:   v.ToolName,
-				Input:      v.Input,
-			})
 		}
+		if logChat || nonEmpty {
+			assistantMsg.Content = append(assistantMsg.Content, fantasy.TextPart{Text: tc.Text})
+		}
+	}
+	for _, v := range resp.Content.ToolCalls() {
+		assistantMsg.Content = append(assistantMsg.Content, fantasy.ToolCallPart{
+			ToolCallID: v.ToolCallID,
+			ToolName:   v.ToolName,
+			Input:      v.Input,
+		})
 	}
 	return assistantMsg, textParts
 }
@@ -262,11 +263,7 @@ func selectTopTools(env *agentEnv, scoredList []scoredTool) []fantasy.Tool {
 		if env.cfg.Verbose {
 			log.Infof("TOOL_OPTION rank=%d tool=%s phase=%s score=%d reasons=%s", rank+1, candidate.Definition.Name, candidate.Definition.Phase, candidate.Score, strings.Join(candidate.Reasons, "; "))
 		}
-		activeTools = append(activeTools, fantasy.FunctionTool{
-			Name:        candidate.Definition.Name,
-			Description: candidate.Definition.Description,
-			InputSchema: candidate.Definition.InputSchema,
-		})
+		activeTools = append(activeTools, toolDefToFunctionTool(candidate.Definition))
 	}
 	return activeTools
 }
@@ -520,11 +517,7 @@ func splitSubmitToolCall(toolCalls []fantasy.ToolCallContent) (*fantasy.ToolCall
 // snapshot, so no fresh snapshot is taken on the submit turn. It reports
 // whether the target loop should stop.
 func handleSubmitToolCall(env *agentEnv, currentTarget string, tc fantasy.ToolCallContent, canComplete bool, blockReason string) (bool, string) {
-	selectedPhase := matrix.PhaseReconnaissance
-	if stage, ok := env.toolStageByName[tc.ToolName]; ok {
-		selectedPhase = stage
-	}
-	log.Infof("TOOL_SELECTED tool=%s phase=%s", tc.ToolName, selectedPhase)
+	logToolSelected(env, tc.ToolName)
 
 	if !canComplete {
 		return false, blockReason
@@ -611,11 +604,7 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 			})
 		}
 		for _, tc := range otherTcs {
-			res := dispatchToolCall(ctx, env, tc, "", currentTarget)
-			toolResultParts = append(toolResultParts, fantasy.ToolResultPart{
-				ToolCallID: tc.ToolCallID,
-				Output:     fantasy.ToolResultOutputContentText{Text: res},
-			})
+			toolResultParts = append(toolResultParts, dispatchToolResultPart(ctx, env, tc, "", currentTarget))
 		}
 
 		if submitTc != nil {

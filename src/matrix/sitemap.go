@@ -105,8 +105,8 @@ func (sm *SiteMap) AddURL(rawURL string, method string, statusCode int, contentT
 // only recurse into children. No-op when either side is nil or has no root.
 //
 // Locking mirrors AddURL: only the receiver's mutex is taken. other is read
-// without locking — the caller must guarantee it is not concurrently mutated
-// (same contract as SortedChildren).
+// without locking — the caller must operate on a snapshot obtained via
+// SiteMap.Clone, or otherwise guarantee exclusive access to the tree.
 func (sm *SiteMap) Merge(other *SiteMap) {
 	if sm.Root == nil || other == nil || other.Root == nil {
 		return
@@ -133,27 +133,6 @@ func mergeNodes(dst, src *SiteNode) {
 		}
 		mergeNodes(existing, child)
 	}
-}
-
-// SortedChildren returns the child nodes sorted alphabetically by path.
-//
-// It reads the Children map without acquiring any lock: callers must operate
-// on a snapshot obtained via SiteMap.Clone (the Web UI path already clones) or
-// otherwise guarantee exclusive access to the node.
-func (sn *SiteNode) SortedChildren() []*SiteNode {
-	if sn == nil || len(sn.Children) == 0 {
-		return nil
-	}
-	keys := make([]string, 0, len(sn.Children))
-	for k := range sn.Children {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	children := make([]*SiteNode, 0, len(keys))
-	for _, k := range keys {
-		children = append(children, sn.Children[k])
-	}
-	return children
 }
 
 // NodeCount returns the total number of nodes in the site map

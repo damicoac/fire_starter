@@ -20,8 +20,9 @@ import (
 )
 
 // defaultTransport is the shared transport every module client uses; the
-// process configures it once via ConfigureTransport. SetDefaultTransport
-// and getDefaultTransport are the access surface.
+// process configures it once via ConfigureTransport. SetDefaultTransport and
+// getDefaultTransport exist as cross-package test seams: core and executor
+// tests use them to swap the shared transport.
 var defaultTransport http.RoundTripper = newDefaultTransport()
 
 // newDefaultTransport builds the pristine package default transport. Used for

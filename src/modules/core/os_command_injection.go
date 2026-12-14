@@ -10,27 +10,27 @@ import (
 	"time"
 )
 
-type OSCmdType string
+type osCmdType string
 
 const (
-	CmdReflection OSCmdType = "reflection"
-	CmdTimeBased  OSCmdType = "time_based"
-	CmdBoolean    OSCmdType = "boolean"
+	CmdReflection osCmdType = "reflection"
+	CmdTimeBased  osCmdType = "time_based"
+	CmdBoolean    osCmdType = "boolean"
 )
 
-type OSPayload struct {
+type osPayload struct {
 	Value string
-	Type  OSCmdType
+	Type  osCmdType
 	OS    string // "unix" or "windows"
 }
 
-type OSValidator struct {
+type osValidator struct {
 	Threshold        time.Duration
 	BaselineDuration time.Duration
 	BaselineBody     string
 }
 
-func (v *OSValidator) IsVulnerable(resp *http.Response, body string, payload OSPayload, duration time.Duration) bool {
+func (v *osValidator) IsVulnerable(resp *http.Response, body string, payload osPayload, duration time.Duration) bool {
 	switch payload.Type {
 	case CmdReflection:
 		// Look for common OS command output patterns
@@ -69,14 +69,12 @@ func (v *OSValidator) IsVulnerable(resp *http.Response, body string, payload OSP
 	return false
 }
 
-type OSCommandInjectionResult = ProbeResult
 
-// OSCommandInjection executes the os_command_injection security technique.
-type OSCommandInjection struct {
+// osCommandInjection executes the os_command_injection security technique.
+type osCommandInjection struct {
 	BaseModule
-	Target    string
 	Threshold time.Duration
-	results   []OSCommandInjectionResult
+	results   []ProbeResult
 	probeErrs []string
 
 	// timeMu serializes time-based probes so concurrent SLEEP payloads
@@ -90,20 +88,20 @@ type OSCommandInjection struct {
 	baselines sync.Map
 }
 
-// NewOSCommandInjection creates a new instance of OSCommandInjection.
-func NewOSCommandInjection(target string) *OSCommandInjection {
-	return &OSCommandInjection{
+// newOSCommandInjection creates a new instance of osCommandInjection.
+func newOSCommandInjection(target string) *osCommandInjection {
+	return &osCommandInjection{
 		BaseModule: BaseModule{
 			Client:     NewHTTPClient(15 * time.Second),
 			MaxThreads: 5,
+			Target:     EnsureHTTPPrefix(target),
 		},
-		Target:    EnsureHTTPPrefix(target),
 		Threshold: 4 * time.Second, // Default threshold
 	}
 }
 
 // SetThreshold sets the time threshold for time-based detection.
-func (m *OSCommandInjection) SetThreshold(threshold time.Duration) {
+func (m *osCommandInjection) SetThreshold(threshold time.Duration) {
 	m.Threshold = threshold
 }
 
@@ -112,7 +110,7 @@ func (m *OSCommandInjection) SetThreshold(threshold time.Duration) {
 // payload, indicator, or verify token also contains ("id", "echo", "sleep", ...).
 const osCanarySuffix = "fsbaseline9zq"
 
-var osPayloads = []OSPayload{
+var osPayloads = []osPayload{
 	// Unix Reflection
 	{Value: "; id", Type: CmdReflection, OS: "unix"},
 	{Value: "| id", Type: CmdReflection, OS: "unix"},
@@ -143,9 +141,9 @@ var osPayloads = []OSPayload{
 	{Value: " || echo VULNERABLE", Type: CmdBoolean, OS: "windows"},
 }
 
-func (m *OSCommandInjection) Execute(ctx context.Context) ([]OSCommandInjectionResult, error) {
+func (m *osCommandInjection) Execute(ctx context.Context) ([]ProbeResult, error) {
 	m.Mu.Lock()
-	m.results = make([]OSCommandInjectionResult, 0)
+	m.results = make([]ProbeResult, 0)
 	m.probeErrs = nil
 	m.Mu.Unlock()
 	m.baselines = sync.Map{}
@@ -192,7 +190,7 @@ func (m *OSCommandInjection) Execute(ctx context.Context) ([]OSCommandInjectionR
 	baselineDuration, baselineErr := m.measureBaseline(ctx, parsedURL)
 	if baselineErr != nil {
 		m.Mu.Lock()
-		m.results = append(m.results, OSCommandInjectionResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("Baseline request failed: %v", baselineErr)),
@@ -204,7 +202,7 @@ func (m *OSCommandInjection) Execute(ctx context.Context) ([]OSCommandInjectionR
 
 	type job struct {
 		vector  InputVector
-		payload OSPayload
+		payload osPayload
 	}
 
 	jobChan := make(chan job, len(vectors)*len(osPayloads))
@@ -248,7 +246,7 @@ func (m *OSCommandInjection) Execute(ctx context.Context) ([]OSCommandInjectionR
 	if len(m.results) == 0 && len(m.probeErrs) > 0 {
 		// Every probe failed on transport/build errors: report it instead of
 		// letting an unreachable target look like a clean scan.
-		m.results = append(m.results, OSCommandInjectionResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("All probes failed; first error: %s", m.probeErrs[0])),
@@ -259,7 +257,7 @@ func (m *OSCommandInjection) Execute(ctx context.Context) ([]OSCommandInjectionR
 
 // measureBaseline issues several benign requests and returns the minimum
 // observed duration so the time-based judge is baseline-adjusted.
-func (m *OSCommandInjection) measureBaseline(ctx context.Context, u *url.URL) (time.Duration, error) {
+func (m *osCommandInjection) measureBaseline(ctx context.Context, u *url.URL) (time.Duration, error) {
 	minDuration := time.Duration(0)
 	var lastErr error
 	for range 3 {
@@ -287,7 +285,7 @@ func (m *OSCommandInjection) measureBaseline(ctx context.Context, u *url.URL) (t
 // key and caches the response body. A page that reflects parameter values has
 // the canary in its baseline body, so marker hits that merely echo the payload
 // text can be rejected instead of confirmed as command execution.
-func (m *OSCommandInjection) vectorBaseline(ctx context.Context, u *url.URL, vector InputVector) (string, bool) {
+func (m *osCommandInjection) vectorBaseline(ctx context.Context, u *url.URL, vector InputVector) (string, bool) {
 	cacheKey := string(vector.Type) + ":" + vector.Key
 	if cached, ok := m.baselines.Load(cacheKey); ok {
 		if s, ok := cached.(string); ok {
@@ -304,7 +302,7 @@ func (m *OSCommandInjection) vectorBaseline(ctx context.Context, u *url.URL, vec
 	return body, true
 }
 
-func (m *OSCommandInjection) testVector(ctx context.Context, u *url.URL, vector InputVector, payload OSPayload) {
+func (m *osCommandInjection) testVector(ctx context.Context, u *url.URL, vector InputVector, payload osPayload) {
 	// Serialize time-based probes so concurrent sleep payloads
 	// cannot inflate each other's measured duration.
 	if payload.Type == CmdTimeBased {
@@ -323,7 +321,7 @@ func (m *OSCommandInjection) testVector(ctx context.Context, u *url.URL, vector 
 		return
 	}
 
-	validator := &OSValidator{
+	validator := &osValidator{
 		Threshold:        m.Threshold,
 		BaselineDuration: m.baselineDuration,
 		BaselineBody:     baseBody,
@@ -396,7 +394,7 @@ func (m *OSCommandInjection) testVector(ctx context.Context, u *url.URL, vector 
 	m.RecordFullPoC(detail, GenerateCurlCommand(resp.Request, nil), body, resp.StatusCode)
 
 	m.Mu.Lock()
-	m.results = append(m.results, OSCommandInjectionResult{
+	m.results = append(m.results, ProbeResult{
 		Target: m.Target,
 		Status: statusFromEvidence(EvidenceConfirmed, false),
 		Detail: formatEvidenceDetail(EvidenceConfirmed, detail),
@@ -404,7 +402,7 @@ func (m *OSCommandInjection) testVector(ctx context.Context, u *url.URL, vector 
 	m.Mu.Unlock()
 }
 
-func (m *OSCommandInjection) sendPayload(ctx context.Context, u *url.URL, vector InputVector, payloadValue string) (time.Duration, string, *http.Response, error) {
+func (m *osCommandInjection) sendPayload(ctx context.Context, u *url.URL, vector InputVector, payloadValue string) (time.Duration, string, *http.Response, error) {
 	// Append semantics: the payload is spliced onto the original value, and
 	// rawValuesWithPayload/MutateJSON keep the rest of the request intact.
 	testValue := vector.Value + payloadValue
@@ -456,7 +454,7 @@ func init() {
 		target := PayloadString(payload, "url", "")
 		onLog(fmt.Sprintf("Starting OSCommandInjection on: %s", target))
 
-		tester := NewOSCommandInjection(target)
+		tester := newOSCommandInjection(target)
 		tester.SetThreads(PayloadInt(payload, "threads", 5))
 		threshold := PayloadInt(payload, "threshold", 4)
 		tester.SetThreshold(time.Duration(threshold) * time.Second)

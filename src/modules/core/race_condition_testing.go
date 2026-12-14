@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"time"
 )
 
 // maxRaceCandidates bounds how many crawl-discovered state-changing endpoints
@@ -22,12 +21,10 @@ const maxRaceCandidates = 3
 // redemption, voting, funds transfer, withdrawals, likes, redemption).
 var raceKeywordRe = regexp.MustCompile(`(?i)coupon|vote|transfer|withdraw|like|redeem`)
 
-type RaceConditionTestingResult = ProbeResult
 
-// RaceConditionTesting executes the race_condition_testing security technique.
-type RaceConditionTesting struct {
+// raceConditionTesting executes the race_condition_testing security technique.
+type raceConditionTesting struct {
 	BaseModule
-	Target string
 	// Endpoint is the agent-supplied single-use endpoint raced directly when
 	// the url payload key is present. When empty, the module discovers
 	// state-changing candidates from the Target's crawl surface instead.
@@ -38,17 +35,13 @@ type RaceConditionTesting struct {
 	Method  string
 	Body    string
 	Param   string
-	results []RaceConditionTestingResult
+	results []ProbeResult
 }
 
-// NewRaceConditionTesting creates a new instance.
-func NewRaceConditionTesting(target string) *RaceConditionTesting {
-	return &RaceConditionTesting{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target), // Needs high concurrency for race conditions
+// newRaceConditionTesting creates a new instance.
+func newRaceConditionTesting(target string) *raceConditionTesting {
+	return &raceConditionTesting{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -56,7 +49,7 @@ func NewRaceConditionTesting(target string) *RaceConditionTesting {
 // payload-supplied single-use endpoint when present, otherwise
 // crawl-discovered state-changing candidates, falling back to the plain
 // target when discovery surfaces nothing.
-func (m *RaceConditionTesting) resolveRaceTargets(ctx context.Context) []string {
+func (m *raceConditionTesting) resolveRaceTargets(ctx context.Context) []string {
 	if m.Endpoint != "" {
 		return []string{m.Endpoint}
 	}
@@ -70,8 +63,8 @@ func (m *RaceConditionTesting) resolveRaceTargets(ctx context.Context) []string 
 // discoverRaceTargets crawls the target and keeps URLs whose path names a
 // state-changing single-use endpoint (form actions and pages alike, both are
 // reachable via the crawler).
-func (m *RaceConditionTesting) discoverRaceTargets(ctx context.Context) []string {
-	crawler := NewWebCrawler(m.Target, nil, 2)
+func (m *raceConditionTesting) discoverRaceTargets(ctx context.Context) []string {
+	crawler := newWebCrawler(m.Target, nil, 2)
 	crawler.MaxThreads = m.MaxThreads
 	crawler.SetCookies(m.BaseModule.GetCookies())
 	urls, err := crawler.Crawl(ctx)
@@ -105,7 +98,7 @@ func (m *RaceConditionTesting) discoverRaceTargets(ctx context.Context) []string
 // identical requests are the point of the volley. When no body is supplied
 // but a param is named, a minimal form body carrying that param is built so
 // the single-use token still reaches the endpoint.
-func (m *RaceConditionTesting) raceRequestBody() (body, contentType string) {
+func (m *raceConditionTesting) raceRequestBody() (body, contentType string) {
 	body = m.Body
 	if body == "" && m.Param != "" {
 		body = m.Param + "=1"
@@ -121,8 +114,8 @@ func (m *RaceConditionTesting) raceRequestBody() (body, contentType string) {
 	return body, contentType
 }
 
-func (m *RaceConditionTesting) Execute(ctx context.Context) ([]RaceConditionTestingResult, error) {
-	m.results = make([]RaceConditionTestingResult, 0)
+func (m *raceConditionTesting) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 
 	for _, raceURL := range m.resolveRaceTargets(ctx) {
 		m.runRace(ctx, raceURL)
@@ -138,7 +131,7 @@ func (m *RaceConditionTesting) Execute(ctx context.Context) ([]RaceConditionTest
 // appends the resulting evidence row. The barrier, repro and status
 // semantics are unchanged: two consecutive 20-request volleys with a
 // reproducing mixed 2xx/4xx outcome are required for confirmation.
-func (m *RaceConditionTesting) runRace(ctx context.Context, raceURL string) {
+func (m *raceConditionTesting) runRace(ctx context.Context, raceURL string) {
 	// We will attempt to send 20 requests in synchronized volleys to see if responses differ.
 	numRequests := 20
 
@@ -260,7 +253,7 @@ func (m *RaceConditionTesting) runRace(ctx context.Context, raceURL string) {
 		if probeErrors > 0 {
 			detail = fmt.Sprintf("All %d race-condition probes failed with build/transport errors; race condition could not be assessed.", probeErrors)
 		}
-		m.results = append(m.results, RaceConditionTestingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: raceURL,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: detail,
@@ -273,14 +266,14 @@ func (m *RaceConditionTesting) runRace(ctx context.Context, raceURL string) {
 		secondSuccess, secondRejection := classify(secondResponses)
 		if secondSuccess > 1 && secondRejection > 0 {
 			detail := fmt.Sprintf("Race condition: two consecutive concurrent volleys yielded inconsistent enforcement (first: %v, second: %v).", responses, secondResponses)
-			m.results = append(m.results, RaceConditionTestingResult{
+			m.results = append(m.results, ProbeResult{
 				Target: raceURL,
 				Status: statusFromEvidence(EvidenceConfirmed, false),
 				Detail: detail,
 			})
 		} else {
 			detail := fmt.Sprintf("Mixed enforcement (%v) was not reproduced on a second volley (mix: %v); race condition unconfirmed.", responses, secondResponses)
-			m.results = append(m.results, RaceConditionTestingResult{
+			m.results = append(m.results, ProbeResult{
 				Target: raceURL,
 				Status: statusFromEvidence(EvidenceWeak, false),
 				Detail: detail,
@@ -291,7 +284,7 @@ func (m *RaceConditionTesting) runRace(ctx context.Context, raceURL string) {
 		if probeErrors > 0 {
 			detail += fmt.Sprintf(" %d probe(s) failed with build/transport errors.", probeErrors)
 		}
-		m.results = append(m.results, RaceConditionTestingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: raceURL,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: detail,
@@ -305,7 +298,7 @@ func init() {
 		target := PayloadString(payload, "url", "")
 		onLog(fmt.Sprintf("Starting RaceConditionTesting on: %s", target))
 
-		tester := NewRaceConditionTesting(target)
+		tester := newRaceConditionTesting(target)
 
 		// The executor always injects payload["url"] from url/target/ip, so
 		// the mere presence of a URL cannot distinguish an agent-supplied

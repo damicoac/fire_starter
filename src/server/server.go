@@ -24,6 +24,7 @@ import (
 	"fire_starter/src/agent"
 	"fire_starter/src/api"
 	"fire_starter/src/matrix"
+	"fire_starter/src/scope"
 	"fire_starter/src/web"
 	"github.com/charmbracelet/log"
 	"github.com/google/uuid"
@@ -229,7 +230,7 @@ func New(opts ...Option) (*Server, error) {
 	if !s.baseURLPolicySet {
 		// Safe default: allow custom base_url on loopback dev binds (e.g. local
 		// Ollama), deny on non-loopback binds unless explicitly allowed.
-		s.allowCustomBaseURL = IsLoopbackHost(s.bindHost)
+		s.allowCustomBaseURL = scope.IsLoopbackHost(s.bindHost)
 	}
 	if s.runner == nil {
 		exe, err := os.Executable()
@@ -291,19 +292,6 @@ func (s *Server) hydrateFromStore() {
 		s.scans[sc.id] = sc
 		s.order = append(s.order, sc.id)
 	}
-}
-
-// IsLoopbackHost reports whether host is a loopback bind target: empty,
-// localhost, ::1, any 127.0.0.0/8 address, or another loopback IP.
-func IsLoopbackHost(host string) bool {
-	host = strings.TrimSpace(host)
-	host = strings.Trim(host, "[]")
-	host = strings.ToLower(host)
-	if host == "" || host == "localhost" || host == "::1" || strings.HasPrefix(host, "127.") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 func cleanURLPath(p string) string {
@@ -630,10 +618,10 @@ func readReportArtifacts(reportPath string) (reportMD, findingsJSON, findingsSAR
 		reportMD = string(b)
 	}
 	dir := filepath.Dir(reportPath)
-	if b, err := os.ReadFile(filepath.Join(dir, "fire_starter_findings.json")); err == nil {
+	if b, err := os.ReadFile(filepath.Join(dir, agent.FindingsJSONFilename)); err == nil {
 		findingsJSON = string(b)
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, "fire_starter_findings.sarif")); err == nil {
+	if b, err := os.ReadFile(filepath.Join(dir, agent.FindingsSARIFFilename)); err == nil {
 		findingsSARIF = string(b)
 	}
 	return reportMD, findingsJSON, findingsSARIF
@@ -1037,24 +1025,10 @@ func loopbackSiblingOrigin(origin, host string, isTLS bool) bool {
 	if isTLS {
 		scheme = "https"
 	}
-	if u.Scheme != scheme || !isLoopbackHost(u.Hostname()) {
+	if u.Scheme != scheme || !scope.IsLoopbackHost(u.Hostname()) {
 		return false
 	}
 	return effectivePort(u.Port(), scheme) == effectivePort(hostPortOnly(host), scheme)
-}
-
-// isLoopbackHost reports whether host is a loopback name or address:
-// localhost (case-insensitive, including dot-suffixed forms), 127.0.0.0/8,
-// or ::1.
-func isLoopbackHost(host string) bool {
-	h := strings.ToLower(host)
-	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
-		return true
-	}
-	if ip := net.ParseIP(h); ip != nil {
-		return ip.IsLoopback()
-	}
-	return false
 }
 
 // effectivePort maps an absent port to the scheme default so "http://x" and
@@ -1089,12 +1063,7 @@ func (s *Server) handleCreateScan(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	agentCfg, err := cfg.ToAgent()
-	if err != nil {
-		http.Error(w, "invalid config: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	summary, err := s.StartScan(r.Context(), agentCfg)
+	summary, err := s.StartScan(r.Context(), cfg.ToAgent())
 	if err != nil {
 		var dup *DuplicateScanError
 		switch {

@@ -8,25 +8,25 @@ import (
 	"time"
 )
 
-type CloudStorageFuzzingResult = ProbeResult
 
-// CloudStorageFuzzing executes the cloud_storage_fuzzing security technique.
-type CloudStorageFuzzing struct {
+// cloudStorageFuzzing executes the cloud_storage_fuzzing security technique.
+type cloudStorageFuzzing struct {
 	BaseModule
-	Target        string
-	results       []CloudStorageFuzzingResult
+	results       []ProbeResult
 	probeFailures int
 	lastProbeErr  error
 }
 
-// NewCloudStorageFuzzing creates a new instance.
-func NewCloudStorageFuzzing(target string) *CloudStorageFuzzing {
-	return &CloudStorageFuzzing{
+// newCloudStorageFuzzing creates a new instance.
+func newCloudStorageFuzzing(target string) *cloudStorageFuzzing {
+	return &cloudStorageFuzzing{
 		BaseModule: BaseModule{
 			Client:     NewHTTPClient(10 * time.Second),
 			MaxThreads: 5,
+			// Target stays the raw payload value: bucket URLs are joined
+			// onto it directly, so no EnsureHTTPPrefix.
+			Target: target,
 		},
-		Target: target,
 	}
 }
 
@@ -49,8 +49,8 @@ func storageProbesFor(name string) []storageProbe {
 	}
 }
 
-func (m *CloudStorageFuzzing) Execute(ctx context.Context) ([]CloudStorageFuzzingResult, error) {
-	m.results = make([]CloudStorageFuzzingResult, 0)
+func (m *cloudStorageFuzzing) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 	m.probeFailures = 0
 	m.lastProbeErr = nil
 
@@ -78,7 +78,7 @@ func (m *CloudStorageFuzzing) Execute(ctx context.Context) ([]CloudStorageFuzzin
 		if m.probeFailures > 0 && m.lastProbeErr != nil {
 			detail = fmt.Sprintf("Cloud storage probes failed: %v", m.lastProbeErr)
 		}
-		m.results = append(m.results, CloudStorageFuzzingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: detail,
@@ -89,14 +89,14 @@ func (m *CloudStorageFuzzing) Execute(ctx context.Context) ([]CloudStorageFuzzin
 
 // recordProbeFailure tracks a probe that could not complete so an
 // all-probes-failed run can be reported instead of silently appearing clean.
-func (m *CloudStorageFuzzing) recordProbeFailure(err error) {
+func (m *cloudStorageFuzzing) recordProbeFailure(err error) {
 	m.Mu.Lock()
 	m.probeFailures++
 	m.lastProbeErr = err
 	m.Mu.Unlock()
 }
 
-func (m *CloudStorageFuzzing) testProbe(ctx context.Context, probe storageProbe) {
+func (m *cloudStorageFuzzing) testProbe(ctx context.Context, probe storageProbe) {
 	req, err := http.NewRequestWithContext(ctx, "GET", probe.url, nil)
 	if err != nil {
 		m.recordProbeFailure(err)
@@ -170,7 +170,7 @@ func (m *CloudStorageFuzzing) testProbe(ctx context.Context, probe storageProbe)
 	if status == statusFromEvidence(EvidenceConfirmed, false) {
 		m.RecordPoC(req, nil, detail)
 	}
-	m.results = append(m.results, CloudStorageFuzzingResult{
+	m.results = append(m.results, ProbeResult{
 		Target: m.Target,
 		Status: status,
 		Detail: detail,
@@ -179,5 +179,5 @@ func (m *CloudStorageFuzzing) testProbe(ctx context.Context, probe storageProbe)
 }
 
 func init() {
-	registerSimpleModule("cloud_storage_fuzzing", "CloudStorageFuzzing", NewCloudStorageFuzzing)
+	registerSimpleModule("cloud_storage_fuzzing", "CloudStorageFuzzing", newCloudStorageFuzzing)
 }

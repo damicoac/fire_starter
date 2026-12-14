@@ -11,20 +11,14 @@ import (
 	"time"
 )
 
-type MassAssignmentInjectionResult = ProbeResult
-type MassAssignmentInjection struct {
+type massAssignmentInjection struct {
 	BaseModule
-	Target  string
-	results []MassAssignmentInjectionResult
+	results []ProbeResult
 }
 
-func NewMassAssignmentInjection(target string) *MassAssignmentInjection {
-	return &MassAssignmentInjection{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+func newMassAssignmentInjection(target string) *massAssignmentInjection {
+	return &massAssignmentInjection{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -41,8 +35,8 @@ const (
 	massAssignmentVerifyRetries = 2
 )
 
-func (m *MassAssignmentInjection) Execute(ctx context.Context) ([]MassAssignmentInjectionResult, error) {
-	m.results = make([]MassAssignmentInjectionResult, 0)
+func (m *massAssignmentInjection) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 
 	marker := fmt.Sprintf("firestarter_probe_%d", time.Now().UnixNano())
 	baselinePayload := map[string]any{
@@ -56,7 +50,7 @@ func (m *MassAssignmentInjection) Execute(ctx context.Context) ([]MassAssignment
 		return m.results, baselineErr
 	}
 	if baselineStatus < http.StatusOK || baselineStatus >= http.StatusMultipleChoices {
-		m.results = append(m.results, MassAssignmentInjectionResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: "no usable 2xx baseline",
@@ -147,7 +141,7 @@ func (m *MassAssignmentInjection) Execute(ctx context.Context) ([]MassAssignment
 			summary := "Verified privileged field persistence for correlated object marker " + marker + " on field " + field + "."
 			detail := formatEvidenceDetail(EvidenceConfirmed, summary)
 			m.Mu.Lock()
-			m.results = append(m.results, MassAssignmentInjectionResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: statusFromEvidence(EvidenceConfirmed, false),
 				Detail: detail,
@@ -166,7 +160,7 @@ func (m *MassAssignmentInjection) Execute(ctx context.Context) ([]MassAssignment
 			if summary == "" {
 				summary = "Reflection-like behavior was observed, but verification reads did not prove privileged-field persistence."
 			}
-			m.results = append(m.results, MassAssignmentInjectionResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: statusFromEvidence(EvidenceStrong, false),
 				Detail: formatEvidenceDetail(EvidenceStrong, summary),
@@ -174,7 +168,7 @@ func (m *MassAssignmentInjection) Execute(ctx context.Context) ([]MassAssignment
 			return m.results, nil
 		}
 		summary := "Verification reads for correlated objects did not show privileged-field persistence after mutation attempts."
-		m.results = append(m.results, MassAssignmentInjectionResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, true),
 			Detail: formatEvidenceDetail(EvidenceWeak, summary),
@@ -183,7 +177,7 @@ func (m *MassAssignmentInjection) Execute(ctx context.Context) ([]MassAssignment
 	}
 
 	if bestSummary != "" {
-		m.results = append(m.results, MassAssignmentInjectionResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(bestTier, false),
 			Detail: formatEvidenceDetail(bestTier, bestSummary),
@@ -192,7 +186,7 @@ func (m *MassAssignmentInjection) Execute(ctx context.Context) ([]MassAssignment
 
 	if len(m.results) == 0 && bestSummary == "" && probeFailures > 0 {
 		summary := fmt.Sprintf("%d mutation/verification probe(s) failed; privileged-field persistence could not be assessed.", probeFailures)
-		m.results = append(m.results, MassAssignmentInjectionResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, summary),
@@ -243,7 +237,7 @@ func evidenceStrength(tier EvidenceTier) int {
 	}
 }
 
-func (m *MassAssignmentInjection) verifyPersistedState(ctx context.Context, marker string, requestsUsed *int) (int, string, bool) {
+func (m *massAssignmentInjection) verifyPersistedState(ctx context.Context, marker string, requestsUsed *int) (int, string, bool) {
 	for attempt := 0; attempt < massAssignmentVerifyRetries; attempt++ {
 		if *requestsUsed >= massAssignmentRequestBudget {
 			return 0, "", false
@@ -268,7 +262,7 @@ func (m *MassAssignmentInjection) verifyPersistedState(ctx context.Context, mark
 	return 0, "", false
 }
 
-func (m *MassAssignmentInjection) sendVerificationRead(ctx context.Context, marker string) (int, string, error) {
+func (m *massAssignmentInjection) sendVerificationRead(ctx context.Context, marker string) (int, string, error) {
 	targetURL, err := url.Parse(m.Target)
 	if err != nil {
 		return 0, "", err
@@ -307,7 +301,7 @@ func (m *MassAssignmentInjection) sendVerificationRead(ctx context.Context, mark
 // sendJSON POSTs the payload via the shared PostJSON helper (session cookies
 // attached, bounded body); ok=false renders as a probe error so callers keep
 // their failure counting and the executor's error propagation.
-func (m *MassAssignmentInjection) sendJSON(ctx context.Context, payload map[string]any) (int, string, error) {
+func (m *massAssignmentInjection) sendJSON(ctx context.Context, payload map[string]any) (int, string, error) {
 	_, respBody, statusCode, ok := m.PostJSON(ctx, m.Target, payload)
 	if !ok {
 		return 0, "", fmt.Errorf("mass assignment probe request failed (transport or read error)")
@@ -420,5 +414,5 @@ func significantlyDiffersFromBaseline(baselineBody string, responseBody string) 
 }
 
 func init() {
-	registerSimpleModule("mass_assignment_injection", "MassAssignmentInjection", NewMassAssignmentInjection)
+	registerSimpleModule("mass_assignment_injection", "MassAssignmentInjection", newMassAssignmentInjection)
 }

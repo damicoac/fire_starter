@@ -43,7 +43,7 @@ func TestBusinessLogicBypass_Execute(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	module := NewBusinessLogicBypass(ts.URL)
+	module := newBusinessLogicBypass(ts.URL)
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -59,7 +59,7 @@ func TestBusinessLogicBypass_Execute(t *testing.T) {
 }
 
 func TestBusinessLogicBypass_Execute_CanceledContext(t *testing.T) {
-	module := NewBusinessLogicBypass("http://example.com")
+	module := newBusinessLogicBypass("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -73,7 +73,7 @@ func TestBusinessLogicBypass_Execute_NoVulnerability(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	module := NewBusinessLogicBypass(ts.URL)
+	module := newBusinessLogicBypass(ts.URL)
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	// The crawl discovers nothing and every endpoint is explicitly denied:
@@ -103,7 +103,7 @@ func TestBusinessLogicBypass_NegativePhrasingIgnored(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	module := NewBusinessLogicBypass(ts.URL)
+	module := newBusinessLogicBypass(ts.URL)
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	// Negative phrasing on 2xx counts as an explicit denial; expect only the
@@ -130,7 +130,7 @@ func TestBusinessLogicBypass_UniformSuccessBodyNotConfirmed(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	module := NewBusinessLogicBypass(ts.URL)
+	module := newBusinessLogicBypass(ts.URL)
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	for _, r := range res {
@@ -159,7 +159,7 @@ func TestBusinessLogicBypass_UnsuccessfulIsNotASuccessMarker(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	module := NewBusinessLogicBypass(ts.URL)
+	module := newBusinessLogicBypass(ts.URL)
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	if len(res) != 1 {
@@ -214,7 +214,7 @@ func TestBusinessLogicBypass_TamperPriceZeroConfirmed(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	module := NewBusinessLogicBypass(ts.URL)
+	module := newBusinessLogicBypass(ts.URL)
 	ctx := context.Background()
 	res, err := module.Execute(ctx)
 	if err != nil {
@@ -253,7 +253,7 @@ func TestBusinessLogicBypass_NoCandidatesFromCrawl(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	module := NewBusinessLogicBypass(ts.URL)
+	module := newBusinessLogicBypass(ts.URL)
 	ctx := context.Background()
 	res, err := module.Execute(ctx)
 	if err != nil {

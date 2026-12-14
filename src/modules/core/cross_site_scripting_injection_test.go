@@ -12,84 +12,84 @@ import (
 )
 
 func TestXSSValidator(t *testing.T) {
-	v := &XSSValidator{}
+	v := &xssValidator{}
 
 	tests := []struct {
 		name     string
 		body     string
-		payload  XSSPayload
+		payload  xssPayload
 		expected bool
 	}{
 		{
 			"HTML Context Success",
 			"<div><script>alert(1)</script></div>",
-			XSSPayload{"<script>alert(1)</script>", ContextHTML},
+			xssPayload{"<script>alert(1)</script>", ContextHTML},
 			true,
 		},
 		{
 			"HTML Context Failure (encoded)",
 			"<div>&lt;script&gt;alert(1)&lt;/script&gt;</div>",
-			XSSPayload{"<script>alert(1)</script>", ContextHTML},
+			xssPayload{"<script>alert(1)</script>", ContextHTML},
 			false,
 		},
 		{
 			"HTML Context Failure (comment)",
 			"<!-- <script>alert(1)</script> -->",
-			XSSPayload{"<script>alert(1)</script>", ContextHTML},
+			xssPayload{"<script>alert(1)</script>", ContextHTML},
 			false,
 		},
 		{
 			"HTML Context Failure (textarea)",
 			"<textarea><script>alert(1)</script></textarea>",
-			XSSPayload{"<script>alert(1)</script>", ContextHTML},
+			xssPayload{"<script>alert(1)</script>", ContextHTML},
 			false,
 		},
 		{
 			"HTML Context Failure (title)",
 			"<title><script>alert(1)</script></title>",
-			XSSPayload{"<script>alert(1)</script>", ContextHTML},
+			xssPayload{"<script>alert(1)</script>", ContextHTML},
 			false,
 		},
 		{
 			"HTML Context Failure (open quoted attribute)",
 			`<a href="/next?q=<script>alert(1)</script>">`,
-			XSSPayload{"<script>alert(1)</script>", ContextHTML},
+			xssPayload{"<script>alert(1)</script>", ContextHTML},
 			false,
 		},
 		{
 			"HTML Context Failure (script data)",
 			`<script>var s = "<script>alert(1)</script>";</script>`,
-			XSSPayload{"<script>alert(1)</script>", ContextHTML},
+			xssPayload{"<script>alert(1)</script>", ContextHTML},
 			false,
 		},
 		{
 			"Attribute Context Success",
 			"<input value=\"\"><script>alert(1)</script>\">",
-			XSSPayload{"\"><script>alert(1)</script>", ContextAttribute},
+			xssPayload{"\"><script>alert(1)</script>", ContextAttribute},
 			true,
 		},
 		{
 			"Attribute Context Success (unquoted attribute)",
 			`<a href=/next?q="><script>alert(1)</script>">`,
-			XSSPayload{"\"><script>alert(1)</script>", ContextAttribute},
+			xssPayload{"\"><script>alert(1)</script>", ContextAttribute},
 			true,
 		},
 		{
 			"Attribute Context Failure (script data)",
 			`<script>var s = "\"><script>alert(1)</script>";</script>`,
-			XSSPayload{"\"><script>alert(1)</script>", ContextAttribute},
+			xssPayload{"\"><script>alert(1)</script>", ContextAttribute},
 			false,
 		},
 		{
 			"Script Context Success",
 			"<script>var x = ''-alert(1)-'';</script>",
-			XSSPayload{"'-alert(1)-'", ContextScript},
+			xssPayload{"'-alert(1)-'", ContextScript},
 			true,
 		},
 		{
 			"Script Context Failure (HTML text)",
 			"<div>'-alert(1)-'</div>",
-			XSSPayload{"'-alert(1)-'", ContextScript},
+			xssPayload{"'-alert(1)-'", ContextScript},
 			false,
 		},
 	}
@@ -129,7 +129,7 @@ func TestCrossSiteScriptingInjection_Execute(t *testing.T) {
 	}))
 	defer server.Close()
 
-	m := NewCrossSiteScriptingInjection(server.URL + "?q=test")
+	m := newCrossSiteScriptingInjection(server.URL + "?q=test")
 	results, err := m.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -167,7 +167,7 @@ func TestCrossSiteScriptingInjection_Execute_Escaped(t *testing.T) {
 	}))
 	defer server.Close()
 
-	m := NewCrossSiteScriptingInjection(server.URL + "?q=test")
+	m := newCrossSiteScriptingInjection(server.URL + "?q=test")
 	results, err := m.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -198,7 +198,7 @@ func TestCrossSiteScriptingInjection_Execute_JSONContentType(t *testing.T) {
 	}))
 	defer server.Close()
 
-	m := NewCrossSiteScriptingInjection(server.URL + "?q=test")
+	m := newCrossSiteScriptingInjection(server.URL + "?q=test")
 	results, err := m.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -223,7 +223,7 @@ func TestCrossSiteScriptingInjection_Execute_JSONContentType(t *testing.T) {
 }
 
 func TestCrossSiteScriptingInjection__Execute_CanceledContext(t *testing.T) {
-	m := NewCrossSiteScriptingInjection("http://example.com")
+	m := newCrossSiteScriptingInjection("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -231,7 +231,7 @@ func TestCrossSiteScriptingInjection__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestCrossSiteScriptingInjection__Execute_InvalidURL(t *testing.T) {
-	m := NewCrossSiteScriptingInjection("http://invalid-url-:foo")
+	m := newCrossSiteScriptingInjection("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = m.Execute(ctx)
 }
@@ -249,7 +249,7 @@ func TestCrossSiteScriptingInjection__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	m := NewCrossSiteScriptingInjection("http://example.com")
+	m := newCrossSiteScriptingInjection("http://example.com")
 	ctx := context.Background()
 	_, _ = m.Execute(ctx)
 }

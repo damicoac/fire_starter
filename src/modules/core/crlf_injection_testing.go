@@ -6,30 +6,26 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 )
 
-type CrlfInjectionTestingResult = ProbeResult
 
-// CrlfInjectionTesting executes the crlf_injection_testing security technique.
-type CrlfInjectionTesting struct {
+// crlfInjectionTesting executes the crlf_injection_testing security technique.
+type crlfInjectionTesting struct {
 	BaseModule
-	Target    string
-	results   []CrlfInjectionTestingResult
+	results   []ProbeResult
 	probeErrs []string
 }
 
-// NewCrlfInjectionTesting creates a new instance of CrlfInjectionTesting.
-func NewCrlfInjectionTesting(target string) *CrlfInjectionTesting {
-	// We want to test redirect/header injection without following redirects automatically
-	client := NewHTTPClientNoRedirect(10 * time.Second)
-
-	return &CrlfInjectionTesting{
+// newCrlfInjectionTesting creates a new instance of crlfInjectionTesting.
+func newCrlfInjectionTesting(target string) *crlfInjectionTesting {
+	return &crlfInjectionTesting{
 		BaseModule: BaseModule{
-			Client:     client,
+			// No-redirect client: redirect/header injection is tested on the
+			// raw 30x response.
+			Client:     newNoRedirectProbeClient(),
 			MaxThreads: 5,
+			Target:     EnsureHTTPPrefix(target),
 		},
-		Target: EnsureHTTPPrefix(target),
 	}
 }
 
@@ -44,9 +40,9 @@ var crlfPayloads = []string{
 	"#\r\nSet-Cookie:crlf=injected",
 }
 
-func (m *CrlfInjectionTesting) Execute(ctx context.Context) ([]CrlfInjectionTestingResult, error) {
+func (m *crlfInjectionTesting) Execute(ctx context.Context) ([]ProbeResult, error) {
 	m.Mu.Lock()
-	m.results = make([]CrlfInjectionTestingResult, 0)
+	m.results = make([]ProbeResult, 0)
 	m.probeErrs = nil
 	m.Mu.Unlock()
 
@@ -63,7 +59,7 @@ func (m *CrlfInjectionTesting) Execute(ctx context.Context) ([]CrlfInjectionTest
 
 	m.Mu.Lock()
 	if len(m.results) == 0 && len(m.probeErrs) > 0 {
-		m.results = append(m.results, CrlfInjectionTestingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("All probes failed; first error: %s", m.probeErrs[0])),
@@ -73,7 +69,7 @@ func (m *CrlfInjectionTesting) Execute(ctx context.Context) ([]CrlfInjectionTest
 	return m.results, nil
 }
 
-func (m *CrlfInjectionTesting) testPayload(ctx context.Context, u *url.URL, payload string) {
+func (m *crlfInjectionTesting) testPayload(ctx context.Context, u *url.URL, payload string) {
 	// Typically CRLF works in paths or specific reflection params
 	testURL := *u
 	// Set both Path and RawPath so the literal CRLF survives URL.String()
@@ -157,7 +153,7 @@ func crlfLocationIsPayloadDerived(loc, payload string) bool {
 // in resp.Cookies()). The previous loose scan — any header name containing
 // "crlf" or value containing "crlf=injected" — false-positived on servers
 // that echo the request path into a response header, so it was dropped.
-func (m *CrlfInjectionTesting) headerShowsInjection(resp *http.Response, payload string) bool {
+func (m *crlfInjectionTesting) headerShowsInjection(resp *http.Response, payload string) bool {
 	if !strings.Contains(payload, "Set-Cookie") {
 		return false
 	}
@@ -169,11 +165,11 @@ func (m *CrlfInjectionTesting) headerShowsInjection(resp *http.Response, payload
 	return false
 }
 
-func (m *CrlfInjectionTesting) recordVulnerable(req *http.Request, detail string) {
+func (m *crlfInjectionTesting) recordVulnerable(req *http.Request, detail string) {
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
 	m.RecordPoC(req, nil, detail)
-	m.results = append(m.results, CrlfInjectionTestingResult{
+	m.results = append(m.results, ProbeResult{
 		Target: m.Target,
 		Status: statusFromEvidence(EvidenceConfirmed, false),
 		Detail: formatEvidenceDetail(EvidenceConfirmed, detail),
@@ -181,5 +177,5 @@ func (m *CrlfInjectionTesting) recordVulnerable(req *http.Request, detail string
 }
 
 func init() {
-	registerSimpleModule("crlf_injection_testing", "CrlfInjectionTesting", NewCrlfInjectionTesting)
+	registerSimpleModule("crlf_injection_testing", "CrlfInjectionTesting", newCrlfInjectionTesting)
 }

@@ -13,7 +13,11 @@ import {
   statusBadgeHTML,
 } from '/js/format.js';
 import { toast } from '/js/actions.js';
-import { createDblClickTracker } from '/js/dom.js';
+import {
+  createDblClickTracker,
+  focusFilterInput,
+  syncFilterInput,
+} from '/js/dom.js';
 
 let refs = null;
 let curTokens = [];   // tokens of the inspected target (click-to-copy lookup)
@@ -242,14 +246,14 @@ export function mount(root) {
 export function focusFilter() {
   if (!refs) return;
   refs.filter.scrollIntoView({ block: 'nearest' });
-  refs.filter.focus();
+  focusFilterInput(refs.filter);
 }
 
 export function render(root) {
   if (!refs || !refs.top.isConnected) mount(root);
   let s = getState();
 
-  if (refs.filter.value !== s.targetsFilter) refs.filter.value = s.targetsFilter;
+  syncFilterInput(refs.filter, s.targetsFilter);
 
   const visible = filteredTargets(s);
 

@@ -33,7 +33,7 @@ func TestCSRFTesting_Execute_TokenAcceptedPath(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCSRFTesting("http://example.com")
+	module := newCSRFTesting("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -80,7 +80,7 @@ func TestCSRFTesting_Execute_TokenRejectedFlow(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCSRFTesting("http://example.com")
+	module := newCSRFTesting("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -107,7 +107,7 @@ func TestCSRFTesting_Execute_NoForms(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCSRFTesting("http://example.com")
+	module := newCSRFTesting("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -159,7 +159,7 @@ func TestCSRFTesting_Execute_RotatingTokenUnenforcedVulnerable(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCSRFTesting("http://example.com")
+	module := newCSRFTesting("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -212,7 +212,7 @@ func TestCSRFTesting_Execute_WhitespaceOnlyDiffNotVulnerable(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCSRFTesting("http://example.com")
+	module := newCSRFTesting("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -234,7 +234,7 @@ func TestCSRFTesting_Execute_WhitespaceOnlyDiffNotVulnerable(t *testing.T) {
 }
 
 func TestCSRFTesting__Execute_CanceledContext(t *testing.T) {
-	module := NewCSRFTesting("http://example.com")
+	module := newCSRFTesting("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -242,7 +242,7 @@ func TestCSRFTesting__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestCSRFTesting__Execute_InvalidURL(t *testing.T) {
-	module := NewCSRFTesting("http://invalid-url-:foo")
+	module := newCSRFTesting("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -260,7 +260,7 @@ func TestCSRFTesting__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCSRFTesting("http://example.com")
+	module := newCSRFTesting("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {

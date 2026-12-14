@@ -61,10 +61,7 @@ func TestScanConfigJSONParity(t *testing.T) {
 func TestScanConfigRoundTrip(t *testing.T) {
 	cfg := fullyPopulatedConfig()
 
-	back, err := FromAgent(cfg).ToAgent()
-	if err != nil {
-		t.Fatalf("ToAgent: %v", err)
-	}
+	back := FromAgent(cfg).ToAgent()
 	if !reflect.DeepEqual(back, cfg) {
 		t.Fatalf("round trip mismatch:\n got %+v\nwant %+v", back, cfg)
 	}

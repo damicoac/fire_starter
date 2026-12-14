@@ -176,7 +176,7 @@ func (s *MCPServer) registerBuiltinTools() {
 		return map[string]interface{}{"vulnerabilities": matrix.FilterResolvedVulnerabilities(agent.DedupVulnerabilitiesDeterministic(vulns))}, nil
 	})
 
-	// 4. fire_starter_execute_module and fire_starter_execute_tool
+	// 4. fire_starter_execute_module
 	execHandler := func(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 		payload, _ := args["payload"].(map[string]interface{})
 		if payload == nil {
@@ -241,13 +241,7 @@ func (s *MCPServer) registerBuiltinTools() {
 		InputSchema: execInputSchema,
 	}, execHandler)
 
-	s.RegisterTool(ToolDescriptor{
-		Name:        "fire_starter_execute_tool",
-		Description: "Execute a specific Fire Starter offensive security tool against a target (alias for fire_starter_execute_module)",
-		InputSchema: execInputSchema,
-	}, execHandler)
-
-	// 5. fire_starter_list_modules and fire_starter_list_tools
+	// 5. fire_starter_list_modules
 	listHandler := func(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 		if s.executor == nil {
 			return map[string]interface{}{"modules": []interface{}{}, "tools": []interface{}{}}, nil
@@ -267,13 +261,6 @@ func (s *MCPServer) registerBuiltinTools() {
 	s.RegisterTool(ToolDescriptor{
 		Name:        "fire_starter_list_modules",
 		Description: "List all available assessment modules and descriptions",
-		InputSchema: execInputSchema,
-	}, listHandler)
-
-	s.RegisterTool(ToolDescriptor{
-		Name:        "fire_starter_list_tools",
-		Description: "List available automated offensive security tools and techniques (alias for fire_starter_list_modules)",
-		InputSchema: execInputSchema,
 	}, listHandler)
 
 	// 6. fire_starter_get_target
@@ -350,14 +337,7 @@ func (s *MCPServer) ServeSTDIO(reader io.Reader, writer io.Writer) error {
 				ID json.RawMessage `json:"id"`
 			}
 			_ = json.Unmarshal(line, &rawID)
-			respBytes, _ := json.Marshal(JSONRPCResponse{
-				JSONRPC: "2.0",
-				ID:      rawID.ID,
-				Error: &JSONRPCError{
-					Code:    -32700,
-					Message: "Parse error",
-				},
-			})
+			respBytes, _ := json.Marshal(jsonrpcError(rawID.ID, -32700, "Parse error"))
 			writerMu.Lock()
 			_, _ = writer.Write(append(respBytes, '\n'))
 			writerMu.Unlock()
@@ -383,6 +363,17 @@ func (s *MCPServer) ServeSTDIO(reader io.Reader, writer io.Writer) error {
 	cancel()
 	wg.Wait()
 	return scanner.Err()
+}
+
+// jsonrpcError builds a JSON-RPC error response carrying the request's ID
+// (raw bytes, possibly nil), the error code, and message. The shared
+// construction site for every error path in ServeSTDIO and handleRequest.
+func jsonrpcError(id json.RawMessage, code int, msg string) JSONRPCResponse {
+	return JSONRPCResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Error:   &JSONRPCError{Code: code, Message: msg},
+	}
 }
 
 func (s *MCPServer) handleRequest(ctx context.Context, req JSONRPCRequest) JSONRPCResponse {
@@ -422,29 +413,17 @@ func (s *MCPServer) handleRequest(ctx context.Context, req JSONRPCRequest) JSONR
 			Arguments map[string]interface{} `json:"arguments"`
 		}
 		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return JSONRPCResponse{
-				JSONRPC: "2.0",
-				ID:      req.ID,
-				Error:   &JSONRPCError{Code: -32602, Message: "Invalid params"},
-			}
+			return jsonrpcError(req.ID, -32602, "Invalid params")
 		}
 
 		tool, exists := s.tools[params.Name]
 		if !exists {
-			return JSONRPCResponse{
-				JSONRPC: "2.0",
-				ID:      req.ID,
-				Error:   &JSONRPCError{Code: -32601, Message: fmt.Sprintf("Tool %s not found", params.Name)},
-			}
+			return jsonrpcError(req.ID, -32601, fmt.Sprintf("Tool %s not found", params.Name))
 		}
 
 		result, err := invokeToolHandler(ctx, tool.Handler, params.Arguments)
 		if err != nil {
-			return JSONRPCResponse{
-				JSONRPC: "2.0",
-				ID:      req.ID,
-				Error:   &JSONRPCError{Code: -32000, Message: err.Error()},
-			}
+			return jsonrpcError(req.ID, -32000, err.Error())
 		}
 
 		resRaw, _ := json.Marshal(result)
@@ -455,11 +434,7 @@ func (s *MCPServer) handleRequest(ctx context.Context, req JSONRPCRequest) JSONR
 		}
 
 	default:
-		return JSONRPCResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Error:   &JSONRPCError{Code: -32601, Message: "Method not found"},
-		}
+		return jsonrpcError(req.ID, -32601, "Method not found")
 	}
 }
 

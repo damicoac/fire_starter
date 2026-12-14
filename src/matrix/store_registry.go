@@ -37,9 +37,9 @@ func RegisterStore(name string, opener StoreOpener, pinger StorePinger) {
 	storeRegMu.Unlock()
 }
 
-// RegisteredStoreBackends returns the sorted canonical names of all registered
+// registeredStoreBackends returns the sorted canonical names of all registered
 // persistence backends.
-func RegisteredStoreBackends() []string {
+func registeredStoreBackends() []string {
 	storeRegMu.RLock()
 	defer storeRegMu.RUnlock()
 	names := make([]string, 0, len(storeRegistry))
@@ -158,7 +158,7 @@ func resolveStoreDriver(backend, dsn string) (registeredStore, string, error) {
 	entry, ok := storeRegistry[canonical]
 	storeRegMu.RUnlock()
 	if !ok {
-		return registeredStore{}, "", fmt.Errorf("unsupported database backend %q (registered backends: %s)", canonical, strings.Join(RegisteredStoreBackends(), ", "))
+		return registeredStore{}, "", fmt.Errorf("unsupported database backend %q (registered backends: %s)", canonical, strings.Join(registeredStoreBackends(), ", "))
 	}
 	return entry, dsn, nil
 }

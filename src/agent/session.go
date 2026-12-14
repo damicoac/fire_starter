@@ -83,28 +83,20 @@ func applySessionContext(env *agentEnv, iterPayload map[string]any, sess string,
 		return
 	}
 
+	cookieScope := sess
+	credIndex := 0
 	if index, isCredVariant := credentialVariantIndex(sess); isCredVariant {
-		if cookiesStr := env.kg.GetCookiesForRequest("default", targetUsed); cookiesStr != "" {
-			iterPayload["cookies"] = cookiesStr
-		}
-		if _, hasUsername := iterPayload["username"]; !hasUsername {
-			credentials := env.kg.GetCredentials(targetUsed)
-			if index < len(credentials) {
-				iterPayload["username"] = credentials[index].Username
-				iterPayload["password"] = credentials[index].Password
-			}
-		}
-		return
+		cookieScope = "default" // cred variants read the harvested default jar
+		credIndex = index
 	}
-
-	if cookiesStr := env.kg.GetCookiesForRequest(sess, targetUsed); cookiesStr != "" {
+	if cookiesStr := env.kg.GetCookiesForRequest(cookieScope, targetUsed); cookiesStr != "" {
 		iterPayload["cookies"] = cookiesStr
 	}
 	if _, hasUsername := iterPayload["username"]; !hasUsername {
 		credentials := env.kg.GetCredentials(targetUsed)
-		if len(credentials) > 0 {
-			iterPayload["username"] = credentials[0].Username
-			iterPayload["password"] = credentials[0].Password
+		if credIndex < len(credentials) {
+			iterPayload["username"] = credentials[credIndex].Username
+			iterPayload["password"] = credentials[credIndex].Password
 		}
 	}
 }

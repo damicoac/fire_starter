@@ -10,12 +10,10 @@ import (
 	"net/url"
 	"strings"
 	"syscall"
-	"time"
 )
 
-type RobustnessFuzzingResult = ProbeResult
 
-// RobustnessFuzzing merges the former replacive fuzzing and
+// robustnessFuzzing merges the former replacive fuzzing and
 // buffer overflow probing modules into one robustness fuzzer. Per query
 // parameter (or a synthetic "input" parameter when the URL has none) it sends
 // the malformed-token set from replacive fuzzing plus graded oversized
@@ -24,20 +22,15 @@ type RobustnessFuzzingResult = ProbeResult
 // payload-specific 5xx that reproduces on retry against a healthy baseline,
 // or a connection-level crash during the payload request while the baseline
 // connected cleanly. Timeouts are not crashes.
-type RobustnessFuzzing struct {
+type robustnessFuzzing struct {
 	BaseModule
-	Target  string
-	results []RobustnessFuzzingResult
+	results []ProbeResult
 }
 
-// NewRobustnessFuzzing creates a new instance.
-func NewRobustnessFuzzing(target string) *RobustnessFuzzing {
-	return &RobustnessFuzzing{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+// newRobustnessFuzzing creates a new instance.
+func newRobustnessFuzzing(target string) *robustnessFuzzing {
+	return &robustnessFuzzing{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -91,9 +84,9 @@ func robustnessIsCrash(err error) bool {
 		strings.Contains(msg, "transport connection broken")
 }
 
-func (m *RobustnessFuzzing) Execute(ctx context.Context) ([]RobustnessFuzzingResult, error) {
+func (m *robustnessFuzzing) Execute(ctx context.Context) ([]ProbeResult, error) {
 	m.Mu.Lock()
-	m.results = make([]RobustnessFuzzingResult, 0)
+	m.results = make([]ProbeResult, 0)
 	m.Mu.Unlock()
 
 	parsedURL, err := url.Parse(m.Target)
@@ -107,7 +100,7 @@ func (m *RobustnessFuzzing) Execute(ctx context.Context) ([]RobustnessFuzzingRes
 	baselineReq, err := http.NewRequestWithContext(ctx, "GET", m.Target, nil)
 	if err != nil {
 		m.Mu.Lock()
-		m.results = append(m.results, RobustnessFuzzingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("Baseline request could not be built: %v", err)),
@@ -123,7 +116,7 @@ func (m *RobustnessFuzzing) Execute(ctx context.Context) ([]RobustnessFuzzingRes
 	baselineResp, err := m.Client.Do(baselineReq)
 	if err != nil {
 		m.Mu.Lock()
-		m.results = append(m.results, RobustnessFuzzingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("Baseline request failed; fuzzing results cannot be attributed: %v", err)),
@@ -151,7 +144,7 @@ func (m *RobustnessFuzzing) Execute(ctx context.Context) ([]RobustnessFuzzingRes
 		if !baselineHealthy {
 			detail = "Baseline endpoint already returns a server error; payload-specific 5xx judging was disabled."
 		}
-		m.results = append(m.results, RobustnessFuzzingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, detail),
@@ -165,7 +158,7 @@ func (m *RobustnessFuzzing) Execute(ctx context.Context) ([]RobustnessFuzzingRes
 // at its original value so authentication/CSRF params survive and failures
 // are attributable to the single mutated parameter. When the URL has no query
 // parameters, a synthetic "input" parameter carries the payload.
-func (m *RobustnessFuzzing) testPayload(ctx context.Context, u *url.URL, payload string, baselineHealthy bool) {
+func (m *robustnessFuzzing) testPayload(ctx context.Context, u *url.URL, payload string, baselineHealthy bool) {
 	query := u.Query()
 	if len(query) == 0 {
 		query.Add("input", payload)
@@ -195,7 +188,7 @@ func (m *RobustnessFuzzing) testPayload(ctx context.Context, u *url.URL, payload
 // rules: connection-level crashes are confirmed immediately (the baseline
 // connected cleanly), and a payload-specific 5xx counts only when it
 // reproduces on retry against the healthy baseline.
-func (m *RobustnessFuzzing) probeOneParam(ctx context.Context, testURL *url.URL, payload string, baselineHealthy bool) {
+func (m *robustnessFuzzing) probeOneParam(ctx context.Context, testURL *url.URL, payload string, baselineHealthy bool) {
 	req, err := http.NewRequestWithContext(ctx, "GET", testURL.String(), nil)
 	if err != nil {
 		return
@@ -262,7 +255,7 @@ func (m *RobustnessFuzzing) probeOneParam(ctx context.Context, testURL *url.URL,
 			detail = fmt.Sprintf("Robustness payload caused a single HTTP %d from the backend (not reproduced on re-issue); reported as inconclusive: %s", resp.StatusCode, payload)
 		}
 		m.RecordPoC(req, nil, detail)
-		m.results = append(m.results, RobustnessFuzzingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(evidence, false),
 			Detail: formatEvidenceDetail(evidence, detail),
@@ -274,11 +267,11 @@ func (m *RobustnessFuzzing) probeOneParam(ctx context.Context, testURL *url.URL,
 // recordCrashFinding reports a connection-level crash under a payload request
 // as a confirmed finding: the baseline request succeeded, so the transport
 // itself was healthy and the failure is attributable to the payload.
-func (m *RobustnessFuzzing) recordCrashFinding(req *http.Request, payload string) {
+func (m *robustnessFuzzing) recordCrashFinding(req *http.Request, payload string) {
 	m.Mu.Lock()
 	detail := "Robustness payload caused a connection-level crash (connection reset/truncated response/protocol error): " + payload
 	m.RecordPoC(req, nil, detail)
-	m.results = append(m.results, RobustnessFuzzingResult{
+	m.results = append(m.results, ProbeResult{
 		Target: m.Target,
 		Status: statusFromEvidence(EvidenceConfirmed, false),
 		Detail: formatEvidenceDetail(EvidenceConfirmed, detail),
@@ -287,5 +280,5 @@ func (m *RobustnessFuzzing) recordCrashFinding(req *http.Request, payload string
 }
 
 func init() {
-	registerSimpleModule("robustness_fuzzing", "RobustnessFuzzing", NewRobustnessFuzzing)
+	registerSimpleModule("robustness_fuzzing", "RobustnessFuzzing", newRobustnessFuzzing)
 }

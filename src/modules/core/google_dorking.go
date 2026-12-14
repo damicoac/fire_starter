@@ -9,23 +9,23 @@ import (
 	"time"
 )
 
-type GoogleDorkingResult = ProbeResult
 
-// GoogleDorking executes the google_dorking security technique.
-type GoogleDorking struct {
+// googleDorking executes the google_dorking security technique.
+type googleDorking struct {
 	BaseModule
-	Target  string
-	results []GoogleDorkingResult
+	results []ProbeResult
 }
 
-// NewGoogleDorking creates a new instance.
-func NewGoogleDorking(target string) *GoogleDorking {
-	return &GoogleDorking{
+// newGoogleDorking creates a new instance.
+func newGoogleDorking(target string) *googleDorking {
+	return &googleDorking{
 		BaseModule: BaseModule{
 			Client:     NewHTTPClient(10 * time.Second),
 			MaxThreads: 5,
+			// The target stays a bare domain here: Google queries are built
+			// from it without a scheme, so no EnsureHTTPPrefix.
+			Target: target,
 		},
-		Target: target, // The target should be a domain      // Low concurrency so Google doesn't block us immediately
 	}
 }
 
@@ -37,8 +37,8 @@ var dorks = []string{
 	"inurl:admin OR inurl:login",
 }
 
-func (m *GoogleDorking) Execute(ctx context.Context) ([]GoogleDorkingResult, error) {
-	m.results = make([]GoogleDorkingResult, 0)
+func (m *googleDorking) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 
 	targetDomain := ExtractTargetHost(m.Target)
 
@@ -60,7 +60,7 @@ func (m *GoogleDorking) Execute(ctx context.Context) ([]GoogleDorkingResult, err
 	return m.results, nil
 }
 
-func (m *GoogleDorking) testDork(ctx context.Context, query, targetDomain string) {
+func (m *googleDorking) testDork(ctx context.Context, query, targetDomain string) {
 	// Send to DuckDuckGo HTML version to avoid Google's strict Captcha, as it's easier to parse for a simple module
 	searchURL := "https://html.duckduckgo.com/html/?q=" + url.QueryEscape(query)
 
@@ -130,10 +130,10 @@ func (m *GoogleDorking) testDork(ctx context.Context, query, targetDomain string
 	m.addResult("Unrecognised search engine response layout for dork "+query+"; results could not be classified.", statusFromEvidence(EvidenceWeak, false))
 }
 
-func (m *GoogleDorking) addResult(detail, status string) {
+func (m *googleDorking) addResult(detail, status string) {
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
-	m.results = append(m.results, GoogleDorkingResult{
+	m.results = append(m.results, ProbeResult{
 		Target: m.Target,
 		Status: status,
 		Detail: detail,
@@ -205,5 +205,5 @@ func hostSuffixMatches(host, domain string) bool {
 }
 
 func init() {
-	registerSimpleModule("google_dorking", "GoogleDorking", NewGoogleDorking)
+	registerSimpleModule("google_dorking", "GoogleDorking", newGoogleDorking)
 }

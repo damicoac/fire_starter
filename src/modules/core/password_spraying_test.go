@@ -25,7 +25,7 @@ func TestPasswordSpraying_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewPasswordSpraying("http://example.com")
+	module := newPasswordSpraying("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -65,7 +65,7 @@ func TestPasswordSpraying_Execute_SuccessfulLogin(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewPasswordSpraying("http://example.com")
+	module := newPasswordSpraying("http://example.com")
 
 	ctx := context.Background()
 	results, err := module.Execute(ctx)
@@ -112,7 +112,7 @@ func TestPasswordSpraying_Execute_RedirectSuccess(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewPasswordSpraying("http://example.com")
+	module := newPasswordSpraying("http://example.com")
 
 	ctx := context.Background()
 	results, err := module.Execute(ctx)
@@ -160,7 +160,7 @@ func TestPasswordSpraying_Execute_RedirectTrailingSlashNotSuccess(t *testing.T) 
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewPasswordSpraying("http://example.com")
+	module := newPasswordSpraying("http://example.com")
 	results, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -200,7 +200,7 @@ func TestPasswordSpraying_Execute_AttemptWordAloneDoesNotAbort(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewPasswordSpraying("http://example.com")
+	module := newPasswordSpraying("http://example.com")
 	results, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -237,7 +237,7 @@ func TestPasswordSpraying_Execute_LockoutAborts(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewPasswordSpraying("http://example.com")
+	module := newPasswordSpraying("http://example.com")
 
 	ctx := context.Background()
 	results, err := module.Execute(ctx)
@@ -284,7 +284,7 @@ func TestPasswordSpraying_Execute_429IsLockout(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewPasswordSpraying("http://example.com")
+	module := newPasswordSpraying("http://example.com")
 	results, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -335,7 +335,7 @@ func TestPasswordSpraying_Execute_EchoedUsernameErrorPageNotSuccess(t *testing.T
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewPasswordSpraying("http://example.com")
+	module := newPasswordSpraying("http://example.com")
 	results, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -346,7 +346,7 @@ func TestPasswordSpraying_Execute_EchoedUsernameErrorPageNotSuccess(t *testing.T
 }
 
 func TestPasswordSpraying__Execute_CanceledContext(t *testing.T) {
-	module := NewPasswordSpraying("http://example.com")
+	module := newPasswordSpraying("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -354,7 +354,7 @@ func TestPasswordSpraying__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestPasswordSpraying__Execute_InvalidURL(t *testing.T) {
-	module := NewPasswordSpraying("http://invalid-url-:foo")
+	module := newPasswordSpraying("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -372,7 +372,7 @@ func TestPasswordSpraying__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewPasswordSpraying("http://example.com")
+	module := newPasswordSpraying("http://example.com")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -394,7 +394,7 @@ func TestSprayLocationIndicatesLockout_TokenMatching(t *testing.T) {
 
 // sprayNewModule builds a module with payload-supplied lists through the
 // registered factory, exercising the same payload parsing path the agent uses.
-func sprayNewModule(t *testing.T, payload map[string]any) *PasswordSpraying {
+func sprayNewModule(t *testing.T, payload map[string]any) *passwordSpraying {
 	t.Helper()
 	factory, ok := GetModuleFactory("password_spraying")
 	if !ok {
@@ -404,7 +404,7 @@ func sprayNewModule(t *testing.T, payload map[string]any) *PasswordSpraying {
 	if err != nil {
 		t.Fatalf("factory failed: %v", err)
 	}
-	mod, ok := module.GetUnderlying().(*PasswordSpraying)
+	mod, ok := module.GetUnderlying().(*passwordSpraying)
 	if !ok {
 		t.Fatalf("expected *PasswordSpraying, got %T", module.GetUnderlying())
 	}

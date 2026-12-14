@@ -28,7 +28,7 @@ func TestCorsMisconfigurationAnalysis_Execute_ReflectedOriginWithCredentials(t *
 	cleanup := SetMockTransport(corsReflectingOriginMock())
 	defer cleanup()
 
-	module := NewCorsMisconfigurationAnalysis("http://example.com")
+	module := newCorsMisconfigurationAnalysis("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -60,7 +60,7 @@ func TestCorsMisconfigurationAnalysis_Execute_WildcardOriginOnly(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCorsMisconfigurationAnalysis("http://example.com")
+	module := newCorsMisconfigurationAnalysis("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -96,7 +96,7 @@ func TestCorsMisconfigurationAnalysis_Execute_WildcardWithCredentials(t *testing
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCorsMisconfigurationAnalysis("http://example.com")
+	module := newCorsMisconfigurationAnalysis("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -133,7 +133,7 @@ func TestCorsMisconfigurationAnalysis_Execute_NullOriginWithoutCredentials(t *te
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCorsMisconfigurationAnalysis("http://example.com")
+	module := newCorsMisconfigurationAnalysis("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -172,7 +172,7 @@ func TestCorsMisconfigurationAnalysis_Execute_GetConfirmationFailed(t *testing.T
 	restore := SetDefaultTransport(custom)
 	defer restore()
 
-	module := NewCorsMisconfigurationAnalysis("http://example.com")
+	module := newCorsMisconfigurationAnalysis("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -207,7 +207,7 @@ func TestCorsMisconfigurationAnalysis_Execute_PreflightOnlyReflection(t *testing
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCorsMisconfigurationAnalysis("http://example.com")
+	module := newCorsMisconfigurationAnalysis("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -230,7 +230,7 @@ func TestCorsMisconfigurationAnalysis_Execute_AllProbesFailed(t *testing.T) {
 	restore := SetDefaultTransport(custom)
 	defer restore()
 
-	module := NewCorsMisconfigurationAnalysis("http://example.com")
+	module := newCorsMisconfigurationAnalysis("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -246,7 +246,7 @@ func TestCorsMisconfigurationAnalysis_Execute_AllProbesFailed(t *testing.T) {
 }
 
 func TestCorsMisconfigurationAnalysis__Execute_CanceledContext(t *testing.T) {
-	module := NewCorsMisconfigurationAnalysis("http://example.com")
+	module := newCorsMisconfigurationAnalysis("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -254,7 +254,7 @@ func TestCorsMisconfigurationAnalysis__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestCorsMisconfigurationAnalysis__Execute_InvalidURL(t *testing.T) {
-	module := NewCorsMisconfigurationAnalysis("http://invalid-url-:foo")
+	module := newCorsMisconfigurationAnalysis("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -272,7 +272,7 @@ func TestCorsMisconfigurationAnalysis__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewCorsMisconfigurationAnalysis("http://example.com")
+	module := newCorsMisconfigurationAnalysis("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {

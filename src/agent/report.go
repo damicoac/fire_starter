@@ -330,12 +330,23 @@ func generateNarrativeReport(ctx context.Context, model fantasy.LanguageModel, v
 	return extractFantasyText(resp)
 }
 
-func extractFantasyText(resp *fantasy.Response) string {
-	var b strings.Builder
+// fantasyTextContents returns the TextContent parts of an LLM response in
+// arrival order. The shared walk behind extractFantasyText's whole-response
+// accumulation and buildAssistantMessage's per-part handling.
+func fantasyTextContents(resp *fantasy.Response) []fantasy.TextContent {
+	var out []fantasy.TextContent
 	for _, c := range resp.Content {
 		if tc, ok := c.(fantasy.TextContent); ok {
-			b.WriteString(tc.Text)
+			out = append(out, tc)
 		}
+	}
+	return out
+}
+
+func extractFantasyText(resp *fantasy.Response) string {
+	var b strings.Builder
+	for _, tc := range fantasyTextContents(resp) {
+		b.WriteString(tc.Text)
 	}
 	return b.String()
 }
@@ -571,6 +582,14 @@ func exportFindingsSARIF(resolved []matrix.VulnInfo) ([]byte, error) {
 // including unredacted PoC evidence) and fire_starter_findings.sarif (SARIF
 // 2.1.0). The caller passes the already-deduped report list so the markdown
 // narrative and the machine-readable exports always publish the same rows.
+// FindingsJSONFilename and FindingsSARIFFilename name the machine-readable
+// finding exports written next to the markdown report and read back by the
+// server after a scan finishes.
+const (
+	FindingsJSONFilename  = "fire_starter_findings.json"
+	FindingsSARIFFilename = "fire_starter_findings.sarif"
+)
+
 // Both are written owner-only into dir (the report's directory) and only when
 // at least one resolved finding exists.
 func writeMachineReadableExports(vulns []matrix.VulnInfo, dir string) {
@@ -581,17 +600,17 @@ func writeMachineReadableExports(vulns []matrix.VulnInfo, dir string) {
 
 	if data, err := exportFindingsJSON(resolved); err != nil {
 		log.Errorf("Failed to build fire_starter_findings.json: %v", err)
-	} else if err := os.WriteFile(filepath.Join(dir, "fire_starter_findings.json"), data, 0600); err != nil {
+	} else if err := os.WriteFile(filepath.Join(dir, FindingsJSONFilename), data, 0600); err != nil {
 		log.Errorf("Failed to save fire_starter_findings.json: %v", err)
 	} else {
-		log.Infof("Saved findings export to: %s", filepath.Join(dir, "fire_starter_findings.json"))
+		log.Infof("Saved findings export to: %s", filepath.Join(dir, FindingsJSONFilename))
 	}
 
 	if data, err := exportFindingsSARIF(resolved); err != nil {
 		log.Errorf("Failed to build fire_starter_findings.sarif: %v", err)
-	} else if err := os.WriteFile(filepath.Join(dir, "fire_starter_findings.sarif"), data, 0600); err != nil {
+	} else if err := os.WriteFile(filepath.Join(dir, FindingsSARIFFilename), data, 0600); err != nil {
 		log.Errorf("Failed to save fire_starter_findings.sarif: %v", err)
 	} else {
-		log.Infof("Saved SARIF export to: %s", filepath.Join(dir, "fire_starter_findings.sarif"))
+		log.Infof("Saved SARIF export to: %s", filepath.Join(dir, FindingsSARIFFilename))
 	}
 }

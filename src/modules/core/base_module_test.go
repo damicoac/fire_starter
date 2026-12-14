@@ -607,7 +607,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // TestNilClientFallbacksUseDefaultTransport ensures nil-client fallbacks in
-// BaseModule.DiscoverReflection and CrossSiteScriptingInjection route through
+// BaseModule.DiscoverReflection and crossSiteScriptingInjection route through
 // getDefaultTransport() rather than raw &http.Client{} (which would bypass
 // ConfigureTransport's scope dial guard).
 func TestNilClientFallbacksUseDefaultTransport(t *testing.T) {
@@ -635,8 +635,8 @@ func TestNilClientFallbacksUseDefaultTransport(t *testing.T) {
 		t.Fatalf("DiscoverReflection transport hits = %d, want 1", hits)
 	}
 
-	xss := &CrossSiteScriptingInjection{Target: u.String()} // nil Client
-	xss.testContextPayload(context.Background(), u, vec, XSSPayload{Value: "<test>", Context: ContextHTML}, &XSSValidator{})
+	xss := &crossSiteScriptingInjection{BaseModule: BaseModule{Target: u.String()}} // nil Client
+	xss.testContextPayload(context.Background(), u, vec, xssPayload{Value: "<test>", Context: ContextHTML}, &xssValidator{})
 	if hits != 2 {
 		t.Fatalf("XSS testContextPayload transport hits = %d, want 2", hits)
 	}
@@ -655,7 +655,7 @@ func TestSensitiveDataExposureRespectsCanceledContext(t *testing.T) {
 		}),
 	}
 
-	mod := NewSensitiveDataExposureAnalysis("http://example.test", 1, nil, nil)
+	mod := newSensitiveDataExposureAnalysis("http://example.test", 1, nil, nil)
 	_, _, err := mod.fetchPage(ctx, client, "http://example.test/page", "")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("fetchPage with canceled ctx err = %v, want context.Canceled", err)
@@ -664,7 +664,7 @@ func TestSensitiveDataExposureRespectsCanceledContext(t *testing.T) {
 
 func TestCrossTargetCredentialTestingSkipsBlankTargets(t *testing.T) {
 	probed := 0
-	mod := NewCrossTargetCredentialTesting("http://origin.test", []string{"", "   ", "\t"}, []CrossTargetCredential{
+	mod := newCrossTargetCredentialTesting("http://origin.test", []string{"", "   ", "\t"}, []CrossTargetCredential{
 		{Username: "admin", Password: "secret"},
 	})
 	mod.Client = &http.Client{
@@ -683,7 +683,7 @@ func TestCrossTargetCredentialTestingSkipsBlankTargets(t *testing.T) {
 }
 
 func TestSSHCredentialReplaySharedMutexConcurrency(t *testing.T) {
-	mod := NewSSHCredentialReplay([]string{"127.0.0.1:22"}, nil)
+	mod := newSSHCredentialReplay([]string{"127.0.0.1:22"}, nil)
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(2)

@@ -8,24 +8,24 @@ import (
 	"time"
 )
 
-// PostAuthSurfaceEnumeration crawls the target twice through the shared
-// WebCrawler loop — once without credentials and once with the session cookie
+// postAuthSurfaceEnumeration crawls the target twice through the shared
+// webCrawler loop — once without credentials and once with the session cookie
 // injected by the session plumbing — and reports the endpoints that only the
 // authenticated crawl can reach. Each newly-reachable endpoint is logged as an
 // informational finding naming the endpoint and the required role, and is
 // tagged as a candidate for BOLA/BFLA follow-up.
-type PostAuthSurfaceEnumeration struct {
+type postAuthSurfaceEnumeration struct {
 	BaseModule
 	TargetURL string
 	MaxDepth  int
 }
 
-// NewPostAuthSurfaceEnumeration creates the module with its shared HTTP client.
-func NewPostAuthSurfaceEnumeration(targetURL string, maxDepth int) *PostAuthSurfaceEnumeration {
+// newPostAuthSurfaceEnumeration creates the module with its shared HTTP client.
+func newPostAuthSurfaceEnumeration(targetURL string, maxDepth int) *postAuthSurfaceEnumeration {
 	if maxDepth <= 0 {
 		maxDepth = 2
 	}
-	return &PostAuthSurfaceEnumeration{
+	return &postAuthSurfaceEnumeration{
 		BaseModule: BaseModule{
 			Client:     NewHTTPClient(10 * time.Second),
 			MaxThreads: 5,
@@ -50,14 +50,14 @@ type postAuthResult struct {
 	FollowUpCandidates []string `json:"follow_up_candidates,omitempty"`
 }
 
-func (p *PostAuthSurfaceEnumeration) Execute(ctx context.Context) ([]postAuthResult, error) {
+func (p *postAuthSurfaceEnumeration) Execute(ctx context.Context) ([]postAuthResult, error) {
 	if p.TargetURL == "" {
 		return nil, fmt.Errorf("post_auth_surface_enumeration: target url is required")
 	}
 
 	// Baseline: the unauthenticated site map. Run first so a server outage
 	// surfaces here instead of manufacturing a full-auth diff.
-	unauthCrawler := NewWebCrawler(p.TargetURL, nil, p.MaxDepth)
+	unauthCrawler := newWebCrawler(p.TargetURL, nil, p.MaxDepth)
 	unauthCrawler.MaxThreads = p.MaxThreads
 	unauthURLs, err := unauthCrawler.Crawl(ctx)
 	if err != nil {
@@ -79,7 +79,7 @@ func (p *PostAuthSurfaceEnumeration) Execute(ctx context.Context) ([]postAuthRes
 		}}, nil
 	}
 
-	authCrawler := NewWebCrawler(p.TargetURL, nil, p.MaxDepth)
+	authCrawler := newWebCrawler(p.TargetURL, nil, p.MaxDepth)
 	authCrawler.MaxThreads = p.MaxThreads
 	authCrawler.SetCookies(cookies)
 	authURLs, err := authCrawler.Crawl(ctx)
@@ -106,7 +106,7 @@ func (p *PostAuthSurfaceEnumeration) Execute(ctx context.Context) ([]postAuthRes
 // verifyEndpoint re-fetches a newly-reachable URL with the session cookie,
 // records a full PoC for the authenticated request, and renders the
 // informational finding for the endpoint.
-func (p *PostAuthSurfaceEnumeration) verifyEndpoint(ctx context.Context, endpoint, cookies string) *postAuthResult {
+func (p *postAuthSurfaceEnumeration) verifyEndpoint(ctx context.Context, endpoint, cookies string) *postAuthResult {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil
@@ -159,7 +159,7 @@ func init() {
 
 		onLog(fmt.Sprintf("Starting post_auth_surface_enumeration on: %s (depth %d)", target, maxDepth))
 
-		module := NewPostAuthSurfaceEnumeration(target, maxDepth)
+		module := newPostAuthSurfaceEnumeration(target, maxDepth)
 
 		return ModuleWrapper{
 			Module: module,

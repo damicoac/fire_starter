@@ -275,7 +275,7 @@ func TestSSRFExploitation_OOBCallbackConfirms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	results := out.([]SSRFExploitationResult)
+	results := out.([]ProbeResult)
 	found := false
 	for _, res := range results {
 		if res.Status == "vulnerable" && strings.Contains(strings.ToLower(res.Detail), "out-of-band") {
@@ -286,7 +286,7 @@ func TestSSRFExploitation_OOBCallbackConfirms(t *testing.T) {
 		t.Fatalf("expected an OOB-confirmed SSRF result, got: %+v", results)
 	}
 
-	tester := mod.GetUnderlying().(*SSRFExploitation)
+	tester := mod.GetUnderlying().(*ssrfExploitation)
 	pocHit := false
 	for _, poc := range tester.GetPoCs() {
 		if strings.Contains(poc.Description, "OOB callback (id") {
@@ -317,7 +317,7 @@ func TestSSRFExploitation_OOBNoCallbackStaysCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	results := out.([]SSRFExploitationResult)
+	results := out.([]ProbeResult)
 	for _, res := range results {
 		if res.Status == "vulnerable" && strings.Contains(strings.ToLower(res.Detail), "out-of-band") {
 			t.Fatalf("OOB finding must stay candidate without a callback, got: %+v", res)
@@ -359,7 +359,7 @@ func TestSSTI_OOBCallbackConfirmsViaEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	results := out.([]ServerSideTemplateInjectionSstiResult)
+	results := out.([]ProbeResult)
 	found := false
 	for _, res := range results {
 		if res.Status == "vulnerable" && strings.Contains(strings.ToLower(res.Detail), "oob") {
@@ -370,7 +370,7 @@ func TestSSTI_OOBCallbackConfirmsViaEvidence(t *testing.T) {
 		t.Fatalf("expected an OOB-confirmed SSTI result, got: %+v", results)
 	}
 
-	tester := mod.GetUnderlying().(*ServerSideTemplateInjectionSsti)
+	tester := mod.GetUnderlying().(*serverSideTemplateInjectionSsti)
 	pocHit := false
 	for _, poc := range tester.GetPoCs() {
 		if strings.Contains(poc.Description, "OOB callback (id") {
@@ -402,7 +402,7 @@ func TestSSTI_OOBNoCallbackStaysCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	results := out.([]ServerSideTemplateInjectionSstiResult)
+	results := out.([]ProbeResult)
 	for _, res := range results {
 		if res.Status == "vulnerable" && strings.Contains(strings.ToLower(res.Detail), "oob") {
 			t.Fatalf("OOB finding must stay candidate without a callback, got: %+v", res)
@@ -433,7 +433,7 @@ func TestXXE_OOBCallbackConfirmsViaEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	results := out.([]XMLExternalEntityInjectionXxeResult)
+	results := out.([]ProbeResult)
 	found := false
 	for _, res := range results {
 		if res.Status == "vulnerable" && strings.Contains(strings.ToLower(res.Detail), "oob") {
@@ -444,7 +444,7 @@ func TestXXE_OOBCallbackConfirmsViaEvidence(t *testing.T) {
 		t.Fatalf("expected an OOB-confirmed XXE result, got: %+v", results)
 	}
 
-	tester := mod.GetUnderlying().(*XMLExternalEntityInjectionXxe)
+	tester := mod.GetUnderlying().(*xmlExternalEntityInjectionXxe)
 	pocHit := false
 	for _, poc := range tester.GetPoCs() {
 		if strings.Contains(poc.Description, "OOB callback (id") {
@@ -476,7 +476,7 @@ func TestXXE_OOBNoCallbackStaysCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	results := out.([]XMLExternalEntityInjectionXxeResult)
+	results := out.([]ProbeResult)
 	for _, res := range results {
 		if res.Status == "vulnerable" && strings.Contains(strings.ToLower(res.Detail), "oob") {
 			t.Fatalf("OOB finding must stay candidate without a callback, got: %+v", res)
@@ -609,7 +609,7 @@ func TestSSRFExploitation_OOBExplicitPortEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	results := out.([]SSRFExploitationResult)
+	results := out.([]ProbeResult)
 	found := false
 	for _, res := range results {
 		if res.Status == "vulnerable" && strings.Contains(strings.ToLower(res.Detail), "out-of-band") {

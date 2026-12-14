@@ -8,11 +8,10 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
 )
 
-// UserEnumerationResult is one row of the user_enumeration module output.
-type UserEnumerationResult struct {
+// userEnumerationResult is one row of the user_enumeration module output.
+type userEnumerationResult struct {
 	Target     string `json:"target"`
 	Username   string `json:"username,omitempty"`
 	Status     string `json:"status"`
@@ -20,15 +19,14 @@ type UserEnumerationResult struct {
 	Detail     string `json:"detail,omitempty"`
 }
 
-// UserEnumeration detects username enumeration via login / forgot-password
+// userEnumeration detects username enumeration via login / forgot-password
 // form oracles: a target-supplied username whose failure response differs
 // from a definitely-invalid control username reveals whether the account
 // exists. Confirmed only when the control pair is self-consistent, the
 // target pair reproduces, and the two diverge.
-type UserEnumeration struct {
+type userEnumeration struct {
 	BaseModule
-	Target  string
-	results []UserEnumerationResult
+	results []userEnumerationResult
 
 	// usernames is the optional payload-supplied list (factory-stored);
 	// empty means use the built-in fallback set.
@@ -39,14 +37,10 @@ type UserEnumeration struct {
 	rateLimited bool
 }
 
-// NewUserEnumeration creates a new instance.
-func NewUserEnumeration(target string) *UserEnumeration {
-	return &UserEnumeration{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+// newUserEnumeration creates a new instance.
+func newUserEnumeration(target string) *userEnumeration {
+	return &userEnumeration{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -125,10 +119,10 @@ func userEnumDivergence(target, ctrl userEnumResponse) string {
 // userEnumFetchLoginForm GETs the root page and, if needed, crawled
 // login-shaped candidates, returning the first password-bearing form's
 // hidden/submit fields, its resolved action URL, and its page URL.
-func (m *UserEnumeration) userEnumFetchLoginForm(ctx context.Context) (found bool, fields map[string]string, postURL, pageURL string, err error) {
+func (m *userEnumeration) userEnumFetchLoginForm(ctx context.Context) (found bool, fields map[string]string, postURL, pageURL string, err error) {
 	candidates := []string{m.Target}
 
-	crawler := NewWebCrawler(m.Target, nil, 2)
+	crawler := newWebCrawler(m.Target, nil, 2)
 	if cookies := m.GetCookies(); cookies != "" {
 		crawler.SetCookies(cookies)
 	}
@@ -161,7 +155,7 @@ func (m *UserEnumeration) userEnumFetchLoginForm(ctx context.Context) (found boo
 // userEnumCheckLoginFormPage fetches one page and looks for the shared
 // password-bearing login form on it. postURL is the page URL when the form
 // carries no action attribute (form posts to itself).
-func (m *UserEnumeration) userEnumCheckLoginFormPage(ctx context.Context, pageURL string) (map[string]string, string, string, bool) {
+func (m *userEnumeration) userEnumCheckLoginFormPage(ctx context.Context, pageURL string) (map[string]string, string, string, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
 		return nil, "", "", false
@@ -219,7 +213,7 @@ func userEnumBuildLoginPost(fields map[string]string, username, invalidPassword 
 
 // userEnumPostLogin performs one login POST and reduces the response to the
 // oracle dimensions. Transport errors and 429s are reported by flag.
-func (m *UserEnumeration) userEnumPostLogin(ctx context.Context, postURL string, vals url.Values) (userEnumResponse, bool, bool) {
+func (m *userEnumeration) userEnumPostLogin(ctx context.Context, postURL string, vals url.Values) (userEnumResponse, bool, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, postURL, strings.NewReader(vals.Encode()))
 	if err != nil {
 		return userEnumResponse{}, false, false
@@ -247,7 +241,7 @@ func (m *UserEnumeration) userEnumPostLogin(ctx context.Context, postURL string,
 // userEnumProbeOne runs the four-post oracle for one username: two target
 // posts and two control posts. Returns the divergence dimension, or "" when
 // no confirmed divergence; transportError / rateLimited describe failures.
-func (m *UserEnumeration) userEnumProbeOne(ctx context.Context, postURL string, fields map[string]string, username, controlUser string) (string, bool, bool) {
+func (m *userEnumeration) userEnumProbeOne(ctx context.Context, postURL string, fields map[string]string, username, controlUser string) (string, bool, bool) {
 	targetVals := userEnumBuildLoginPost(fields, username, userEnumInvalidPassword)
 	ctrlVals := userEnumBuildLoginPost(fields, controlUser, userEnumInvalidPassword)
 
@@ -280,15 +274,15 @@ func (m *UserEnumeration) userEnumProbeOne(ctx context.Context, postURL string, 
 	return dim, false, false
 }
 
-func (m *UserEnumeration) appendResult(r UserEnumerationResult) {
+func (m *userEnumeration) appendResult(r userEnumerationResult) {
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
 	m.results = append(m.results, r)
 }
 
 // Execute runs the enumeration oracle over every username.
-func (m *UserEnumeration) Execute(ctx context.Context) ([]UserEnumerationResult, error) {
-	m.results = make([]UserEnumerationResult, 0)
+func (m *userEnumeration) Execute(ctx context.Context) ([]userEnumerationResult, error) {
+	m.results = make([]userEnumerationResult, 0)
 	m.rateLimited = false
 
 	found, fields, postURL, _, ferr := m.userEnumFetchLoginForm(ctx)
@@ -296,7 +290,7 @@ func (m *UserEnumeration) Execute(ctx context.Context) ([]UserEnumerationResult,
 		return m.results, ferr
 	}
 	if !found {
-		m.appendResult(UserEnumerationResult{
+		m.appendResult(userEnumerationResult{
 			Target: m.Target,
 			Status: "informational",
 			Detail: "No login or forgot-password form found on the target; user enumeration could not run.",
@@ -337,7 +331,7 @@ func (m *UserEnumeration) Execute(ctx context.Context) ([]UserEnumerationResult,
 				fmt.Sprintf("User enumeration confirmed for username %q: response diverges from invalid-username control on %s", username, dim))
 		}
 
-		m.appendResult(UserEnumerationResult{
+		m.appendResult(userEnumerationResult{
 			Target:     m.Target,
 			Username:   username,
 			Status:     statusFromEvidence(EvidenceConfirmed, false),
@@ -348,7 +342,7 @@ func (m *UserEnumeration) Execute(ctx context.Context) ([]UserEnumerationResult,
 	}
 
 	if m.rateLimited {
-		m.appendResult(UserEnumerationResult{
+		m.appendResult(userEnumerationResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: "Rate limiting (HTTP 429) detected during probing; remaining usernames skipped.",
@@ -356,7 +350,7 @@ func (m *UserEnumeration) Execute(ctx context.Context) ([]UserEnumerationResult,
 		return m.results, nil
 	}
 	if confirmed == 0 {
-		m.appendResult(UserEnumerationResult{
+		m.appendResult(userEnumerationResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceConfirmed, true),
 			Detail: formatEvidenceDetail(EvidenceConfirmed, fmt.Sprintf(
@@ -369,7 +363,7 @@ func (m *UserEnumeration) Execute(ctx context.Context) ([]UserEnumerationResult,
 // resolveUsernames returns the payload-supplied username list when the
 // factory stored one, truncated at userEnumMaxUsernames; otherwise the
 // built-in fallback set.
-func (m *UserEnumeration) resolveUsernames() []string {
+func (m *userEnumeration) resolveUsernames() []string {
 	if len(m.usernames) > 0 {
 		list := m.usernames
 		if len(list) > userEnumMaxUsernames {
@@ -382,7 +376,7 @@ func (m *UserEnumeration) resolveUsernames() []string {
 
 // userEnumTargetDomain extracts the host (no port) of the target URL for the
 // fallback info@domain candidate; "" when the target does not parse.
-func (m *UserEnumeration) userEnumTargetDomain() string {
+func (m *userEnumeration) userEnumTargetDomain() string {
 	return ExtractTargetHost(m.Target)
 }
 
@@ -390,7 +384,7 @@ func init() {
 	RegisterModule("user_enumeration", func(payload map[string]any, onLog func(string)) (ExecutableModule, error) {
 		target := PayloadString(payload, "url", "")
 		onLog(fmt.Sprintf("Starting UserEnumeration on: %s", target))
-		module := NewUserEnumeration(target)
+		module := newUserEnumeration(target)
 		if names := PayloadStrings(payload, "usernames"); len(names) > 0 {
 			module.usernames = names
 		}

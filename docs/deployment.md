@@ -75,7 +75,7 @@ One command to build and run a single containerized server ([deploy-container.sh
 
 - Auto-detects Docker, Podman, or Apple `container` as the runtime (override with `CONTAINER_BIN`).
 - Unless `FIRE_STARTER_DB_URI` is set, starts the shared local Postgres via `scripts/start-db.sh` and points the app at it; otherwise passes the given URI through.
-- Publishes `127.0.0.1:$PORT` → container port `8765` and gates startup on `/readyz` (HTTP server up + database reachable).
+- Publishes `127.0.0.1:$PORT` → container port `8765`. Startup is gated by the image `HEALTHCHECK`, which runs the binary's `-healthcheck` probe against `/healthz` (HTTP server up + database reachable).
 
 ### 2.4 Cloud VM / VPS Deployment (Cloud-Agnostic, Automatic HTTPS)
 

@@ -4,16 +4,13 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"time"
 )
 
-type CorsMisconfigurationAnalysisResult = ProbeResult
 
-// CorsMisconfigurationAnalysis executes the cors_misconfiguration_analysis security technique.
-type CorsMisconfigurationAnalysis struct {
+// corsMisconfigurationAnalysis executes the cors_misconfiguration_analysis security technique.
+type corsMisconfigurationAnalysis struct {
 	BaseModule
-	Target  string
-	results []CorsMisconfigurationAnalysisResult
+	results []ProbeResult
 
 	// per-run probe bookkeeping (guarded by m.Mu)
 	probeCount            int
@@ -23,19 +20,15 @@ type CorsMisconfigurationAnalysis struct {
 	wildcardCredsReported bool
 }
 
-// NewCorsMisconfigurationAnalysis creates a new instance.
-func NewCorsMisconfigurationAnalysis(target string) *CorsMisconfigurationAnalysis {
-	return &CorsMisconfigurationAnalysis{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+// newCorsMisconfigurationAnalysis creates a new instance.
+func newCorsMisconfigurationAnalysis(target string) *corsMisconfigurationAnalysis {
+	return &corsMisconfigurationAnalysis{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
-func (m *CorsMisconfigurationAnalysis) Execute(ctx context.Context) ([]CorsMisconfigurationAnalysisResult, error) {
-	m.results = make([]CorsMisconfigurationAnalysisResult, 0)
+func (m *corsMisconfigurationAnalysis) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 	m.Mu.Lock()
 	m.probeCount = 0
 	m.probeFailures = 0
@@ -63,7 +56,7 @@ func (m *CorsMisconfigurationAnalysis) Execute(ctx context.Context) ([]CorsMisco
 
 	m.Mu.Lock()
 	m.summarize()
-	res := make([]CorsMisconfigurationAnalysisResult, len(m.results))
+	res := make([]ProbeResult, len(m.results))
 	copy(res, m.results)
 	m.Mu.Unlock()
 	if err != nil {
@@ -74,7 +67,7 @@ func (m *CorsMisconfigurationAnalysis) Execute(ctx context.Context) ([]CorsMisco
 
 // summarize appends a closing row so an unreachable target is never reported
 // as a fabricated negative ("safe"). Callers must hold m.Mu.
-func (m *CorsMisconfigurationAnalysis) summarize() {
+func (m *corsMisconfigurationAnalysis) summarize() {
 	if len(m.results) > 0 {
 		return
 	}
@@ -83,7 +76,7 @@ func (m *CorsMisconfigurationAnalysis) summarize() {
 		if m.probeFailMsg != "" {
 			detail += " Last error: " + m.probeFailMsg
 		}
-		m.results = append(m.results, CorsMisconfigurationAnalysisResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: detail,
@@ -96,21 +89,21 @@ func (m *CorsMisconfigurationAnalysis) summarize() {
 		if m.probeFailMsg != "" {
 			detail += " Last error: " + m.probeFailMsg
 		}
-		m.results = append(m.results, CorsMisconfigurationAnalysisResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: detail,
 		})
 		return
 	}
-	m.results = append(m.results, CorsMisconfigurationAnalysisResult{
+	m.results = append(m.results, ProbeResult{
 		Target: m.Target,
 		Status: "secure",
 		Detail: "All tested malicious origins were rejected.",
 	})
 }
 
-func (m *CorsMisconfigurationAnalysis) testOrigin(ctx context.Context, origin string) {
+func (m *corsMisconfigurationAnalysis) testOrigin(ctx context.Context, origin string) {
 	req, err := http.NewRequestWithContext(ctx, "OPTIONS", m.Target, nil)
 	if err != nil {
 		return
@@ -161,7 +154,7 @@ func (m *CorsMisconfigurationAnalysis) testOrigin(ctx context.Context, origin st
 		// the signal.
 		if !m.getFailureReported {
 			m.getFailureReported = true
-			m.results = append(m.results, CorsMisconfigurationAnalysisResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: "inconclusive",
 				Detail: "Origin reflection observed on the OPTIONS preflight, but the confirming cross-origin GET failed; CORS status could not be verified. Last error: " + err.Error(),
@@ -187,7 +180,7 @@ func (m *CorsMisconfigurationAnalysis) testOrigin(ctx context.Context, origin st
 			m.Mu.Lock()
 			if !m.wildcardCredsReported {
 				m.wildcardCredsReported = true
-				m.results = append(m.results, CorsMisconfigurationAnalysisResult{
+				m.results = append(m.results, ProbeResult{
 					Target: m.Target,
 					Status: "inconclusive",
 					Detail: "Access-Control-Allow-Origin '*' with Access-Control-Allow-Credentials: true; browsers reject credentials for wildcard origins so this is not exploitable for credentialed reads.",
@@ -202,7 +195,7 @@ func (m *CorsMisconfigurationAnalysis) testOrigin(ctx context.Context, origin st
 		// readable protected content.
 		if allowCreds != "true" {
 			m.Mu.Lock()
-			m.results = append(m.results, CorsMisconfigurationAnalysisResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: "inconclusive",
 				Detail: "CORS misconfiguration: Allows 'null' Origin without Access-Control-Allow-Credentials; not exploitable for credentialed reads.",
@@ -212,7 +205,7 @@ func (m *CorsMisconfigurationAnalysis) testOrigin(ctx context.Context, origin st
 		}
 		m.Mu.Lock()
 		m.RecordPoC(req, nil, "CORS misconfiguration: Allows 'null' Origin with Credentials")
-		m.results = append(m.results, CorsMisconfigurationAnalysisResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "vulnerable",
 			Detail: "CORS misconfiguration: Allows 'null' Origin with Credentials",
@@ -223,7 +216,7 @@ func (m *CorsMisconfigurationAnalysis) testOrigin(ctx context.Context, origin st
 		if allowCreds == "true" {
 			m.Mu.Lock()
 			m.RecordPoC(req, nil, "CORS misconfiguration: Allows Origin '"+origin+"' with Credentials")
-			m.results = append(m.results, CorsMisconfigurationAnalysisResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: "vulnerable",
 				Detail: "CORS misconfiguration: Allows Origin '" + origin + "' with Credentials",
@@ -234,5 +227,5 @@ func (m *CorsMisconfigurationAnalysis) testOrigin(ctx context.Context, origin st
 }
 
 func init() {
-	registerSimpleModule("cors_misconfiguration_analysis", "CorsMisconfigurationAnalysis", NewCorsMisconfigurationAnalysis)
+	registerSimpleModule("cors_misconfiguration_analysis", "CorsMisconfigurationAnalysis", newCorsMisconfigurationAnalysis)
 }

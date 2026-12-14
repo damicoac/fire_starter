@@ -15,11 +15,9 @@ import (
 	"time"
 )
 
-type HTTPRequestSmugglingResult = ProbeResult
-type HTTPRequestSmuggling struct {
+type httpRequestSmuggling struct {
 	BaseModule
-	Target  string
-	results []HTTPRequestSmugglingResult
+	results []ProbeResult
 
 	// probeTimeout is the read deadline applied to raw probe/baseline exchanges.
 	probeTimeout time.Duration
@@ -30,20 +28,16 @@ type HTTPRequestSmuggling struct {
 	dial func(ctx context.Context, addr string, useTLS bool) (net.Conn, error)
 }
 
-func NewHTTPRequestSmuggling(target string) *HTTPRequestSmuggling {
-	return &HTTPRequestSmuggling{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target:       EnsureHTTPPrefix(target),
+func newHTTPRequestSmuggling(target string) *httpRequestSmuggling {
+	return &httpRequestSmuggling{
+		BaseModule:   newProbeBase(5, target),
 		probeTimeout: 5 * time.Second,
 		probeRepeats: 2,
 	}
 }
 
-func (m *HTTPRequestSmuggling) Execute(ctx context.Context) ([]HTTPRequestSmugglingResult, error) {
-	m.results = make([]HTTPRequestSmugglingResult, 0)
+func (m *httpRequestSmuggling) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 
 	// Exactly one probe target exists (the origin "/"): a worker pool over a
 	// single hardcoded endpoint only added goroutine overhead and dropped
@@ -56,7 +50,7 @@ func (m *HTTPRequestSmuggling) Execute(ctx context.Context) ([]HTTPRequestSmuggl
 // defaultDial opens a raw TCP connection, upgrading to TLS with an
 // HTTP/1.1-only ALPN selection: CL/TE desync probing is inapplicable over h2,
 // so HTTP/2 must never be negotiated for these probes.
-func (m *HTTPRequestSmuggling) defaultDial(ctx context.Context, addr string, useTLS bool) (net.Conn, error) {
+func (m *httpRequestSmuggling) defaultDial(ctx context.Context, addr string, useTLS bool) (net.Conn, error) {
 	d := &net.Dialer{Timeout: 10 * time.Second}
 	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -81,7 +75,7 @@ func (m *HTTPRequestSmuggling) defaultDial(ctx context.Context, addr string, use
 // Transfer-Encoding from the header map, so desync probes can only be sent by
 // writing raw request bytes. It reports whether a complete response arrived
 // and whether the read timed out (potential desync hang).
-func (m *HTTPRequestSmuggling) rawExchange(ctx context.Context, target *url.URL, rawReq []byte, timeout time.Duration) (complete bool, timedOut bool, err error) {
+func (m *httpRequestSmuggling) rawExchange(ctx context.Context, target *url.URL, rawReq []byte, timeout time.Duration) (complete bool, timedOut bool, err error) {
 	useTLS := target.Scheme == "https"
 	port := target.Port()
 	if port == "" {
@@ -172,11 +166,11 @@ func smugglingBaselineRequest(target *url.URL, contentLength, body string) []byt
 	return b.Bytes()
 }
 
-func (m *HTTPRequestSmuggling) testSmuggling(ctx context.Context, endpoint string) {
+func (m *httpRequestSmuggling) testSmuggling(ctx context.Context, endpoint string) {
 	target, err := url.Parse(m.Target + endpoint)
 	if err != nil {
 		m.Mu.Lock()
-		m.results = append(m.results, HTTPRequestSmugglingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: fmt.Sprintf("Invalid target URL: %v", err),
@@ -191,7 +185,7 @@ func (m *HTTPRequestSmuggling) testSmuggling(ctx context.Context, endpoint strin
 	complete, timedOut, err := m.rawExchange(ctx, target, baselineReq, m.probeTimeout)
 	if err != nil {
 		m.Mu.Lock()
-		m.results = append(m.results, HTTPRequestSmugglingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: fmt.Sprintf("Baseline request failed: %v", err),
@@ -201,7 +195,7 @@ func (m *HTTPRequestSmuggling) testSmuggling(ctx context.Context, endpoint strin
 	}
 	if timedOut || !complete {
 		m.Mu.Lock()
-		m.results = append(m.results, HTTPRequestSmugglingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: "Baseline request did not complete; target is too slow or unreachable for reliable timing analysis.",
@@ -222,7 +216,7 @@ func (m *HTTPRequestSmuggling) testSmuggling(ctx context.Context, endpoint strin
 // runDesyncProbe sends the ambiguous CL+TE body probeRepeats times. A finding
 // requires the hang to reproduce on every probe with a fast baseline; a lone
 // timeout is reported inconclusive instead of vulnerable.
-func (m *HTTPRequestSmuggling) runDesyncProbe(ctx context.Context, target *url.URL, contentLength, body, variant string) bool {
+func (m *httpRequestSmuggling) runDesyncProbe(ctx context.Context, target *url.URL, contentLength, body, variant string) bool {
 	repeats := m.probeRepeats
 	if repeats < 2 {
 		repeats = 2
@@ -246,27 +240,27 @@ func (m *HTTPRequestSmuggling) runDesyncProbe(ctx context.Context, target *url.U
 	defer m.Mu.Unlock()
 	switch {
 	case timeouts == repeats:
-		m.results = append(m.results, HTTPRequestSmugglingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "vulnerable",
 			Detail: fmt.Sprintf("Vulnerable to %s request smuggling (reproducible timing desync across %d probes)", variant, repeats),
 		})
 		return true
 	case timeouts > 0:
-		m.results = append(m.results, HTTPRequestSmugglingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: fmt.Sprintf("Possible %s desync: probe timed out on %d of %d attempts; not reproducible enough to confirm.", variant, timeouts, repeats),
 		})
 	case errs == repeats:
-		m.results = append(m.results, HTTPRequestSmugglingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: fmt.Sprintf("%s probe failed on every attempt: %v", variant, lastErr),
 		})
 	case errs > 0:
 		// Partial probe errors: the variant could not be evaluated reliably.
-		m.results = append(m.results, HTTPRequestSmugglingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: fmt.Sprintf("%s probe errored on %d of %d attempts (last error: %v); desync status unknown.", variant, errs, repeats, lastErr),
@@ -276,5 +270,5 @@ func (m *HTTPRequestSmuggling) runDesyncProbe(ctx context.Context, target *url.U
 }
 
 func init() {
-	registerSimpleModule("http_request_smuggling_testing", "HTTPRequestSmuggling", NewHTTPRequestSmuggling)
+	registerSimpleModule("http_request_smuggling_testing", "HTTPRequestSmuggling", newHTTPRequestSmuggling)
 }

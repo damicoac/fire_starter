@@ -32,7 +32,7 @@ func TestBrokenAccessControl_PathModeFindsExposedUserRecords(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewBrokenAccessControl("http://example.com")
+	module := newBrokenAccessControl("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -64,7 +64,7 @@ func TestBrokenAccessControl_PathModeLoginRedirectIgnored(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewBrokenAccessControl("http://example.com")
+	module := newBrokenAccessControl("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -79,7 +79,7 @@ func TestBrokenAccessControl_PathModeLoginRedirectIgnored(t *testing.T) {
 }
 
 func TestBrokenAccessControl_PathModeCanceledContext(t *testing.T) {
-	module := NewBrokenAccessControl("http://example.com")
+	module := newBrokenAccessControl("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -87,7 +87,7 @@ func TestBrokenAccessControl_PathModeCanceledContext(t *testing.T) {
 }
 
 func TestBrokenAccessControl_PathModeInvalidURL(t *testing.T) {
-	module := NewBrokenAccessControl("http://invalid-url-:foo")
+	module := newBrokenAccessControl("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -105,7 +105,7 @@ func TestBrokenAccessControl_PathModeHTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewBrokenAccessControl("http://example.com")
+	module := newBrokenAccessControl("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -144,7 +144,7 @@ func TestBrokenAccessControl_PathModeLoginWallGateWithValidBaseline(t *testing.T
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewBrokenAccessControl("http://example.com")
+	module := newBrokenAccessControl("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -177,7 +177,7 @@ func TestBrokenAccessControl_ParamModeIdenticalBodiesInconclusive(t *testing.T) 
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewBrokenAccessControl("http://example.com")
+	module := newBrokenAccessControl("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -227,7 +227,7 @@ func TestBrokenAccessControl_ParamModeIDKeyMutationFindsVulnerable(t *testing.T)
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewBrokenAccessControl("http://example.com/api/users?user_id=42")
+	module := newBrokenAccessControl("http://example.com/api/users?user_id=42")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -250,7 +250,7 @@ func TestBrokenAccessControl_ParamModeIDKeyMutationFindsVulnerable(t *testing.T)
 }
 
 func TestBrokenAccessControl_ParamModeCanceledContext(t *testing.T) {
-	module := NewBrokenAccessControl("http://example.com")
+	module := newBrokenAccessControl("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -258,7 +258,7 @@ func TestBrokenAccessControl_ParamModeCanceledContext(t *testing.T) {
 }
 
 func TestBrokenAccessControl_ParamModeInvalidURL(t *testing.T) {
-	module := NewBrokenAccessControl("http://invalid-url-:foo")
+	module := newBrokenAccessControl("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -276,7 +276,7 @@ func TestBrokenAccessControl_ParamModeHTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewBrokenAccessControl("http://example.com")
+	module := newBrokenAccessControl("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -333,7 +333,7 @@ func TestBrokenAccessControl_ParamModePreservesOtherQueryParams(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewBrokenAccessControl("http://example.com/api/list?page=2&limit=20&id=42")
+	module := newBrokenAccessControl("http://example.com/api/list?page=2&limit=20&id=42")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -377,7 +377,7 @@ func TestBrokenAccessControl_FunctionModeFindsExposedAdminEndpoint(t *testing.T)
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewBrokenAccessControl("http://example.com")
+	module := newBrokenAccessControl("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -409,7 +409,7 @@ func TestBrokenAccessControl_FunctionModeLoginRedirectIgnored(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewBrokenAccessControl("http://example.com")
+	module := newBrokenAccessControl("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -443,7 +443,7 @@ func TestBrokenAccessControl_FunctionModeGenericPathRequiresAdminMarkers(t *test
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewBrokenAccessControl("http://example.com")
+	module := newBrokenAccessControl("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -483,7 +483,7 @@ func TestBrokenAccessControl_FunctionModeAdminSlugMarketingPageIgnored(t *testin
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewBrokenAccessControl("http://example.com")
+	module := newBrokenAccessControl("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -535,7 +535,7 @@ func TestBrokenAccessControl_FunctionModeNoFindingWithoutReproduction(t *testing
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewBrokenAccessControl("http://example.com")
+	module := newBrokenAccessControl("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -549,7 +549,7 @@ func TestBrokenAccessControl_FunctionModeNoFindingWithoutReproduction(t *testing
 }
 
 func TestBrokenAccessControl_FunctionModeCanceledContext(t *testing.T) {
-	module := NewBrokenAccessControl("http://example.com")
+	module := newBrokenAccessControl("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -557,7 +557,7 @@ func TestBrokenAccessControl_FunctionModeCanceledContext(t *testing.T) {
 }
 
 func TestBrokenAccessControl_FunctionModeInvalidURL(t *testing.T) {
-	module := NewBrokenAccessControl("http://invalid-url-:foo")
+	module := newBrokenAccessControl("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -575,7 +575,7 @@ func TestBrokenAccessControl_FunctionModeHTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewBrokenAccessControl("http://example.com")
+	module := newBrokenAccessControl("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {

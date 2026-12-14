@@ -13,7 +13,7 @@ import (
 )
 
 func TestPortScanning_Execute_OpenPort(t *testing.T) {
-	module := NewPortScanning("http://example.com")
+	module := newPortScanning("http://example.com")
 	module.scan = func(ctx context.Context) ([]portResult, error) {
 		return []portResult{
 			{Port: 80, State: "open", Banner: "nginx"},
@@ -38,7 +38,7 @@ func TestPortScanning_Execute_OpenPort(t *testing.T) {
 }
 
 func TestPortScanning_Execute_AllClosedSecure(t *testing.T) {
-	module := NewPortScanning("http://example.com")
+	module := newPortScanning("http://example.com")
 	module.scan = func(ctx context.Context) ([]portResult, error) {
 		return []portResult{
 			{Port: 80, State: "closed"},
@@ -60,7 +60,7 @@ func TestPortScanning_Execute_AllClosedSecure(t *testing.T) {
 }
 
 func TestPortScanning_Execute_AllDialsErrored(t *testing.T) {
-	module := NewPortScanning("http://dead-host.invalid")
+	module := newPortScanning("http://dead-host.invalid")
 	module.scan = func(ctx context.Context) ([]portResult, error) {
 		return []portResult{
 			{Port: 80, State: "filtered"},
@@ -86,7 +86,7 @@ func TestPortScanning_Execute_AllDialsErrored(t *testing.T) {
 }
 
 func TestPortScanning_Execute_MixedClosedAndFilteredInconclusive(t *testing.T) {
-	module := NewPortScanning("http://example.com")
+	module := newPortScanning("http://example.com")
 	module.scan = func(ctx context.Context) ([]portResult, error) {
 		return []portResult{
 			{Port: 80, State: "closed"},
@@ -114,7 +114,7 @@ func TestPortScanning_Execute_MixedClosedAndFilteredInconclusive(t *testing.T) {
 }
 
 func TestPortScanning_Execute_ScanError(t *testing.T) {
-	module := NewPortScanning("http://example.com")
+	module := newPortScanning("http://example.com")
 	module.scan = func(ctx context.Context) ([]portResult, error) {
 		return nil, errors.New("scan exploded")
 	}
@@ -126,7 +126,7 @@ func TestPortScanning_Execute_ScanError(t *testing.T) {
 }
 
 func TestPortScanning_Execute_CanceledContext(t *testing.T) {
-	module := NewPortScanning("http://example.com")
+	module := newPortScanning("http://example.com")
 	module.scan = func(ctx context.Context) ([]portResult, error) {
 		return nil, ctx.Err()
 	}
@@ -164,7 +164,7 @@ func TestPortScanning_ExtractTargetHost(t *testing.T) {
 func TestNewPortScanner(t *testing.T) {
 	target := "127.0.0.1"
 	ports := []int{80, 443}
-	scanner := NewPortScanner(target, ports)
+	scanner := newPortScanner(target, ports)
 
 	if scanner.Target != target {
 		t.Errorf("Expected target %s, got %s", target, scanner.Target)
@@ -176,7 +176,7 @@ func TestNewPortScanner(t *testing.T) {
 }
 
 func TestSetThreads(t *testing.T) {
-	scanner := NewPortScanner("127.0.0.1", []int{80})
+	scanner := newPortScanner("127.0.0.1", []int{80})
 	scanner.SetThreads(50)
 
 	if scanner.Threads != 50 {
@@ -200,7 +200,7 @@ func TestPortScanner_Scan(t *testing.T) {
 	addr := ln.Addr().(*net.TCPAddr)
 	port := addr.Port
 
-	scanner := NewPortScanner("127.0.0.1", []int{port, port + 1, port + 2})
+	scanner := newPortScanner("127.0.0.1", []int{port, port + 1, port + 2})
 
 	ctx := context.Background()
 
@@ -225,7 +225,7 @@ func TestPortScanner_Scan(t *testing.T) {
 }
 
 func TestPortScanner_Execute_CanceledContext(t *testing.T) {
-	scanner := NewPortScanner("example.com", []int{80})
+	scanner := newPortScanner("example.com", []int{80})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -233,7 +233,7 @@ func TestPortScanner_Execute_CanceledContext(t *testing.T) {
 }
 
 func TestPortScanner_Execute_InvalidURL(t *testing.T) {
-	scanner := NewPortScanner("invalid-url-:foo", []int{80})
+	scanner := newPortScanner("invalid-url-:foo", []int{80})
 	ctx := context.Background()
 	_, _ = scanner.Scan(ctx)
 }
@@ -252,7 +252,7 @@ func TestPortScanner_Scan_ClosedPortRefused(t *testing.T) {
 		t.Fatalf("Failed to release listener: %v", err)
 	}
 
-	scanner := NewPortScanner("127.0.0.1", []int{closedPort})
+	scanner := newPortScanner("127.0.0.1", []int{closedPort})
 	results, err := scanner.Scan(context.Background())
 	if err != nil {
 		t.Fatalf("Scan failed: %v", err)
@@ -269,7 +269,7 @@ func TestPortScanner_Scan_ClosedPortRefused(t *testing.T) {
 // TestPortScanner_ScanPort_CancelledContext pins that ports in flight at
 // cancellation report a neutral state instead of being recorded as "closed".
 func TestPortScanner_ScanPort_CancelledContext(t *testing.T) {
-	scanner := NewPortScanner("127.0.0.1", []int{59999})
+	scanner := newPortScanner("127.0.0.1", []int{59999})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -396,7 +396,7 @@ func TestPortScanner_ScanCustomFindsListener(t *testing.T) {
 	defer listener.Close()
 
 	ports, _ := ResolveScanPorts("custom", strconv.Itoa(port))
-	scanner := NewPortScanner("127.0.0.1", ports)
+	scanner := newPortScanner("127.0.0.1", ports)
 	results, err := scanner.Scan(context.Background())
 	if err != nil {
 		t.Fatalf("Scan failed: %v", err)
@@ -432,7 +432,7 @@ func TestPortScanner_Top100IncludesListener(t *testing.T) {
 	defer listener.Close()
 
 	ports, _ := ResolveScanPorts("top100", "")
-	scanner := NewPortScanner("127.0.0.1", ports)
+	scanner := newPortScanner("127.0.0.1", ports)
 	scanner.SetThreads(100)
 	results, err := scanner.Scan(context.Background())
 	if err != nil {
@@ -454,7 +454,7 @@ func TestPortScanner_ServiceFromBanner(t *testing.T) {
 	listener, port := startBannerListener(t, "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.4\r\n")
 	defer listener.Close()
 
-	scanner := NewPortScanner("127.0.0.1", []int{port})
+	scanner := newPortScanner("127.0.0.1", []int{port})
 	results, err := scanner.Scan(context.Background())
 	if err != nil {
 		t.Fatalf("Scan failed: %v", err)
@@ -480,7 +480,7 @@ func TestPortScanner_FullModeBoundedToPortSlice(t *testing.T) {
 	if len(fullPorts) != 65535 || fullPorts[0] != 1 || fullPorts[len(fullPorts)-1] != 65535 {
 		t.Fatalf("Expected FullPortList to cover 1-65535, got len %d", len(fullPorts))
 	}
-	scanner := NewPortScanner("127.0.0.1", []int{port - 1, port, port + 1})
+	scanner := newPortScanner("127.0.0.1", []int{port - 1, port, port + 1})
 	scanner.SetThreads(2)
 	results, err := scanner.Scan(context.Background())
 	if err != nil {

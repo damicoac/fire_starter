@@ -6,26 +6,19 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 )
 
-type SAMLAssertionTestingResult = ProbeResult
 
-// SAMLAssertionTesting executes the saml_assertion_testing security technique.
-type SAMLAssertionTesting struct {
+// samlAssertionTesting executes the saml_assertion_testing security technique.
+type samlAssertionTesting struct {
 	BaseModule
-	Target  string
-	results []SAMLAssertionTestingResult
+	results []ProbeResult
 }
 
-// NewSAMLAssertionTesting creates a new instance.
-func NewSAMLAssertionTesting(target string) *SAMLAssertionTesting {
-	return &SAMLAssertionTesting{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+// newSAMLAssertionTesting creates a new instance.
+func newSAMLAssertionTesting(target string) *samlAssertionTesting {
+	return &samlAssertionTesting{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -72,7 +65,7 @@ type samlBaseline struct {
 	ok         bool
 }
 
-func (m *SAMLAssertionTesting) captureBaseline(ctx context.Context) samlBaseline {
+func (m *samlAssertionTesting) captureBaseline(ctx context.Context) samlBaseline {
 	req, err := http.NewRequestWithContext(ctx, "POST", m.Target, strings.NewReader("SAMLResponse=invalid_baseline_data"))
 	if err != nil {
 		return samlBaseline{}
@@ -97,12 +90,12 @@ func (m *SAMLAssertionTesting) captureBaseline(ctx context.Context) samlBaseline
 	}
 }
 
-func (m *SAMLAssertionTesting) Execute(ctx context.Context) ([]SAMLAssertionTestingResult, error) {
-	m.results = make([]SAMLAssertionTestingResult, 0)
+func (m *samlAssertionTesting) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 
 	baseline := m.captureBaseline(ctx)
 	if !baseline.ok {
-		m.results = append(m.results, SAMLAssertionTestingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, "Baseline request failed (transport or read error); SAML acceptance cannot be judged."),
@@ -164,25 +157,9 @@ func samlBodyShowsRejection(body string) bool {
 	return false
 }
 
-// noteInconclusiveOnce appends an inconclusive row unless an identical one
-// already exists. Callers must hold m.Mu.
-func (m *SAMLAssertionTesting) noteInconclusiveOnce(detail string) {
-	wrapped := formatEvidenceDetail(EvidenceWeak, detail)
-	for _, r := range m.results {
-		if r.Status == "inconclusive" && r.Detail == wrapped {
-			return
-		}
-	}
-	m.results = append(m.results, SAMLAssertionTestingResult{
-		Target: m.Target,
-		Status: statusFromEvidence(EvidenceWeak, false),
-		Detail: wrapped,
-	})
-}
-
 // testPayload sends one forged-SAML probe. It returns false when the probe
 // itself failed (request build, transport, or body read error).
-func (m *SAMLAssertionTesting) testPayload(ctx context.Context, payload string, baseline samlBaseline) bool {
+func (m *samlAssertionTesting) testPayload(ctx context.Context, payload string, baseline samlBaseline) bool {
 	req, err := http.NewRequestWithContext(ctx, "POST", m.Target, strings.NewReader("SAMLResponse="+payload))
 	if err != nil {
 		return false
@@ -234,7 +211,7 @@ func (m *SAMLAssertionTesting) testPayload(ctx context.Context, payload string, 
 		if tier == EvidenceConfirmed || tier == EvidenceStrong {
 			m.Mu.Lock()
 			m.RecordPoC(req, nil, "Server processed a malformed/forged SAML Assertion into an authenticated session.")
-			m.results = append(m.results, SAMLAssertionTestingResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: statusFromEvidence(tier, false),
 				Detail: formatEvidenceDetail(tier, "Server processed a forged SAML Assertion into an authenticated session (forged response accepted; baseline rejected it)."),
@@ -251,5 +228,5 @@ func (m *SAMLAssertionTesting) testPayload(ctx context.Context, payload string, 
 }
 
 func init() {
-	registerSimpleModule("saml_assertion_testing", "SAMLAssertionTesting", NewSAMLAssertionTesting)
+	registerSimpleModule("saml_assertion_testing", "SAMLAssertionTesting", newSAMLAssertionTesting)
 }

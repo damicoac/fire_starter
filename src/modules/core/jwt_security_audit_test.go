@@ -43,7 +43,7 @@ func TestJWTSecurityAudit_Execute_DifferentialAlgNoneAttribution(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewJWTSecurityAudit("http://example.com")
+	module := newJWTSecurityAudit("http://example.com")
 	module.SetThreads(1)
 
 	result, err := module.Execute(context.Background())
@@ -69,7 +69,7 @@ func TestJWTSecurityAudit_Execute_InconclusiveWithoutJWTArtifacts(t *testing.T) 
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewJWTSecurityAudit("http://example.com")
+	module := newJWTSecurityAudit("http://example.com")
 	module.SetThreads(1)
 
 	result, err := module.Execute(context.Background())
@@ -112,7 +112,7 @@ func TestJWTSecurityAudit_Execute_InconclusiveWhenGenericBearerBypass(t *testing
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewJWTSecurityAudit("http://example.com")
+	module := newJWTSecurityAudit("http://example.com")
 	module.SetThreads(1)
 
 	result, err := module.Execute(context.Background())
@@ -160,7 +160,7 @@ func TestJWTSecurityAudit_Execute_RedirectAcceptanceIsNotGenericBypass(t *testin
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewJWTSecurityAudit("http://example.com")
+	module := newJWTSecurityAudit("http://example.com")
 	module.SetThreads(1)
 
 	result, err := module.Execute(context.Background())
@@ -202,7 +202,7 @@ func TestJWTSecurityAudit_Execute_InconclusiveWhenJWTNoneRejected(t *testing.T) 
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewJWTSecurityAudit("http://example.com")
+	module := newJWTSecurityAudit("http://example.com")
 	module.SetThreads(1)
 
 	result, err := module.Execute(context.Background())
@@ -231,7 +231,7 @@ func TestJWTSecurityAudit_Execute_InconclusiveWhenBaselineNotAuthGated(t *testin
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewJWTSecurityAudit("http://example.com")
+	module := newJWTSecurityAudit("http://example.com")
 	module.SetThreads(1)
 
 	result, err := module.Execute(context.Background())
@@ -265,7 +265,7 @@ func TestJWTSecurityAudit_Execute_InconclusiveNamingFailedProbes(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewJWTSecurityAudit("http://example.com")
+	module := newJWTSecurityAudit("http://example.com")
 	module.SetThreads(1)
 
 	result, err := module.Execute(context.Background())
@@ -281,7 +281,7 @@ func TestJWTSecurityAudit_Execute_InconclusiveNamingFailedProbes(t *testing.T) {
 }
 
 func TestJWTSecurityAudit__Execute_CanceledContext(t *testing.T) {
-	module := NewJWTSecurityAudit("http://example.com")
+	module := newJWTSecurityAudit("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -289,7 +289,7 @@ func TestJWTSecurityAudit__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestJWTSecurityAudit__Execute_InvalidURL(t *testing.T) {
-	module := NewJWTSecurityAudit("http://invalid-url-:foo")
+	module := newJWTSecurityAudit("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -307,7 +307,7 @@ func TestJWTSecurityAudit__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewJWTSecurityAudit("http://example.com")
+	module := newJWTSecurityAudit("http://example.com")
 	ctx := context.Background()
 	result, _ := module.Execute(ctx)
 	if len(result) == 0 || result[0].Status != "inconclusive" {

@@ -7,28 +7,21 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
-	"time"
 )
 
-type UnrestrictedFileUploadResult = ProbeResult
-type UnrestrictedFileUpload struct {
+type unrestrictedFileUpload struct {
 	BaseModule
-	Target  string
-	results []UnrestrictedFileUploadResult
+	results []ProbeResult
 }
 
-func NewUnrestrictedFileUpload(target string) *UnrestrictedFileUpload {
-	return &UnrestrictedFileUpload{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+func newUnrestrictedFileUpload(target string) *unrestrictedFileUpload {
+	return &unrestrictedFileUpload{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
-func (m *UnrestrictedFileUpload) Execute(ctx context.Context) ([]UnrestrictedFileUploadResult, error) {
-	m.results = make([]UnrestrictedFileUploadResult, 0)
+func (m *unrestrictedFileUpload) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 
 	endpoints := []string{
 		"/upload",
@@ -58,7 +51,7 @@ func (m *UnrestrictedFileUpload) Execute(ctx context.Context) ([]UnrestrictedFil
 
 	if len(m.results) == 0 {
 		m.Mu.Lock()
-		m.results = append(m.results, UnrestrictedFileUploadResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: "No upload endpoint on the tested paths accepted a dangerous file type with retrievable storage.",
@@ -68,7 +61,7 @@ func (m *UnrestrictedFileUpload) Execute(ctx context.Context) ([]UnrestrictedFil
 	return m.results, nil
 }
 
-func (m *UnrestrictedFileUpload) testUpload(ctx context.Context, endpoint, filename string, content []byte, mimeType string) {
+func (m *unrestrictedFileUpload) testUpload(ctx context.Context, endpoint, filename string, content []byte, mimeType string) {
 	testURL := m.Target + endpoint
 
 	body := &bytes.Buffer{}
@@ -123,7 +116,7 @@ func (m *UnrestrictedFileUpload) testUpload(ctx context.Context, endpoint, filen
 		if m.storageVerified(ctx, endpoint, filename, content) {
 			m.Mu.Lock()
 			m.RecordPoC(req, body.Bytes(), fmt.Sprintf("Uploaded dangerous file type (%s) to %s and retrieved the stored canary", filename, testURL))
-			m.results = append(m.results, UnrestrictedFileUploadResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: "vulnerable",
 				Detail: fmt.Sprintf("Unrestricted file upload at %s: %s was accepted and served back with its original content", testURL, filename),
@@ -131,7 +124,7 @@ func (m *UnrestrictedFileUpload) testUpload(ctx context.Context, endpoint, filen
 			m.Mu.Unlock()
 		} else {
 			m.Mu.Lock()
-			m.results = append(m.results, UnrestrictedFileUploadResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: "inconclusive",
 				Detail: fmt.Sprintf("Upload of %s to %s returned HTTP %d without a rejection, but the stored file could not be retrieved; storage unverified", filename, testURL, resp.StatusCode),
@@ -144,7 +137,7 @@ func (m *UnrestrictedFileUpload) testUpload(ctx context.Context, endpoint, filen
 // storageVerified attempts to retrieve the uploaded canary from the paths a
 // typical server would serve it from and requires the exact canary content to
 // come back, proving the file was actually stored.
-func (m *UnrestrictedFileUpload) storageVerified(ctx context.Context, endpoint, filename string, canary []byte) bool {
+func (m *unrestrictedFileUpload) storageVerified(ctx context.Context, endpoint, filename string, canary []byte) bool {
 	candidates := []string{
 		m.Target + endpoint + "/" + filename,
 		m.Target + "/uploads/" + filename,
@@ -172,5 +165,5 @@ func (m *UnrestrictedFileUpload) storageVerified(ctx context.Context, endpoint, 
 }
 
 func init() {
-	registerSimpleModule("unrestricted_file_upload_analysis", "UnrestrictedFileUploadAnalysis", NewUnrestrictedFileUpload)
+	registerSimpleModule("unrestricted_file_upload_analysis", "UnrestrictedFileUploadAnalysis", newUnrestrictedFileUpload)
 }

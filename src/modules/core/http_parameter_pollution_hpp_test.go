@@ -23,7 +23,7 @@ func TestHttpParameterPollutionHpp_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewHttpParameterPollutionHpp("http://example.com")
+	module := newHttpParameterPollutionHpp("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -60,7 +60,7 @@ func TestHttpParameterPollutionHpp_ConcatenationVulnerable(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewHttpParameterPollutionHpp("http://example.com/?id=1")
+	module := newHttpParameterPollutionHpp("http://example.com/?id=1")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -79,7 +79,7 @@ func TestHttpParameterPollutionHpp_ConcatenationVulnerable(t *testing.T) {
 }
 
 func TestHttpParameterPollutionHpp__Execute_CanceledContext(t *testing.T) {
-	module := NewHttpParameterPollutionHpp("http://example.com")
+	module := newHttpParameterPollutionHpp("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -87,7 +87,7 @@ func TestHttpParameterPollutionHpp__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestHttpParameterPollutionHpp__Execute_InvalidURL(t *testing.T) {
-	module := NewHttpParameterPollutionHpp("http://invalid-url-:foo")
+	module := newHttpParameterPollutionHpp("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -108,7 +108,7 @@ func TestHttpParameterPollutionHpp__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewHttpParameterPollutionHpp("http://example.com")
+	module := newHttpParameterPollutionHpp("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {

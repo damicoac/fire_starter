@@ -34,7 +34,7 @@ func TestMFABypass_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewMFABypass("http://example.com")
+	module := newMFABypass("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -65,7 +65,7 @@ func TestMFABypass_Execute_EchoServerNoDifferential(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewMFABypass("http://example.com")
+	module := newMFABypass("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -99,7 +99,7 @@ func TestMFABypass_Execute_NoFindingOnFailureShapedToken(t *testing.T) {
 		}
 		cleanup := SetMockTransport(mockTransport)
 
-		module := NewMFABypass("http://example.com")
+		module := newMFABypass("http://example.com")
 		result, err := module.Execute(context.Background())
 		cleanup()
 		if err != nil {
@@ -114,7 +114,7 @@ func TestMFABypass_Execute_NoFindingOnFailureShapedToken(t *testing.T) {
 }
 
 func TestMFABypass_Execute_CanceledContext(t *testing.T) {
-	module := NewMFABypass("http://example.com")
+	module := newMFABypass("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -134,7 +134,7 @@ func TestMFABypass_Execute_NoVulnerability(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewMFABypass("http://example.com")
+	module := newMFABypass("http://example.com")
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	if len(res) != 1 {

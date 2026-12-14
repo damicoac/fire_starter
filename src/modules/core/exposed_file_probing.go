@@ -1,6 +1,6 @@
 package core
 
-// ExposedFileProbing consolidates well-known-path probing: a fixed list of
+// exposedFileProbing consolidates well-known-path probing: a fixed list of
 // commonly exposed files (dotfiles, source-control metadata, manifests and
 // lockfiles, backups, framework diagnostics) is fetched from the target and
 // judged against a soft-404 baseline instead of trusting status codes alone.
@@ -28,8 +28,8 @@ import (
 	"time"
 )
 
-// SecretMatch is one secret-class hit found by ScanSecrets.
-type SecretMatch struct {
+// secretMatch is one secret-class hit found by ScanSecrets.
+type secretMatch struct {
 	Kind  string // stable class id, e.g. "aws_access_key"
 	Label string // human-readable class wording used in findings
 	Value string // the matched secret text
@@ -59,11 +59,11 @@ var secretKinds = []secretKind{
 // ScanSecrets reports the first match of every secret class present in body,
 // in the fixed class order. It is the shared secret-detection entry point for
 // sensitive_data_exposure_analysis and exposed_file_probing.
-func ScanSecrets(body string) []SecretMatch {
-	var out []SecretMatch
+func ScanSecrets(body string) []secretMatch {
+	var out []secretMatch
 	for _, kind := range secretKinds {
 		if match := kind.pattern.FindString(body); match != "" {
-			out = append(out, SecretMatch{Kind: kind.name, Label: kind.label, Value: match})
+			out = append(out, secretMatch{Kind: kind.name, Label: kind.label, Value: match})
 		}
 	}
 	return out
@@ -120,15 +120,15 @@ const maxExposedExtraCandidates = 50
 // maxExposedFileProbingThreads caps concurrency for the probe pool.
 const maxExposedFileProbingThreads = 5
 
-// ExposedFileProbing probes well-known paths for exposed files.
-type ExposedFileProbing struct {
+// exposedFileProbing probes well-known paths for exposed files.
+type exposedFileProbing struct {
 	BaseModule
 	TargetURL string
 }
 
-// NewExposedFileProbing creates the module with its shared HTTP client.
-func NewExposedFileProbing(targetURL string) *ExposedFileProbing {
-	return &ExposedFileProbing{
+// newExposedFileProbing creates the module with its shared HTTP client.
+func newExposedFileProbing(targetURL string) *exposedFileProbing {
+	return &exposedFileProbing{
 		BaseModule: BaseModule{Client: NewHTTPClient(10 * time.Second)},
 		TargetURL:  targetURL,
 	}
@@ -222,7 +222,7 @@ func candidatePathsFromSitemap(body, host string) []string {
 }
 
 // buildGet builds a GET request with session cookies attached.
-func (b *ExposedFileProbing) buildGet(ctx context.Context, pageURL string) (*http.Request, error) {
+func (b *exposedFileProbing) buildGet(ctx context.Context, pageURL string) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
 		return nil, err
@@ -241,7 +241,7 @@ type exposedProbe struct {
 
 // Execute probes the fixed candidate list plus robots/sitemap-derived extras
 // against the soft-404 baseline and reports diverging hits.
-func (m *ExposedFileProbing) Execute(ctx context.Context) ([]exposedFileResult, error) {
+func (m *exposedFileProbing) Execute(ctx context.Context) ([]exposedFileResult, error) {
 	if m.TargetURL == "" {
 		return nil, fmt.Errorf("exposed_file_probing: target url is required")
 	}
@@ -468,7 +468,7 @@ func init() {
 			return nil, fmt.Errorf("exposed_file_probing: target url is required")
 		}
 
-		module := NewExposedFileProbing(target)
+		module := newExposedFileProbing(target)
 		module.SetThreads(PayloadInt(payload, "max_threads", maxExposedFileProbingThreads))
 
 		onLog(fmt.Sprintf("Starting exposed_file_probing on: %s (%d fixed paths, soft-404 gated)", target, len(exposedFixedPaths)))

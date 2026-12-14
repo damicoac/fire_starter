@@ -11,7 +11,7 @@ const BASE_KEY = 'fire_starter_base_url';
  * so it works from 127.0.0.1/[::1] pages too. Any other http(s) page
  * (remote/cloud deployment, custom port, dev server) is its own origin,
  * and pages opened outside a server fall back to DEFAULT_BASE_URL. */
-export const DEFAULT_BASE_URL = 'http://localhost:8765';
+const DEFAULT_BASE_URL = 'http://localhost:8765';
 
 const SERVER_DEFAULT_PORT = '8765';
 
@@ -61,12 +61,8 @@ export class ApiClient {
     return this.baseURL + path;
   }
 
-  #authHeaders(extra = {}) {
-    return Object.assign({}, extra);
-  }
-
   async #fetchJSON(method, path, body) {
-    const headers = this.#authHeaders();
+    const headers = {};
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     let resp;
     try {
@@ -113,7 +109,7 @@ export class ApiClient {
     let resp;
     try {
       resp = await fetch(this.#url(`/api/v1/scans/${encodeURIComponent(id)}/report`), {
-        headers: this.#authHeaders(),
+        headers: {},
         signal: AbortSignal.timeout(10000),
       });
     } catch (e) {
@@ -148,7 +144,7 @@ export class ApiClient {
       while (!stopped) {
         let resp;
         try {
-          const headers = this.#authHeaders({ Accept: 'text/event-stream' });
+          const headers = { Accept: 'text/event-stream' };
           resp = await fetch(this.#url(`/api/v1/scans/${encodeURIComponent(id)}/events`), {
             headers,
             signal: ctrl.signal,

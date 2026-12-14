@@ -313,7 +313,7 @@ func (kg *KnowledgeGraph) triggerUpdate() {
 	}
 }
 
-func IsZeroTarget(val string) bool {
+func isZeroTarget(val string) bool {
 	if val == "0.0.0.0" || val == "::" || val == "[::]" {
 		return true
 	}
@@ -335,7 +335,7 @@ func (kg *KnowledgeGraph) getOrCreateTarget(value string, targetType string) *Ta
 	if value == "" {
 		return nil
 	}
-	if IsZeroTarget(value) {
+	if isZeroTarget(value) {
 		return nil
 	}
 	if kg.targets[value] == nil {

@@ -8,28 +8,21 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 )
 
-type NosqlInjectionTestingResult = ProbeResult
 
-// NosqlInjectionTesting executes the nosql_injection_testing security technique.
-type NosqlInjectionTesting struct {
+// nosqlInjectionTesting executes the nosql_injection_testing security technique.
+type nosqlInjectionTesting struct {
 	BaseModule
-	Target  string
-	results []NosqlInjectionTestingResult
+	results []ProbeResult
 	// probeFailures counts transport/read failures; guarded by Mu.
 	probeFailures int
 }
 
-// NewNosqlInjectionTesting creates a new instance.
-func NewNosqlInjectionTesting(target string) *NosqlInjectionTesting {
-	return &NosqlInjectionTesting{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+// newNosqlInjectionTesting creates a new instance.
+func newNosqlInjectionTesting(target string) *nosqlInjectionTesting {
+	return &nosqlInjectionTesting{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -74,7 +67,7 @@ type noSQLBaseline struct {
 	authBypass bool // baseline already returns a session token for invalid credentials
 }
 
-func (m *NosqlInjectionTesting) getBaseline(ctx context.Context) (noSQLBaseline, error) {
+func (m *nosqlInjectionTesting) getBaseline(ctx context.Context) (noSQLBaseline, error) {
 	body := map[string]interface{}{
 		"username": "invalid_user_12345",
 		"password": "invalid_password_12345",
@@ -108,9 +101,9 @@ func (m *NosqlInjectionTesting) getBaseline(ctx context.Context) (noSQLBaseline,
 	}, nil
 }
 
-func (m *NosqlInjectionTesting) Execute(ctx context.Context) ([]NosqlInjectionTestingResult, error) {
+func (m *nosqlInjectionTesting) Execute(ctx context.Context) ([]ProbeResult, error) {
 	m.Mu.Lock()
-	m.results = make([]NosqlInjectionTestingResult, 0)
+	m.results = make([]ProbeResult, 0)
 	m.probeFailures = 0
 	m.Mu.Unlock()
 
@@ -173,7 +166,7 @@ func noSQLFormValues(p noSQLPayloadCase) url.Values {
 	return values
 }
 
-func (m *NosqlInjectionTesting) testPayload(ctx context.Context, p noSQLPayloadCase, variant noSQLVariant, baseline noSQLBaseline) {
+func (m *nosqlInjectionTesting) testPayload(ctx context.Context, p noSQLPayloadCase, variant noSQLVariant, baseline noSQLBaseline) {
 	var (
 		req *http.Request
 		err error
@@ -306,19 +299,19 @@ func variantString(v noSQLVariant) string {
 
 // recordProbeFailure counts a transport/read failure so an all-failed scan can be
 // reported as inconclusive instead of a silently empty (clean-looking) result.
-func (m *NosqlInjectionTesting) recordProbeFailure() {
+func (m *nosqlInjectionTesting) recordProbeFailure() {
 	m.Mu.Lock()
 	m.probeFailures++
 	m.Mu.Unlock()
 }
 
-func (m *NosqlInjectionTesting) addResult(status, detail string, req *http.Request, payloadStr string) {
+func (m *nosqlInjectionTesting) addResult(status, detail string, req *http.Request, payloadStr string) {
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
 	if req != nil {
 		m.RecordPoC(req, nil, detail)
 	}
-	m.results = append(m.results, NosqlInjectionTestingResult{
+	m.results = append(m.results, ProbeResult{
 		Target: m.Target,
 		Status: status,
 		Detail: detail,
@@ -326,5 +319,5 @@ func (m *NosqlInjectionTesting) addResult(status, detail string, req *http.Reque
 }
 
 func init() {
-	registerSimpleModule("nosql_injection_testing", "NosqlInjectionTesting", NewNosqlInjectionTesting)
+	registerSimpleModule("nosql_injection_testing", "NosqlInjectionTesting", newNosqlInjectionTesting)
 }

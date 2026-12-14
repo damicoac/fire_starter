@@ -22,7 +22,7 @@ func TestXpathInjectionTesting_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewXpathInjectionTesting("http://example.com")
+	module := newXpathInjectionTesting("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -52,7 +52,7 @@ func TestXpathInjectionTesting_Execute_BaselineSuppressedMarker(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewXpathInjectionTesting("http://example.com")
+	module := newXpathInjectionTesting("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -90,7 +90,7 @@ func TestXpathInjectionTesting_Execute_MarkerOnlyOnProbes(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewXpathInjectionTesting("http://example.com")
+	module := newXpathInjectionTesting("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -124,7 +124,7 @@ func TestXpathInjectionTesting_Execute_AllProbesFailed(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewXpathInjectionTesting("http://example.com")
+	module := newXpathInjectionTesting("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -148,7 +148,7 @@ func TestXpathInjectionTesting_Execute_BaselineFailed(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewXpathInjectionTesting("http://example.com")
+	module := newXpathInjectionTesting("http://example.com")
 	result, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -162,7 +162,7 @@ func TestXpathInjectionTesting_Execute_BaselineFailed(t *testing.T) {
 }
 
 func TestXpathInjectionTesting__Execute_CanceledContext(t *testing.T) {
-	module := NewXpathInjectionTesting("http://example.com")
+	module := newXpathInjectionTesting("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -193,7 +193,7 @@ func TestXpathInjectionTesting__Execute_InvalidURL(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewXpathInjectionTesting("http://invalid-url-:foo")
+	module := newXpathInjectionTesting("http://invalid-url-:foo")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -219,7 +219,7 @@ func TestXpathInjectionTesting__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewXpathInjectionTesting("http://example.com")
+	module := newXpathInjectionTesting("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {

@@ -6,44 +6,37 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
 
-type CrossSiteScriptingInjectionResult = ProbeResult
 
-// CrossSiteScriptingInjection executes the cross_site_scripting_injection security technique.
-type CrossSiteScriptingInjection struct {
+// crossSiteScriptingInjection executes the cross_site_scripting_injection security technique.
+type crossSiteScriptingInjection struct {
 	BaseModule
-	Target  string
-	results []CrossSiteScriptingInjectionResult
+	results []ProbeResult
 }
 
-// NewCrossSiteScriptingInjection creates a new instance.
-func NewCrossSiteScriptingInjection(target string) *CrossSiteScriptingInjection {
-	return &CrossSiteScriptingInjection{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+// newCrossSiteScriptingInjection creates a new instance.
+func newCrossSiteScriptingInjection(target string) *crossSiteScriptingInjection {
+	return &crossSiteScriptingInjection{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
-type XSSPayload struct {
+type xssPayload struct {
 	Value   string
 	Context ReflectionType
 }
 
-// XSSValidator handles the validation of XSS vulnerabilities based on reflection context.
+// xssValidator handles the validation of XSS vulnerabilities based on reflection context.
 // A bare substring match is not sufficient: reflections inside HTML comments,
 // <textarea>/<title> RCDATA, or a still-open quoted attribute value are inert,
 // and script-context payloads only execute between <script> and </script>.
-type XSSValidator struct{}
+type xssValidator struct{}
 
 // IsVulnerable checks if the payload reflected in the body constitutes an
 // executable XSS in the declared reflection context.
-func (v *XSSValidator) IsVulnerable(body string, payload XSSPayload) bool {
+func (v *xssValidator) IsVulnerable(body string, payload xssPayload) bool {
 	lower := strings.ToLower(body)
 	needle := strings.ToLower(payload.Value)
 	start := 0
@@ -159,7 +152,7 @@ func xssOpenAttributeKind(precedingLower string) string {
 	return ""
 }
 
-var xssContextPayloads = []XSSPayload{
+var xssContextPayloads = []xssPayload{
 	{"<script>alert(1)</script>", ContextHTML},
 	{"\"><script>alert(1)</script>", ContextAttribute},
 	{"'-alert(1)-'", ContextScript},
@@ -176,9 +169,9 @@ func xssHTMLContentType(contentType string) bool {
 	return ct == "text/html" || ct == "application/xhtml+xml"
 }
 
-func (m *CrossSiteScriptingInjection) Execute(ctx context.Context) ([]CrossSiteScriptingInjectionResult, error) {
+func (m *crossSiteScriptingInjection) Execute(ctx context.Context) ([]ProbeResult, error) {
 	m.Mu.Lock()
-	m.results = make([]CrossSiteScriptingInjectionResult, 0)
+	m.results = make([]ProbeResult, 0)
 	m.Mu.Unlock()
 
 	parsedURL, err := url.Parse(m.Target)
@@ -204,9 +197,12 @@ func (m *CrossSiteScriptingInjection) Execute(ctx context.Context) ([]CrossSiteS
 		)
 	}
 
-	var wg sync.WaitGroup
-	semaphore := make(chan struct{}, m.MaxThreads)
-	validator := &XSSValidator{}
+	type xssJob struct {
+		vector  InputVector
+		payload xssPayload
+	}
+	var jobs []xssJob
+	validator := &xssValidator{}
 
 	for _, vector := range vectors {
 		// 2. For each vector, discover its reflection contexts. A vector that
@@ -234,45 +230,21 @@ func (m *CrossSiteScriptingInjection) Execute(ctx context.Context) ([]CrossSiteS
 			seenContexts[reflection.Type] = true
 			for _, payload := range xssContextPayloads {
 				if payload.Context == reflection.Type {
-					wg.Add(1)
-					go func(v InputVector, p XSSPayload) {
-						defer wg.Done()
-						semaphore <- struct{}{}
-						defer func() { <-semaphore }()
-
-						select {
-						case <-ctx.Done():
-							return
-						default:
-							m.testContextPayload(ctx, parsedURL, v, p, validator)
-						}
-					}(vector, payload)
+					jobs = append(jobs, xssJob{vector: vector, payload: payload})
 				}
 			}
 		}
 	}
 
-	wg.Wait()
+	// Cancellation skips the remaining jobs; partial rows are returned as a
+	// completed run (the hand-rolled pool returned nil on cancel as well).
+	_ = runPool(ctx, m.MaxThreads, jobs, func(j xssJob) {
+		m.testContextPayload(ctx, parsedURL, j.vector, j.payload, validator)
+	})
 	return m.results, nil
 }
 
-// noteInconclusive records an inconclusive row carrying a failure detail. It
-// must be called with m.Mu held; duplicate details are collapsed so repeated
-// probe failures do not flood the report.
-func (m *CrossSiteScriptingInjection) noteInconclusive(detail string) {
-	for _, r := range m.results {
-		if r.Status == "inconclusive" && r.Detail == formatEvidenceDetail(EvidenceWeak, detail) {
-			return
-		}
-	}
-	m.results = append(m.results, CrossSiteScriptingInjectionResult{
-		Target: m.Target,
-		Status: statusFromEvidence(EvidenceWeak, false),
-		Detail: formatEvidenceDetail(EvidenceWeak, detail),
-	})
-}
-
-func (m *CrossSiteScriptingInjection) testContextPayload(ctx context.Context, u *url.URL, vector InputVector, payload XSSPayload, validator *XSSValidator) {
+func (m *crossSiteScriptingInjection) testContextPayload(ctx context.Context, u *url.URL, vector InputVector, payload xssPayload, validator *xssValidator) {
 	var req *http.Request
 	var err error
 
@@ -337,7 +309,7 @@ func (m *CrossSiteScriptingInjection) testContextPayload(ctx context.Context, u 
 		vector.Type, vector.Key, payload.Context, payload.Value)
 	tier := EvidenceConfirmed
 	m.RecordPoC(req, nil, detail)
-	m.results = append(m.results, CrossSiteScriptingInjectionResult{
+	m.results = append(m.results, ProbeResult{
 		Target: m.Target,
 		Status: statusFromEvidence(tier, false),
 		Detail: formatEvidenceDetail(tier, detail),
@@ -346,5 +318,5 @@ func (m *CrossSiteScriptingInjection) testContextPayload(ctx context.Context, u 
 }
 
 func init() {
-	registerSimpleModule("cross_site_scripting_injection", "CrossSiteScriptingInjection", NewCrossSiteScriptingInjection)
+	registerSimpleModule("cross_site_scripting_injection", "CrossSiteScriptingInjection", newCrossSiteScriptingInjection)
 }

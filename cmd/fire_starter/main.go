@@ -418,7 +418,7 @@ func resolveBaseURLPolicy(bindHost string) (bool, []string) {
 	if strings.TrimSpace(os.Getenv("FIRE_STARTER_ALLOW_CUSTOM_BASE_URL")) != "" {
 		return parseEnvBool("FIRE_STARTER_ALLOW_CUSTOM_BASE_URL"), allowed
 	}
-	return server.IsLoopbackHost(bindHost), allowed
+	return scope.IsLoopbackHost(bindHost), allowed
 }
 
 func resolveDenyCIDRsEnv(bindHost string) string {
@@ -428,7 +428,7 @@ func resolveDenyCIDRsEnv(bindHost string) string {
 		}
 		return v
 	}
-	if !server.IsLoopbackHost(bindHost) {
+	if !scope.IsLoopbackHost(bindHost) {
 		return strings.Join(scope.DefaultCloudMetadataDenyCIDRs, ",")
 	}
 	return ""
@@ -507,20 +507,6 @@ func bindHostFromAddr(addr string) string {
 		return "0.0.0.0"
 	}
 	return host
-}
-
-// readEnvOrFile reads envKey, or if unset reads the file path specified by
-// envKey+"_FILE" (standard Docker/container secret convention).
-func readEnvOrFile(envKey string) string {
-	if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
-		return v
-	}
-	if p := strings.TrimSpace(os.Getenv(envKey + "_FILE")); p != "" {
-		if b, err := os.ReadFile(p); err == nil {
-			return strings.TrimSpace(string(b))
-		}
-	}
-	return ""
 }
 
 func parseEnvBool(envKey string) bool {

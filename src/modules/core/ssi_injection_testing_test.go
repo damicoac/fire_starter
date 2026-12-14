@@ -22,7 +22,7 @@ func TestSsiInjectionTesting_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSsiInjectionTesting("http://example.com")
+	module := newSsiInjectionTesting("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -55,7 +55,7 @@ func TestSsiInjectionTesting_EscapedEchoNotVulnerable(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSsiInjectionTesting("http://example.com")
+	module := newSsiInjectionTesting("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -91,7 +91,7 @@ func TestSsiInjectionTesting_BenignIDPageNotVulnerable(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSsiInjectionTesting("http://example.com")
+	module := newSsiInjectionTesting("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -124,7 +124,7 @@ func TestSsiInjectionTesting_IdCommandOutputVulnerable(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSsiInjectionTesting("http://example.com")
+	module := newSsiInjectionTesting("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -141,7 +141,7 @@ func TestSsiInjectionTesting_IdCommandOutputVulnerable(t *testing.T) {
 }
 
 func TestSsiInjectionTesting__Execute_CanceledContext(t *testing.T) {
-	module := NewSsiInjectionTesting("http://example.com")
+	module := newSsiInjectionTesting("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -149,7 +149,7 @@ func TestSsiInjectionTesting__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestSsiInjectionTesting__Execute_InvalidURL(t *testing.T) {
-	module := NewSsiInjectionTesting("http://invalid-url-:foo")
+	module := newSsiInjectionTesting("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -167,7 +167,7 @@ func TestSsiInjectionTesting__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSsiInjectionTesting("http://example.com")
+	module := newSsiInjectionTesting("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {

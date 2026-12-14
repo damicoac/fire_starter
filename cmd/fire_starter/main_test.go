@@ -1,8 +1,6 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -62,21 +60,5 @@ func TestResolveDenyCIDRsEnv(t *testing.T) {
 	t.Setenv("FIRE_STARTER_DENY_CIDRS", "10.0.0.0/8")
 	if got := resolveDenyCIDRsEnv("0.0.0.0"); got != "10.0.0.0/8" {
 		t.Errorf("override deny CIDRs = %q, want 10.0.0.0/8", got)
-	}
-}
-
-func TestReadEnvOrFile(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "secret")
-	if err := os.WriteFile(p, []byte("from-file-secret\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("TEST_FS_SECRET", "")
-	t.Setenv("TEST_FS_SECRET_FILE", p)
-	if got := readEnvOrFile("TEST_FS_SECRET"); got != "from-file-secret" {
-		t.Fatalf("readEnvOrFile = %q, want from-file-secret", got)
-	}
-	t.Setenv("TEST_FS_SECRET", "from-env")
-	if got := readEnvOrFile("TEST_FS_SECRET"); got != "from-env" {
-		t.Fatalf("readEnvOrFile env precedence = %q, want from-env", got)
 	}
 }

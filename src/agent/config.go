@@ -52,17 +52,11 @@ type Config struct {
 	ReportPath string `json:"report_path"`
 }
 
+// DefaultConfig returns the built-in defaults: NormalizeConfig over an empty
+// config with efficiency mode enabled, so the wire default set lives in one
+// place.
 func DefaultConfig() Config {
-	return Config{
-		Provider:       "openrouter",
-		Model:          "openai/gpt-4o",
-		MaxIters:       50,
-		EfficiencyMode: true,
-		ReportPath:     "fire_starter_report.md",
-		IPWhitelist:    make([]string, 0),
-		TargetDomains:  make([]string, 0),
-		Credentials:    make([]Credential, 0),
-	}
+	return NormalizeConfig(Config{EfficiencyMode: true})
 }
 
 // NormalizeConfig fills unset agent config fields with the same defaults

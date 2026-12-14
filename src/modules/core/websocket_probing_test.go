@@ -33,7 +33,7 @@ func TestWebSocketProbing_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewWebSocketProbing("http://example.com")
+	module := newWebSocketProbing("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -65,7 +65,7 @@ func TestWebSocketProbing_Execute_AcceptsAnyOrigin_Inconclusive(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewWebSocketProbing("http://example.com")
+	module := newWebSocketProbing("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -95,7 +95,7 @@ func TestWebSocketProbing_Execute_NoVulnerability(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewWebSocketProbing("http://example.com")
+	module := newWebSocketProbing("http://example.com")
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	if len(res) != 1 {
@@ -115,7 +115,7 @@ func TestWebSocketProbing_Execute_AllProbesFailed(t *testing.T) {
 	restore := SetDefaultTransport(custom)
 	defer restore()
 
-	module := NewWebSocketProbing("http://example.com")
+	module := newWebSocketProbing("http://example.com")
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	if len(res) != 1 {
@@ -127,7 +127,7 @@ func TestWebSocketProbing_Execute_AllProbesFailed(t *testing.T) {
 }
 
 func TestWebSocketProbing_Execute_CanceledContext(t *testing.T) {
-	module := NewWebSocketProbing("http://example.com")
+	module := newWebSocketProbing("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -162,7 +162,7 @@ func wsHandshakeServer(t *testing.T, requireOrigin bool) *httptest.Server {
 	return httptest.NewServer(mux)
 }
 
-func wsProbePaths(t *testing.T, res []WebSocketProbingResult) []string {
+func wsProbePaths(t *testing.T, res []ProbeResult) []string {
 	t.Helper()
 	paths := make([]string, 0, len(res))
 	for _, r := range res {
@@ -179,7 +179,7 @@ func TestWebSocketProbing_DiscoveryFindsCrawledWSEndpoint(t *testing.T) {
 	ts := wsHandshakeServer(t, true)
 	defer ts.Close()
 
-	module := NewWebSocketProbing(ts.URL)
+	module := newWebSocketProbing(ts.URL)
 	module.SetCookies("session=valid")
 	res, err := module.Execute(context.Background())
 	if err != nil {
@@ -227,7 +227,7 @@ func TestWebSocketProbing_AuthedVariant_OriginPermissive(t *testing.T) {
 	ts := wsHandshakeServer(t, false)
 	defer ts.Close()
 
-	module := NewWebSocketProbing(ts.URL)
+	module := newWebSocketProbing(ts.URL)
 	module.SetCookies("session=valid")
 	res, err := module.Execute(context.Background())
 	if err != nil {
@@ -254,7 +254,7 @@ func TestWebSocketProbing_UnauthAgainstGatedEndpoint_Secure(t *testing.T) {
 	ts := wsHandshakeServer(t, true)
 	defer ts.Close()
 
-	module := NewWebSocketProbing(ts.URL)
+	module := newWebSocketProbing(ts.URL)
 	res, err := module.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)

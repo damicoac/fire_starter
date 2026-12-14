@@ -11,30 +11,28 @@ import (
 	"time"
 )
 
-type GraphQLSecurityTestingResult = ProbeResult
 
-// GraphQLSecurityTesting probes GraphQL endpoints for enabled introspection
+// graphqlSecurityTesting probes GraphQL endpoints for enabled introspection
 // (confirmed vulnerability) and for batching / alias-depth abuse potential
 // (informational findings).
-type GraphQLSecurityTesting struct {
+type graphqlSecurityTesting struct {
 	BaseModule
-	Target  string
-	results []GraphQLSecurityTestingResult
+	results []ProbeResult
 }
 
-// NewGraphQLSecurityTesting creates a new instance of GraphQLSecurityTesting.
-func NewGraphQLSecurityTesting(target string) *GraphQLSecurityTesting {
-	return &GraphQLSecurityTesting{
+// newGraphQLSecurityTesting creates a new instance of graphqlSecurityTesting.
+func newGraphQLSecurityTesting(target string) *graphqlSecurityTesting {
+	return &graphqlSecurityTesting{
 		BaseModule: BaseModule{
 			Client:     NewHTTPClient(10 * time.Second),
 			MaxThreads: 1, // Don't want to actually DoS the target
+			Target:     EnsureHTTPPrefix(target),
 		},
-		Target: EnsureHTTPPrefix(target),
 	}
 }
 
-func (m *GraphQLSecurityTesting) Execute(ctx context.Context) ([]GraphQLSecurityTestingResult, error) {
-	m.results = make([]GraphQLSecurityTestingResult, 0)
+func (m *graphqlSecurityTesting) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 
 	endpoints := []string{
 		m.Target,
@@ -75,7 +73,7 @@ func (m *GraphQLSecurityTesting) Execute(ctx context.Context) ([]GraphQLSecurity
 				if err := json.Unmarshal(bodyBytes, &parsed); err == nil && len(parsed.Data.Schema.Types) > 0 {
 					m.Mu.Lock()
 					m.RecordPoC(req, nil, "GraphQL Introspection enabled at "+endpoint)
-					m.results = append(m.results, GraphQLSecurityTestingResult{
+					m.results = append(m.results, ProbeResult{
 						Target: m.Target,
 						Status: "vulnerable",
 						Detail: "GraphQL Introspection enabled at " + endpoint,
@@ -102,7 +100,7 @@ func (m *GraphQLSecurityTesting) Execute(ctx context.Context) ([]GraphQLSecurity
 	}
 
 	if !probed && probes == 0 {
-		m.results = append(m.results, GraphQLSecurityTestingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: "inconclusive",
 			Detail: "No GraphQL endpoint produced a readable response; introspection and advanced technique status unknown.",
@@ -136,7 +134,7 @@ func graphqlRawMessageIsEmptyArray(raw json.RawMessage) bool {
 	return bytes.Equal(trimmed, []byte("[]"))
 }
 
-func (m *GraphQLSecurityTesting) testBatching(ctx context.Context, endpoint string, seen map[string]bool) int {
+func (m *graphqlSecurityTesting) testBatching(ctx context.Context, endpoint string, seen map[string]bool) int {
 	testURL := endpoint
 
 	// Test array batching payload
@@ -182,7 +180,7 @@ func (m *GraphQLSecurityTesting) testBatching(ctx context.Context, endpoint stri
 				if !seen[key] {
 					seen[key] = true
 					m.RecordPoC(req, []byte(payload), fmt.Sprintf("GraphQL Query Batching Enabled at: %s", testURL))
-					m.results = append(m.results, GraphQLSecurityTestingResult{
+					m.results = append(m.results, ProbeResult{
 						Target: m.Target,
 						// Query batching is a spec feature; its abuse potential is
 						// configuration-dependent, so report it as informational.
@@ -197,7 +195,7 @@ func (m *GraphQLSecurityTesting) testBatching(ctx context.Context, endpoint stri
 	return 1
 }
 
-func (m *GraphQLSecurityTesting) testAliases(ctx context.Context, endpoint string, seen map[string]bool) int {
+func (m *graphqlSecurityTesting) testAliases(ctx context.Context, endpoint string, seen map[string]bool) int {
 	testURL := endpoint
 
 	// Test alias batching / deep query using aliases
@@ -229,7 +227,7 @@ func (m *GraphQLSecurityTesting) testAliases(ctx context.Context, endpoint strin
 				if !seen[key] {
 					seen[key] = true
 					m.RecordPoC(req, []byte(payload), fmt.Sprintf("GraphQL Alias Batching / Deep Query Allowed at: %s", testURL))
-					m.results = append(m.results, GraphQLSecurityTestingResult{
+					m.results = append(m.results, ProbeResult{
 						Target: m.Target,
 						// Serving multiple aliases is spec behavior; missing
 						// complexity limits are a hardening gap, not a confirmed
@@ -246,5 +244,5 @@ func (m *GraphQLSecurityTesting) testAliases(ctx context.Context, endpoint strin
 }
 
 func init() {
-	registerSimpleModule("graphql_security_testing", "GraphQLSecurityTesting", NewGraphQLSecurityTesting)
+	registerSimpleModule("graphql_security_testing", "GraphQLSecurityTesting", newGraphQLSecurityTesting)
 }

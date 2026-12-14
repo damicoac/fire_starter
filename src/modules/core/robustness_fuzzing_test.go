@@ -22,7 +22,7 @@ func TestRobustnessFuzzing_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRobustnessFuzzing("http://example.com")
+	module := newRobustnessFuzzing("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -59,7 +59,7 @@ func TestRobustnessFuzzing_Execute_VulnerableOnPayloadSpecific500(t *testing.T) 
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRobustnessFuzzing("http://example.com")
+	module := newRobustnessFuzzing("http://example.com")
 
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -98,7 +98,7 @@ func TestRobustnessFuzzing_Execute_Single502StaysInconclusive(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRobustnessFuzzing("http://example.com")
+	module := newRobustnessFuzzing("http://example.com")
 
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -135,7 +135,7 @@ func TestRobustnessFuzzing_Execute_Single500StaysInconclusive(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRobustnessFuzzing("http://example.com")
+	module := newRobustnessFuzzing("http://example.com")
 
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -168,7 +168,7 @@ func TestRobustnessFuzzing_Execute_Reproduced502IsVulnerable(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRobustnessFuzzing("http://example.com")
+	module := newRobustnessFuzzing("http://example.com")
 
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -185,7 +185,7 @@ func TestRobustnessFuzzing_Execute_Reproduced502IsVulnerable(t *testing.T) {
 }
 
 func TestRobustnessFuzzing_Execute_CanceledContext(t *testing.T) {
-	module := NewRobustnessFuzzing("http://example.com")
+	module := newRobustnessFuzzing("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -193,7 +193,7 @@ func TestRobustnessFuzzing_Execute_CanceledContext(t *testing.T) {
 }
 
 func TestRobustnessFuzzing_Execute_InvalidURL(t *testing.T) {
-	module := NewRobustnessFuzzing("http://invalid-url-:foo")
+	module := newRobustnessFuzzing("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -211,7 +211,7 @@ func TestRobustnessFuzzing_Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRobustnessFuzzing("http://example.com")
+	module := newRobustnessFuzzing("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -254,7 +254,7 @@ func TestRobustnessFuzzing_LengthGradedDifferentialVulnerable(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewRobustnessFuzzing("http://example.com")
+	module := newRobustnessFuzzing("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {

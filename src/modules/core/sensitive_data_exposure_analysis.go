@@ -10,14 +10,14 @@ import (
 	"time"
 )
 
-// SensitiveDataExposureAnalysis crawls the target (authenticated when the
+// sensitiveDataExposureAnalysis crawls the target (authenticated when the
 // session plumbing supplies a cookie), scans every crawled response body and
 // any stored test-case result data passed in the payload for high-value
 // secrets, and reports findings. Secret classes (cloud keys, private keys,
 // JWTs, API-key assignments) are only confirmed when the module stores the
 // full request/response evidence via RecordFullPoC; personal data such as
 // email addresses stays informational.
-type SensitiveDataExposureAnalysis struct {
+type sensitiveDataExposureAnalysis struct {
 	BaseModule
 	TargetURL  string
 	MaxDepth   int
@@ -25,12 +25,12 @@ type SensitiveDataExposureAnalysis struct {
 	ResultData []string
 }
 
-// NewSensitiveDataExposureAnalysis creates the module with its shared HTTP client.
-func NewSensitiveDataExposureAnalysis(targetURL string, maxDepth int, extraURLs []string, resultData []string) *SensitiveDataExposureAnalysis {
+// newSensitiveDataExposureAnalysis creates the module with its shared HTTP client.
+func newSensitiveDataExposureAnalysis(targetURL string, maxDepth int, extraURLs []string, resultData []string) *sensitiveDataExposureAnalysis {
 	if maxDepth <= 0 {
 		maxDepth = 2
 	}
-	return &SensitiveDataExposureAnalysis{
+	return &sensitiveDataExposureAnalysis{
 		BaseModule: BaseModule{
 			Client:     NewHTTPClient(10 * time.Second),
 			MaxThreads: 5,
@@ -72,12 +72,12 @@ func previewSecret(match string) string {
 	return string(runes[:keep]) + "..."
 }
 
-func (s *SensitiveDataExposureAnalysis) Execute(ctx context.Context) ([]sensitiveResult, error) {
+func (s *sensitiveDataExposureAnalysis) Execute(ctx context.Context) ([]sensitiveResult, error) {
 	if s.TargetURL == "" {
 		return nil, fmt.Errorf("sensitive_data_exposure_analysis: target url is required")
 	}
 
-	crawler := NewWebCrawler(s.TargetURL, s.ExtraURLs, s.MaxDepth)
+	crawler := newWebCrawler(s.TargetURL, s.ExtraURLs, s.MaxDepth)
 	crawler.MaxThreads = s.MaxThreads
 	crawler.SetCookies(s.BaseModule.GetCookies())
 	urls, err := crawler.Crawl(ctx)
@@ -180,7 +180,7 @@ func (s *SensitiveDataExposureAnalysis) Execute(ctx context.Context) ([]sensitiv
 	return results, nil
 }
 
-func (s *SensitiveDataExposureAnalysis) fetchPage(ctx context.Context, client *http.Client, pageURL, cookies string) (string, int, error) {
+func (s *sensitiveDataExposureAnalysis) fetchPage(ctx context.Context, client *http.Client, pageURL, cookies string) (string, int, error) {
 	req := s.buildGet(ctx, pageURL, cookies)
 	if req == nil {
 		return "", 0, fmt.Errorf("invalid url %q", pageURL)
@@ -197,7 +197,7 @@ func (s *SensitiveDataExposureAnalysis) fetchPage(ctx context.Context, client *h
 	return string(bodyBytes), resp.StatusCode, nil
 }
 
-func (s *SensitiveDataExposureAnalysis) buildGet(ctx context.Context, pageURL, cookies string) *http.Request {
+func (s *sensitiveDataExposureAnalysis) buildGet(ctx context.Context, pageURL, cookies string) *http.Request {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
 		return nil
@@ -249,7 +249,7 @@ func init() {
 
 		onLog(fmt.Sprintf("Starting sensitive_data_exposure_analysis on: %s (depth %d, %d extra urls, %d stored results)", target, maxDepth, len(extraURLs), len(resultData)))
 
-		module := NewSensitiveDataExposureAnalysis(target, maxDepth, extraURLs, resultData)
+		module := newSensitiveDataExposureAnalysis(target, maxDepth, extraURLs, resultData)
 
 		return ModuleWrapper{
 			Module: module,

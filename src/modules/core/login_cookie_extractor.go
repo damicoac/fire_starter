@@ -13,7 +13,7 @@ import (
 	"golang.org/x/net/html"
 )
 
-type LoginCookieExtractor struct {
+type loginCookieExtractor struct {
 	BaseModule
 	TargetURL   string
 	Username    string
@@ -21,9 +21,9 @@ type LoginCookieExtractor struct {
 	ExtraFields map[string]string
 }
 
-func NewLoginCookieExtractor(targetURL, username, password string, extraFields map[string]string) *LoginCookieExtractor {
-	return &LoginCookieExtractor{
-		BaseModule:  *NewBaseModule(),
+func newLoginCookieExtractor(targetURL, username, password string, extraFields map[string]string) *loginCookieExtractor {
+	return &loginCookieExtractor{
+		BaseModule:  *newBaseModule(),
 		TargetURL:   EnsureHTTPPrefix(targetURL),
 		Username:    username,
 		Password:    password,
@@ -215,7 +215,7 @@ func fetchRedirectTarget(ctx context.Context, client *http.Client, base, locatio
 	return ""
 }
 
-func (e *LoginCookieExtractor) Execute(ctx context.Context) ([]map[string]any, error) {
+func (e *loginCookieExtractor) Execute(ctx context.Context) ([]map[string]any, error) {
 	client := NewHTTPClient(10 * time.Second)
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse // Don't follow redirects to capture cookies
@@ -362,7 +362,7 @@ func init() {
 
 		onLog(fmt.Sprintf("Starting LoginCookieExtractor on: %s", target))
 
-		tester := NewLoginCookieExtractor(target, username, password, extraFields)
+		tester := newLoginCookieExtractor(target, username, password, extraFields)
 
 		return ModuleWrapper{
 			Module: tester,

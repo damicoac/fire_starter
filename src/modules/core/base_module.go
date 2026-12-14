@@ -18,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"fire_starter/src/scope"
 )
 
 type InputVectorType string
@@ -99,6 +101,7 @@ func ReadBoundedBodyWithTruncation(r io.Reader, maxBytes int64) ([]byte, bool, e
 type BaseModule struct {
 	Client          *http.Client
 	MaxThreads      int
+	Target          string
 	Mu              sync.Mutex
 	PocMu           sync.Mutex
 	Cookies         string
@@ -271,16 +274,12 @@ func normalizeOOBHost(host string) string {
 }
 
 // oobHostIsLoopback reports whether the configured public OOB host (optionally
-// host:port) refers to a loopback address.
+// host:port) refers to a loopback address, via the shared scope classifier.
 func oobHostIsLoopback(host string) bool {
-	h := host
-	if hostOnly, _, err := net.SplitHostPort(h); err == nil {
-		h = hostOnly
+	if hostOnly, _, err := net.SplitHostPort(host); err == nil {
+		host = hostOnly
 	}
-	if ip := net.ParseIP(h); ip != nil {
-		return ip.IsLoopback()
-	}
-	return strings.EqualFold(h, "localhost")
+	return scope.IsLoopbackHost(host)
 }
 
 // hostHasPort reports whether host already carries an explicit port.
@@ -1077,6 +1076,41 @@ func appendAllProbesFailedRow(rows *[]ProbeResult, target, detail string, attemp
 	}
 }
 
+// buildProbeModuleResult converts a probe module's recorded rows into the
+// shared ResultProvider ModuleResult: findings mirror the rows one-to-one
+// (severity derived from the row status, evidence the detail text), the
+// summary reads "<technique> on <target>: N finding(s), M vulnerable", Data
+// keeps the scanned target reachable for URL extraction consumers, and PoCs
+// carries the recorded probe evidence. rows is read under m.Mu; target is
+// passed explicitly so the helper works on any BaseModule seed.
+func buildProbeModuleResult(m *BaseModule, target string, rows []ProbeResult, technique string) ModuleResult {
+	m.Mu.Lock()
+	copied := make([]ProbeResult, len(rows))
+	copy(copied, rows)
+	m.Mu.Unlock()
+
+	vulnerable := 0
+	findings := make([]FindingRow, 0, len(copied))
+	for _, r := range copied {
+		if r.Status == "vulnerable" {
+			vulnerable++
+		}
+		findings = append(findings, FindingRow{
+			Detail:   r.Detail,
+			Severity: SeverityFromFindingStatus(r.Status),
+			Status:   r.Status,
+			Evidence: r.Detail,
+		})
+	}
+	return ModuleResult{
+		Status:   "ok",
+		Summary:  fmt.Sprintf("%s on %s: %d finding(s), %d vulnerable", technique, target, len(copied), vulnerable),
+		Findings: findings,
+		Data:     map[string]any{"target": target},
+		PoCs:     m.GetPoCs(),
+	}
+}
+
 // runPool runs fn for every job on a bounded worker pool (threads,
 // falling back to 1 when <=0). It returns nil when all jobs ran, or
 // ctx.Err() once in-flight workers observe cancellation. fn must be
@@ -1219,7 +1253,24 @@ func (b *BaseModule) analyzeContext(body string, idx int, probe string) Reflecti
 	return ContextHTML
 }
 
-func NewBaseModule() *BaseModule {
+// newProbeBase builds the shared BaseModule seed for probe modules: a 10s
+// HTTP client, the module's thread budget, and the normalized target.
+func newProbeBase(threads int, target string) BaseModule {
+	return BaseModule{
+		Client:     NewHTTPClient(10 * time.Second),
+		MaxThreads: threads,
+		Target:     EnsureHTTPPrefix(target),
+	}
+}
+
+// newNoRedirectProbeClient builds the shared 10s probe client that returns
+// the redirect response itself instead of following it, so probes can judge
+// the raw 30x before any automatic hop.
+func newNoRedirectProbeClient() *http.Client {
+	return NewHTTPClientNoRedirect(10 * time.Second)
+}
+
+func newBaseModule() *BaseModule {
 	return &BaseModule{
 		Client: &http.Client{
 			Timeout:   10 * time.Second,

@@ -113,7 +113,7 @@ func TestHTTPRequestSmuggling_WireBytesContainCLAndTE(t *testing.T) {
 		}
 	}()
 
-	module := NewHTTPRequestSmuggling("http://" + ln.Addr().String())
+	module := newHTTPRequestSmuggling("http://" + ln.Addr().String())
 	module.probeTimeout = 2 * time.Second
 	result, err := module.Execute(context.Background())
 	if err != nil {
@@ -149,7 +149,7 @@ func smuggleDialMock(response string, timeoutAll bool, timeoutFromCall, timeoutC
 }
 
 func TestHTTPRequestSmuggling_Execute_ReproducibleTimeout_Vulnerable(t *testing.T) {
-	module := NewHTTPRequestSmuggling("http://example.com")
+	module := newHTTPRequestSmuggling("http://example.com")
 	module.probeTimeout = 300 * time.Millisecond
 	// Baseline answers normally; both CL.TE probe repeats hang.
 	module.dial = smuggleDialMock(smuggleOKResponse, true, 2, -1)
@@ -167,7 +167,7 @@ func TestHTTPRequestSmuggling_Execute_ReproducibleTimeout_Vulnerable(t *testing.
 }
 
 func TestHTTPRequestSmuggling_Execute_SingleTimeout_Inconclusive(t *testing.T) {
-	module := NewHTTPRequestSmuggling("http://example.com")
+	module := newHTTPRequestSmuggling("http://example.com")
 	module.probeTimeout = 300 * time.Millisecond
 	// call 2 is the first CL.TE probe: it times out, the repeat responds.
 	module.dial = smuggleDialMock(smuggleOKResponse, false, 0, 2)
@@ -185,7 +185,7 @@ func TestHTTPRequestSmuggling_Execute_SingleTimeout_Inconclusive(t *testing.T) {
 }
 
 func TestHTTPRequestSmuggling_Execute_BaselineTimeout_Inconclusive(t *testing.T) {
-	module := NewHTTPRequestSmuggling("http://example.com")
+	module := newHTTPRequestSmuggling("http://example.com")
 	module.probeTimeout = 300 * time.Millisecond
 	module.dial = func(ctx context.Context, addr string, useTLS bool) (net.Conn, error) {
 		return &fakeSmuggleConn{timeoutReads: true}, nil
@@ -204,7 +204,7 @@ func TestHTTPRequestSmuggling_Execute_BaselineTimeout_Inconclusive(t *testing.T)
 }
 
 func TestHTTPRequestSmuggling_Execute_PartialProbeErrors_Inconclusive(t *testing.T) {
-	module := NewHTTPRequestSmuggling("http://example.com")
+	module := newHTTPRequestSmuggling("http://example.com")
 	module.probeTimeout = 300 * time.Millisecond
 	var calls int32
 	module.dial = func(ctx context.Context, addr string, useTLS bool) (net.Conn, error) {
@@ -230,7 +230,7 @@ func TestHTTPRequestSmuggling_Execute_PartialProbeErrors_Inconclusive(t *testing
 }
 
 func TestHTTPRequestSmuggling_Execute_CanceledContext(t *testing.T) {
-	module := NewHTTPRequestSmuggling("http://example.com")
+	module := newHTTPRequestSmuggling("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 

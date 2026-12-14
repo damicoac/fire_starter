@@ -7,20 +7,14 @@ import (
 	"time"
 )
 
-type RateLimitProbingResult = ProbeResult
-type RateLimitProbing struct {
+type rateLimitProbing struct {
 	BaseModule
-	Target  string
-	results []RateLimitProbingResult
+	results []ProbeResult
 }
 
-func NewRateLimitProbing(target string) *RateLimitProbing {
-	return &RateLimitProbing{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+func newRateLimitProbing(target string) *rateLimitProbing {
+	return &rateLimitProbing{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -46,12 +40,12 @@ type rateProbeSnapshot struct {
 	lastReq            *http.Request
 }
 
-func (m *RateLimitProbing) Execute(ctx context.Context) ([]RateLimitProbingResult, error) {
-	m.results = make([]RateLimitProbingResult, 0)
+func (m *rateLimitProbing) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 
 	baselineReq, err := http.NewRequestWithContext(ctx, "GET", m.Target, nil)
 	if err != nil {
-		m.results = append(m.results, RateLimitProbingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("Baseline request could not be built: %v", err)),
@@ -62,7 +56,7 @@ func (m *RateLimitProbing) Execute(ctx context.Context) ([]RateLimitProbingResul
 	baselineStatus := 0
 	baselineResp, err := m.Client.Do(baselineReq)
 	if err != nil {
-		m.results = append(m.results, RateLimitProbingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, fmt.Sprintf("Baseline request failed; rate-limit behavior cannot be attributed: %v", err)),
@@ -73,7 +67,7 @@ func (m *RateLimitProbing) Execute(ctx context.Context) ([]RateLimitProbingResul
 	baselineResp.Body.Close()
 
 	if baselineStatus == http.StatusUnauthorized || baselineStatus == http.StatusForbidden {
-		m.results = append(m.results, RateLimitProbingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, "Baseline endpoint is auth-gated (401/403), so unauthenticated rate-limit probing is inconclusive."),
@@ -108,35 +102,35 @@ func (m *RateLimitProbing) Execute(ctx context.Context) ([]RateLimitProbingResul
 	switch {
 	case burstSnapshot.gotAuthChallenge:
 		m.RecordPoC(burstSnapshot.lastReq, nil, "Auth challenge appeared during burst probing; unable to isolate pure rate-limit behavior.")
-		m.results = append(m.results, RateLimitProbingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, "Authentication controls appeared during probing, making rate-limit attribution inconclusive."),
 		})
 	case hasCorroboratedThrottle:
 		m.RecordPoC(burstSnapshot.lastReq, nil, "Corroborated throttling behavior detected across burst and recovery phases.")
-		m.results = append(m.results, RateLimitProbingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceConfirmed, true),
 			Detail: formatEvidenceDetail(EvidenceConfirmed, "Corroborated rate limiting observed via throttling indicators, burst degradation, and recovery-phase normalization."),
 		})
 	case burstSnapshot.requestsDone < rateLimitBurstRequests/2 || burstSuccessRate < 0.35:
 		m.RecordPoC(burstSnapshot.lastReq, nil, "Burst probing had unstable responses and did not provide reproducible throughput signals.")
-		m.results = append(m.results, RateLimitProbingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, "Burst phase was too unstable for reliable classification."),
 		})
 	case hasContradictorySignals:
 		m.RecordPoC(burstSnapshot.lastReq, nil, "Partial throttling indicators were observed without corroborated burst degradation.")
-		m.results = append(m.results, RateLimitProbingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceStrong, false),
 			Detail: formatEvidenceDetail(EvidenceStrong, "Partial throttling indicators were present, but supporting temporal/recovery signals were contradictory."),
 		})
 	case !hasMeaningfulThrottleSignal && !hasBurstDegradation && burstSuccessRate >= 0.8 && recoveryRate >= 0.8:
 		m.RecordPoC(burstSnapshot.lastReq, nil, "High request success remained stable across burst and recovery phases with no throttling evidence.")
-		m.results = append(m.results, RateLimitProbingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			// Absence of a rate limiter after a finite burst is an observation,
 			// not a confirmed vulnerability; report it as informational.
@@ -145,7 +139,7 @@ func (m *RateLimitProbing) Execute(ctx context.Context) ([]RateLimitProbingResul
 		})
 	default:
 		m.RecordPoC(burstSnapshot.lastReq, nil, "Rate-limit probe produced partial or mixed signals that could not be causally corroborated.")
-		m.results = append(m.results, RateLimitProbingResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceStrong, false),
 			Detail: formatEvidenceDetail(EvidenceStrong, "Burst/recovery phases produced mixed indicators, so result is inconclusive."),
@@ -155,7 +149,7 @@ func (m *RateLimitProbing) Execute(ctx context.Context) ([]RateLimitProbingResul
 	return m.results, nil
 }
 
-func (m *RateLimitProbing) runBurstPhase(ctx context.Context) (rateProbeSnapshot, bool, error) {
+func (m *rateLimitProbing) runBurstPhase(ctx context.Context) (rateProbeSnapshot, bool, error) {
 	snapshot := rateProbeSnapshot{}
 	indices := make([]int, rateLimitBurstRequests)
 	for i := range indices {
@@ -210,7 +204,7 @@ func (m *RateLimitProbing) runBurstPhase(ctx context.Context) (rateProbeSnapshot
 	return captured, true, nil
 }
 
-func (m *RateLimitProbing) runRecoveryPhase(ctx context.Context) rateProbeSnapshot {
+func (m *rateLimitProbing) runRecoveryPhase(ctx context.Context) rateProbeSnapshot {
 	snapshot := rateProbeSnapshot{}
 	for i := 0; i < rateLimitRecoveryRequests; i++ {
 		select {
@@ -254,5 +248,5 @@ func (m *RateLimitProbing) runRecoveryPhase(ctx context.Context) rateProbeSnapsh
 }
 
 func init() {
-	registerSimpleModule("rate_limit_probing", "RateLimitProbing", NewRateLimitProbing)
+	registerSimpleModule("rate_limit_probing", "RateLimitProbing", newRateLimitProbing)
 }

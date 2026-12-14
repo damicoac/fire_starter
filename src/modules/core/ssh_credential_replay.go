@@ -34,29 +34,29 @@ const (
 // SSHCredential is one username/password pair to replay.
 type SSHCredential = Credential
 
-// SSHCredentialReplay replays supplied credential pairs against SSH endpoints
+// sshCredentialReplay replays supplied credential pairs against SSH endpoints
 // (post-exploitation: the agent feeds targets from port-scanning results and
 // credentials harvested elsewhere). It records a full PoC with the host-key
 // fingerprint, username, and the captured `id` transcript on success.
-type SSHCredentialReplay struct {
+type sshCredentialReplay struct {
 	BaseModule
 	Targets     []string
 	Credentials []SSHCredential
 
-	results []SSHReplayResult
+	results []sshReplayResult
 }
 
-// SSHReplayResult is one entry of the module's result payload.
-type SSHReplayResult struct {
+// sshReplayResult is one entry of the module's result payload.
+type sshReplayResult struct {
 	Host     string `json:"host"`
 	Username string `json:"username"`
 	Status   string `json:"status"`
 	Detail   string `json:"detail"`
 }
 
-// NewSSHCredentialReplay creates the module with the default caps.
-func NewSSHCredentialReplay(targets []string, credentials []SSHCredential) *SSHCredentialReplay {
-	return &SSHCredentialReplay{
+// newSSHCredentialReplay creates the module with the default caps.
+func newSSHCredentialReplay(targets []string, credentials []SSHCredential) *sshCredentialReplay {
+	return &sshCredentialReplay{
 		BaseModule: BaseModule{
 			MaxThreads: maxSSHConcurrency,
 		},
@@ -66,17 +66,17 @@ func NewSSHCredentialReplay(targets []string, credentials []SSHCredential) *SSHC
 }
 
 // addRow appends a result row under the module lock.
-func (m *SSHCredentialReplay) addRow(host, username, status, detail string) {
+func (m *sshCredentialReplay) addRow(host, username, status, detail string) {
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
-	m.results = append(m.results, SSHReplayResult{Host: host, Username: username, Status: status, Detail: detail})
+	m.results = append(m.results, sshReplayResult{Host: host, Username: username, Status: status, Detail: detail})
 }
 
 // Execute dials each target with each credential pair, bounded by the caps:
 // at most maxSSHDials total dials, maxSSHConcurrency concurrent workers, and
 // maxSSHAuthFailPerHost authentication failures per host before the host is
 // skipped (lockout avoidance).
-func (m *SSHCredentialReplay) Execute(ctx context.Context) ([]SSHReplayResult, error) {
+func (m *sshCredentialReplay) Execute(ctx context.Context) ([]sshReplayResult, error) {
 	if len(m.Targets) == 0 {
 		return nil, fmt.Errorf("ssh_credential_replay: no targets supplied in the payload")
 	}
@@ -177,7 +177,7 @@ func fingerprintRecorder(fingerprint *string) ssh.HostKeyCallback {
 // dialHost performs one credential attempt against one host:port with a 10s
 // handshake timeout and a ctx-aware dial. On success it opens one session,
 // runs `id`, and records a full PoC with the transcript.
-func (m *SSHCredentialReplay) dialHost(ctx context.Context, hostPort string, cred SSHCredential) dialOutcome {
+func (m *sshCredentialReplay) dialHost(ctx context.Context, hostPort string, cred SSHCredential) dialOutcome {
 	out := dialOutcome{username: cred.Username, status: sshStatusFailed}
 
 	// Dial TCP explicitly so both the dial and the SSH handshake are bounded
@@ -319,7 +319,7 @@ func init() {
 
 		onLog(fmt.Sprintf("Starting ssh_credential_replay against %d target(s) with %d credential set(s) (max %d dials, %d concurrent, %d auth failures per host)", len(targets), len(credentials), maxSSHDials, maxSSHConcurrency, maxSSHAuthFailPerHost))
 
-		module := NewSSHCredentialReplay(targets, credentials)
+		module := newSSHCredentialReplay(targets, credentials)
 
 		return ModuleWrapper{
 			Module: module,

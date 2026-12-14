@@ -7,30 +7,23 @@ import (
 	"net/http"
 	"strings"
 	"sync/atomic"
-	"time"
 )
 
-type XMLExternalEntityInjectionXxeResult = ProbeResult
 
-// XMLExternalEntityInjectionXxe executes the xml_external_entity_injection_xxe security technique.
-type XMLExternalEntityInjectionXxe struct {
+// xmlExternalEntityInjectionXxe executes the xml_external_entity_injection_xxe security technique.
+type xmlExternalEntityInjectionXxe struct {
 	BaseModule
-	Target  string
-	results []XMLExternalEntityInjectionXxeResult
+	results []ProbeResult
 	OOB     *OOBManager
 
 	attemptedProbes int64
 	failedProbes    int64
 }
 
-// NewXMLExternalEntityInjectionXxe creates a new instance.
-func NewXMLExternalEntityInjectionXxe(target string) *XMLExternalEntityInjectionXxe {
-	return &XMLExternalEntityInjectionXxe{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+// newXMLExternalEntityInjectionXxe creates a new instance.
+func newXMLExternalEntityInjectionXxe(target string) *xmlExternalEntityInjectionXxe {
+	return &xmlExternalEntityInjectionXxe{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -59,9 +52,9 @@ func xxeBodyContainsMarker(body string) bool {
 		strings.Contains(body, "ami-id") // AWS metadata indicator
 }
 
-func (m *XMLExternalEntityInjectionXxe) Execute(ctx context.Context) ([]XMLExternalEntityInjectionXxeResult, error) {
+func (m *xmlExternalEntityInjectionXxe) Execute(ctx context.Context) ([]ProbeResult, error) {
 	m.Mu.Lock()
-	m.results = make([]XMLExternalEntityInjectionXxeResult, 0)
+	m.results = make([]ProbeResult, 0)
 	m.Mu.Unlock()
 
 	// Reset probe counters so repeated Execute calls never inherit a
@@ -101,7 +94,7 @@ func (m *XMLExternalEntityInjectionXxe) Execute(ctx context.Context) ([]XMLExter
 // appendInconclusiveIfAllProbesFailed emits an inconclusive summary row when
 // every dispatched payload request failed, so an unreachable target is never
 // reported as a clean scan.
-func (m *XMLExternalEntityInjectionXxe) appendInconclusiveIfAllProbesFailed() {
+func (m *xmlExternalEntityInjectionXxe) appendInconclusiveIfAllProbesFailed() {
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
 	if len(m.results) > 0 {
@@ -112,7 +105,7 @@ func (m *XMLExternalEntityInjectionXxe) appendInconclusiveIfAllProbesFailed() {
 		atomic.LoadInt64(&m.attemptedProbes), atomic.LoadInt64(&m.failedProbes))
 }
 
-func (m *XMLExternalEntityInjectionXxe) testPayload(ctx context.Context, payload string, oobID string) {
+func (m *xmlExternalEntityInjectionXxe) testPayload(ctx context.Context, payload string, oobID string) {
 	atomic.AddInt64(&m.attemptedProbes, 1)
 
 	req, err := http.NewRequestWithContext(ctx, "POST", m.Target, bytes.NewBuffer([]byte(payload)))
@@ -182,7 +175,7 @@ func (m *XMLExternalEntityInjectionXxe) testPayload(ctx context.Context, payload
 				summary := fmt.Sprintf("OOB interaction observed for XXE parameter entity (id: %s).", oobID)
 				detail := formatEvidenceDetail(EvidenceConfirmed, summary)
 				m.RecordFullPoC(detail, GenerateCurlCommand(req, nil), bodyStr, resp.StatusCode)
-				m.results = append(m.results, XMLExternalEntityInjectionXxeResult{
+				m.results = append(m.results, ProbeResult{
 					Target: m.Target,
 					Status: statusFromEvidence(EvidenceConfirmed, false),
 					Detail: detail,
@@ -200,7 +193,7 @@ func (m *XMLExternalEntityInjectionXxe) testPayload(ctx context.Context, payload
 		summary := "XXE vulnerability detected. Sensitive data retrieved."
 		detail := formatEvidenceDetail(EvidenceConfirmed, summary)
 		m.RecordFullPoC(detail, GenerateCurlCommand(req, nil), bodyStr, resp.StatusCode)
-		m.results = append(m.results, XMLExternalEntityInjectionXxeResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceConfirmed, false),
 			Detail: detail,
@@ -215,7 +208,7 @@ func init() {
 		target := PayloadString(payload, "url", "")
 		onLog(fmt.Sprintf("Starting XMLExternalEntityInjectionXxe on: %s", target))
 
-		tester := NewXMLExternalEntityInjectionXxe(target)
+		tester := newXMLExternalEntityInjectionXxe(target)
 
 		return ModuleWrapper{
 			Module: tester,

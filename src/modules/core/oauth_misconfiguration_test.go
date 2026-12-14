@@ -24,7 +24,7 @@ func TestOAuthMisconfiguration_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewOAuthMisconfiguration("http://example.com")
+	module := newOAuthMisconfiguration("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -47,7 +47,7 @@ func TestOAuthMisconfiguration_Execute(t *testing.T) {
 }
 
 func TestOAuthMisconfiguration_Execute_CanceledContext(t *testing.T) {
-	module := NewOAuthMisconfiguration("http://example.com")
+	module := newOAuthMisconfiguration("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -67,7 +67,7 @@ func TestOAuthMisconfiguration_Execute_NoVulnerability(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewOAuthMisconfiguration("http://example.com")
+	module := newOAuthMisconfiguration("http://example.com")
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	if len(res) > 0 {
@@ -84,7 +84,7 @@ func TestOAuthMisconfiguration_Execute_InconclusiveWhenAllProbesFail(t *testing.
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewOAuthMisconfiguration("http://example.com")
+	module := newOAuthMisconfiguration("http://example.com")
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	if len(res) == 0 {
@@ -115,7 +115,7 @@ func TestOAuthMisconfiguration_Execute_LoginRedirectNotCSRFExposure(t *testing.T
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewOAuthMisconfiguration("http://example.com")
+	module := newOAuthMisconfiguration("http://example.com")
 	ctx := context.Background()
 	res, err := module.Execute(ctx)
 	if err != nil {
@@ -154,7 +154,7 @@ func TestOAuthMisconfiguration_Execute_NoFalsePositiveOnSuffixHost(t *testing.T)
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewOAuthMisconfiguration("http://example.com")
+	module := newOAuthMisconfiguration("http://example.com")
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	for _, r := range res {
@@ -182,7 +182,7 @@ func TestOAuthMisconfiguration_Execute_NoFalsePositiveOnReflectedErrorPage(t *te
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewOAuthMisconfiguration("http://example.com")
+	module := newOAuthMisconfiguration("http://example.com")
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	for _, r := range res {
@@ -207,7 +207,7 @@ func TestOAuthMisconfiguration_Execute_DetectsMetaRefreshClientSideRedirect(t *t
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewOAuthMisconfiguration("http://example.com")
+	module := newOAuthMisconfiguration("http://example.com")
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	found := false
@@ -240,7 +240,7 @@ func TestOAuthMisconfiguration_Execute_LocationXSSReflectionIsInformational(t *t
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewOAuthMisconfiguration("http://example.com")
+	module := newOAuthMisconfiguration("http://example.com")
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	foundInformational := false
@@ -276,7 +276,7 @@ func TestOAuthMisconfiguration_Execute_AnchorHrefOnlyIsInconclusive(t *testing.T
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewOAuthMisconfiguration("http://example.com")
+	module := newOAuthMisconfiguration("http://example.com")
 	ctx := context.Background()
 	res, _ := module.Execute(ctx)
 	foundInconclusive := false

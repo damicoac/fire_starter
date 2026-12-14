@@ -8,14 +8,11 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 )
 
-type BusinessLogicBypassResult = ProbeResult
-type BusinessLogicBypass struct {
+type businessLogicBypass struct {
 	BaseModule
-	Target  string
-	results []BusinessLogicBypassResult
+	results []ProbeResult
 
 	// probe counters; guarded by Mu, read only after all workers finish.
 	testedCount int
@@ -23,13 +20,9 @@ type BusinessLogicBypass struct {
 	probeErrors int
 }
 
-func NewBusinessLogicBypass(target string) *BusinessLogicBypass {
-	return &BusinessLogicBypass{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+func newBusinessLogicBypass(target string) *businessLogicBypass {
+	return &businessLogicBypass{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -125,8 +118,8 @@ type blbTamperProbe struct {
 // contributes its query parameters; a POST form on any fetched page whose
 // action matches contributes its observed fields. Page fetches are bounded
 // and matching pages are fetched first.
-func (m *BusinessLogicBypass) discoverCandidates(ctx context.Context) []blbCandidate {
-	crawler := NewWebCrawler(m.Target, nil, blbCrawlDepth)
+func (m *businessLogicBypass) discoverCandidates(ctx context.Context) []blbCandidate {
+	crawler := newWebCrawler(m.Target, nil, blbCrawlDepth)
 	crawler.MaxThreads = m.MaxThreads
 	crawler.SetCookies(m.GetCookies())
 	urls, err := crawler.Crawl(ctx)
@@ -226,7 +219,7 @@ func (m *BusinessLogicBypass) discoverCandidates(ctx context.Context) []blbCandi
 // Parameters carried in the query string are tampered in the URL; form
 // fields are tampered in the application/x-www-form-urlencoded body, with
 // every other observed field passed through unchanged.
-func (m *BusinessLogicBypass) tamperProbes(c blbCandidate) []blbTamperProbe {
+func (m *businessLogicBypass) tamperProbes(c blbCandidate) []blbTamperProbe {
 	parsed, err := url.Parse(c.target)
 	if err != nil {
 		return nil
@@ -291,8 +284,8 @@ func blbBodyForm(fields map[string]string) url.Values {
 	return form
 }
 
-func (m *BusinessLogicBypass) Execute(ctx context.Context) ([]BusinessLogicBypassResult, error) {
-	m.results = make([]BusinessLogicBypassResult, 0)
+func (m *businessLogicBypass) Execute(ctx context.Context) ([]ProbeResult, error) {
+	m.results = make([]ProbeResult, 0)
 	m.testedCount = 0
 	m.deniedCount = 0
 	m.probeErrors = 0
@@ -307,7 +300,7 @@ func (m *BusinessLogicBypass) Execute(ctx context.Context) ([]BusinessLogicBypas
 
 	if len(m.results) == 0 {
 		if len(candidates) == 0 {
-			m.results = append(m.results, BusinessLogicBypassResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: statusFromEvidence(EvidenceWeak, false),
 				Detail: formatEvidenceDetail(EvidenceWeak,
@@ -324,7 +317,7 @@ func (m *BusinessLogicBypass) Execute(ctx context.Context) ([]BusinessLogicBypas
 			default:
 				detail = "No business-logic bypass confirmed on the tested endpoints."
 			}
-			m.results = append(m.results, BusinessLogicBypassResult{
+			m.results = append(m.results, ProbeResult{
 				Target: m.Target,
 				Status: statusFromEvidence(EvidenceWeak, allDenied),
 				Detail: formatEvidenceDetail(EvidenceWeak, detail),
@@ -338,7 +331,7 @@ func (m *BusinessLogicBypass) Execute(ctx context.Context) ([]BusinessLogicBypas
 // prerequisite control POST (the differential baseline), then the direct
 // empty POST, then the observed-parameter tamper matrix. The first
 // confirmed probe wins; later probes on the same endpoint are skipped.
-func (m *BusinessLogicBypass) testCandidate(ctx context.Context, c blbCandidate) {
+func (m *businessLogicBypass) testCandidate(ctx context.Context, c blbCandidate) {
 	// Control: the same POST with an invalidated prerequisite field. Using
 	// the same method keeps the differential like-for-like (a GET would
 	// exercise a different handler path), and the invalidated field makes
@@ -370,7 +363,7 @@ func (m *BusinessLogicBypass) testCandidate(ctx context.Context, c blbCandidate)
 // probeResponse issues the control POST and returns its response body. Only
 // transport-level failures abort the candidate; every HTTP status is a
 // usable baseline.
-func (m *BusinessLogicBypass) probeResponse(ctx context.Context, postURL string, form url.Values) ([]byte, bool) {
+func (m *businessLogicBypass) probeResponse(ctx context.Context, postURL string, form url.Values) ([]byte, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, postURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, false
@@ -399,7 +392,7 @@ func (m *BusinessLogicBypass) probeResponse(ctx context.Context, postURL string,
 // differential actually distinguishes from the control POST's response, so
 // marketing copy or static success text is never misread as a completed
 // step. It reports whether the probe produced a confirmed finding.
-func (m *BusinessLogicBypass) judgeProbe(ctx context.Context, postURL string, form url.Values, controlBody []byte, detail string) bool {
+func (m *businessLogicBypass) judgeProbe(ctx context.Context, postURL string, form url.Values, controlBody []byte, detail string) bool {
 	m.Mu.Lock()
 	m.testedCount++
 	m.Mu.Unlock()
@@ -468,7 +461,7 @@ func (m *BusinessLogicBypass) judgeProbe(ctx context.Context, postURL string, fo
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
 	m.RecordPoC(req, nil, fmt.Sprintf("Potential Business Logic Bypass at: %s", postURL))
-	m.results = append(m.results, BusinessLogicBypassResult{
+	m.results = append(m.results, ProbeResult{
 		Target: m.Target,
 		Status: statusFromEvidence(tier, false),
 		Detail: formatEvidenceDetail(tier, detail),
@@ -477,5 +470,5 @@ func (m *BusinessLogicBypass) judgeProbe(ctx context.Context, postURL string, fo
 }
 
 func init() {
-	registerSimpleModule("business_logic_bypass", "BusinessLogicBypass", NewBusinessLogicBypass)
+	registerSimpleModule("business_logic_bypass", "BusinessLogicBypass", newBusinessLogicBypass)
 }

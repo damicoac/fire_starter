@@ -12,9 +12,9 @@ import (
 	"time"
 )
 
-func newTestSubdomainAnalysis(t *testing.T) *SubdomainAnalysis {
+func newTestSubdomainAnalysis(t *testing.T) *subdomainAnalysis {
 	t.Helper()
-	m := NewSubdomainAnalysis("http://example.com:8080/app")
+	m := newSubdomainAnalysis("http://example.com:8080/app")
 	if m.Target != "example.com" {
 		t.Fatalf("expected port/path stripped from target, got %q", m.Target)
 	}
@@ -185,7 +185,7 @@ func TestSubdomainAnalysis_Execute_NXDOMAINNotRetried(t *testing.T) {
 }
 
 func TestSubdomainAnalysis_Execute_CanceledContext(t *testing.T) {
-	m := NewSubdomainAnalysis("http://example.com")
+	m := newSubdomainAnalysis("http://example.com")
 	m.SetResolver(func(host string) ([]string, error) {
 		// Definitive NXDOMAIN: no wildcard row, no summary row on cancel.
 		return nil, nxdomain(host)
@@ -233,7 +233,7 @@ func TestSubdomainAnalysis_Execute_AllLookupsFailed(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSubdomainAnalysis("http://example.com")
+	module := newSubdomainAnalysis("http://example.com")
 	module.SetResolver(func(host string) ([]string, error) {
 		return nil, nxdomain(host)
 	})
@@ -259,12 +259,12 @@ func TestSubdomainAnalysis_Execute_AllLookupsFailed(t *testing.T) {
 func TestSubdomainAnalysis_StripsPortAndPathFromTarget(t *testing.T) {
 	// Scheme, port, and path must be stripped so DNS lookups probe the bare
 	// hostname; "example.com:8443/admin" is not a resolvable DNS name.
-	module := NewSubdomainAnalysis("http://example.com:8443/admin")
+	module := newSubdomainAnalysis("http://example.com:8443/admin")
 	if module.Target != "example.com" {
 		t.Fatalf("expected target normalized to bare hostname, got %q", module.Target)
 	}
 
-	module = NewSubdomainAnalysis("example.com")
+	module = newSubdomainAnalysis("example.com")
 	if module.Target != "example.com" {
 		t.Fatalf("expected bare hostname preserved, got %q", module.Target)
 	}
@@ -283,7 +283,7 @@ func TestSubdomainAnalysis_Execute_VulnerableTakeover(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSubdomainAnalysis("http://example.com")
+	module := newSubdomainAnalysis("http://example.com")
 	module.SetResolver(func(host string) ([]string, error) {
 		// The takeover candidate resolves (its provider answers DNS); the
 		// takeover condition is the served error marker, not NXDOMAIN.
@@ -305,7 +305,7 @@ func TestSubdomainAnalysis_Execute_VulnerableTakeover(t *testing.T) {
 		t.Fatalf("Execute failed: %v", err)
 	}
 
-	var vulnerable []SubdomainAnalysisResult
+	var vulnerable []ProbeResult
 	for _, r := range results {
 		if r.Status == "vulnerable" {
 			vulnerable = append(vulnerable, r)
@@ -320,7 +320,7 @@ func TestSubdomainAnalysis_Execute_VulnerableTakeover(t *testing.T) {
 }
 
 func TestSubdomainAnalysis__Execute_InvalidURL(t *testing.T) {
-	module := NewSubdomainAnalysis("http://invalid-url-:foo")
+	module := newSubdomainAnalysis("http://invalid-url-:foo")
 	module.SetResolver(func(host string) ([]string, error) {
 		return nil, errors.New("no dns in test")
 	})
@@ -349,7 +349,7 @@ func TestSubdomainAnalysis__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewSubdomainAnalysis("http://example.com")
+	module := newSubdomainAnalysis("http://example.com")
 	module.SetResolver(func(host string) ([]string, error) {
 		if host == "admin.example.com" {
 			return []string{"93.184.216.34"}, nil

@@ -6,26 +6,19 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"time"
 )
 
-type ErrorMessageAnalysisResult = ProbeResult
 
-// ErrorMessageAnalysis executes the error_message_analysis security technique.
-type ErrorMessageAnalysis struct {
+// errorMessageAnalysis executes the error_message_analysis security technique.
+type errorMessageAnalysis struct {
 	BaseModule
-	Target  string
-	results []ErrorMessageAnalysisResult
+	results []ProbeResult
 }
 
-// NewErrorMessageAnalysis creates a new instance of ErrorMessageAnalysis.
-func NewErrorMessageAnalysis(target string) *ErrorMessageAnalysis {
-	return &ErrorMessageAnalysis{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+// newErrorMessageAnalysis creates a new instance of errorMessageAnalysis.
+func newErrorMessageAnalysis(target string) *errorMessageAnalysis {
+	return &errorMessageAnalysis{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -41,9 +34,9 @@ var errorSignatures = map[string]string{
 	"ColdFusion Error": "ColdFusion.sql.exception",
 }
 
-func (m *ErrorMessageAnalysis) Execute(ctx context.Context) ([]ErrorMessageAnalysisResult, error) {
+func (m *errorMessageAnalysis) Execute(ctx context.Context) ([]ProbeResult, error) {
 	m.Mu.Lock()
-	m.results = make([]ErrorMessageAnalysisResult, 0)
+	m.results = make([]ProbeResult, 0)
 	m.Mu.Unlock()
 
 	// Baseline fetch: signatures already present on the normal page are not
@@ -52,7 +45,7 @@ func (m *ErrorMessageAnalysis) Execute(ctx context.Context) ([]ErrorMessageAnaly
 	baselineBody := string(baselineBodyBytes)
 	if !baselineOK {
 		m.Mu.Lock()
-		m.results = append(m.results, ErrorMessageAnalysisResult{
+		m.results = append(m.results, ProbeResult{
 			Target: m.Target,
 			Status: statusFromEvidence(EvidenceWeak, false),
 			Detail: formatEvidenceDetail(EvidenceWeak, "Baseline request failed (transport or read error)"),
@@ -126,7 +119,7 @@ func (m *ErrorMessageAnalysis) Execute(ctx context.Context) ([]ErrorMessageAnaly
 						}
 						seenSignatures[sigName] = true
 						detail := fmt.Sprintf("Leaked %s on %s (HTTP %d)", sigName, targetURL, status)
-						m.results = append(m.results, ErrorMessageAnalysisResult{
+						m.results = append(m.results, ProbeResult{
 							Target: m.Target,
 							Status: statusFromEvidence(EvidenceConfirmed, false),
 							Detail: formatEvidenceDetail(EvidenceConfirmed, detail),
@@ -159,21 +152,6 @@ func (m *ErrorMessageAnalysis) Execute(ctx context.Context) ([]ErrorMessageAnaly
 	}
 }
 
-// noteInconclusive appends a deduplicated inconclusive row. Callers must hold m.Mu.
-func (m *ErrorMessageAnalysis) noteInconclusive(detail string) {
-	wrapped := formatEvidenceDetail(EvidenceWeak, detail)
-	for _, r := range m.results {
-		if r.Status == "inconclusive" && r.Detail == wrapped {
-			return
-		}
-	}
-	m.results = append(m.results, ErrorMessageAnalysisResult{
-		Target: m.Target,
-		Status: statusFromEvidence(EvidenceWeak, false),
-		Detail: wrapped,
-	})
-}
-
 func init() {
-	registerSimpleModule("error_message_analysis", "ErrorMessageAnalysis", NewErrorMessageAnalysis)
+	registerSimpleModule("error_message_analysis", "ErrorMessageAnalysis", newErrorMessageAnalysis)
 }

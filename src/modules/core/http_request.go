@@ -10,31 +10,30 @@ import (
 	"time"
 )
 
-type HTTPRequestModule struct {
+type httpRequestModule struct {
 	BaseModule
-	Target  string
 	Method  string
 	Body    string
 	Headers map[string]string
 	log     func(string)
 }
 
-func NewHTTPRequestModule(target, method, body string, headers map[string]string) *HTTPRequestModule {
+func newHTTPRequestModule(target, method, body string, headers map[string]string) *httpRequestModule {
 	if method == "" {
 		method = "GET"
 	}
-	return &HTTPRequestModule{
-		Target:  EnsureHTTPPrefix(target),
+	return &httpRequestModule{
 		Method:  strings.ToUpper(method),
 		Body:    body,
 		Headers: headers,
 		BaseModule: BaseModule{
 			Client: NewHTTPClient(15 * time.Second),
+			Target: EnsureHTTPPrefix(target),
 		},
 	}
 }
 
-func (m *HTTPRequestModule) Execute(ctx context.Context) (map[string]any, error) {
+func (m *httpRequestModule) Execute(ctx context.Context) (map[string]any, error) {
 	var reqBody io.Reader
 	if m.Body != "" {
 		reqBody = bytes.NewBufferString(m.Body)
@@ -115,7 +114,7 @@ func init() {
 
 		onLog(fmt.Sprintf("Starting HTTPRequest on: %s %s", method, target))
 
-		tester := NewHTTPRequestModule(target, method, body, headers)
+		tester := newHTTPRequestModule(target, method, body, headers)
 		tester.log = onLog
 
 		return ModuleWrapper{

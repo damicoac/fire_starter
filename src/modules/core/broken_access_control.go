@@ -7,22 +7,21 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 )
 
-// BrokenAccessControlResult holds one row of the broken_access_control module
+// brokenAccessControlResult holds one row of the broken_access_control module
 // execution. Mode names the access-control surface that produced the row:
 // "path" (object IDs in the URL path, ex-BOLA), "param" (object IDs in query
 // parameters, ex-IDOR) or "function" (administrative endpoints, ex-BFLA);
 // summary rows use "none".
-type BrokenAccessControlResult struct {
+type brokenAccessControlResult struct {
 	Mode   string `json:"mode"`
 	Target string `json:"target"`
 	Status string `json:"status"`
 	Detail string `json:"detail,omitempty"`
 }
 
-// BrokenAccessControl executes the broken_access_control security technique.
+// brokenAccessControl executes the broken_access_control security technique.
 // It runs three modes over the shared authz* gates and the shared
 // length-differential judge, in a fixed order, and stops at the first mode
 // that produces findings:
@@ -43,10 +42,9 @@ type BrokenAccessControlResult struct {
 //
 // When every applicable mode completes without confirming anything, the run
 // emits exactly one inconclusive summary row instead of staying silent.
-type BrokenAccessControl struct {
+type brokenAccessControl struct {
 	BaseModule
-	Target  string
-	results []BrokenAccessControlResult
+	results []brokenAccessControlResult
 
 	// probe counters of the mode in flight; guarded by Mu, read only after
 	// all workers finish.
@@ -55,14 +53,10 @@ type BrokenAccessControl struct {
 	probeErrors  int
 }
 
-// NewBrokenAccessControl creates a new instance.
-func NewBrokenAccessControl(target string) *BrokenAccessControl {
-	return &BrokenAccessControl{
-		BaseModule: BaseModule{
-			Client:     NewHTTPClient(10 * time.Second),
-			MaxThreads: 5,
-		},
-		Target: EnsureHTTPPrefix(target),
+// newBrokenAccessControl creates a new instance.
+func newBrokenAccessControl(target string) *brokenAccessControl {
+	return &brokenAccessControl{
+		BaseModule: newProbeBase(5, target),
 	}
 }
 
@@ -206,8 +200,8 @@ var idorValidationNoise = []string{
 	"invalid id", "record not found", "not found", "does not exist", "no such",
 }
 
-func (m *BrokenAccessControl) Execute(ctx context.Context) ([]BrokenAccessControlResult, error) {
-	m.results = make([]BrokenAccessControlResult, 0, 8)
+func (m *brokenAccessControl) Execute(ctx context.Context) ([]brokenAccessControlResult, error) {
+	m.results = make([]brokenAccessControlResult, 0, 8)
 
 	notes := make([]string, 0, 3)
 
@@ -251,7 +245,7 @@ func (m *BrokenAccessControl) Execute(ctx context.Context) ([]BrokenAccessContro
 	// Every applicable mode ran without confirming anything: emit exactly
 	// one inconclusive summary row instead of staying silent.
 	detail := "Probing completed with no broken-access-control finding (" + strings.Join(notes, "; ") + "); no out-of-bounds object access or exposed administrative function was confirmed."
-	m.results = append(m.results, BrokenAccessControlResult{
+	m.results = append(m.results, brokenAccessControlResult{
 		Mode:   "none",
 		Target: m.Target,
 		Status: statusFromEvidence(EvidenceWeak, false),
@@ -278,7 +272,7 @@ func hasIDShapedQueryKey(u *url.URL) bool {
 // and the probes themselves send no cookies, so the baseline must not be
 // session-aware either (an authenticated baseline would skew every
 // differential against the anonymous probes).
-func (m *BrokenAccessControl) getBaselineBody(ctx context.Context, u *url.URL) (string, error) {
+func (m *brokenAccessControl) getBaselineBody(ctx context.Context, u *url.URL) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {
 		return "", err
@@ -299,7 +293,7 @@ func (m *BrokenAccessControl) getBaselineBody(ctx context.Context, u *url.URL) (
 // mutate ID-shaped query parameters, gate the response, and require the normalized-body
 // differential to reproduce with a different mutated value. It appends any
 // findings to m.results and returns a summary note when nothing confirmed.
-func (m *BrokenAccessControl) runParamMode(ctx context.Context, u *url.URL) (string, error) {
+func (m *brokenAccessControl) runParamMode(ctx context.Context, u *url.URL) (string, error) {
 	m.testedCount, m.successCount, m.probeErrors = 0, 0, 0
 
 	baselineBody, err := m.getBaselineBody(ctx, u)
@@ -323,7 +317,7 @@ func (m *BrokenAccessControl) runParamMode(ctx context.Context, u *url.URL) (str
 	return fmt.Sprintf("param mode: %d probes, %d returned HTTP 200, %d transport errors; no out-of-bounds object access was confirmed", m.testedCount, m.successCount, m.probeErrors), nil
 }
 
-func (m *BrokenAccessControl) testParamPayload(ctx context.Context, u *url.URL, payload string, baselineNorm string) {
+func (m *brokenAccessControl) testParamPayload(ctx context.Context, u *url.URL, payload string, baselineNorm string) {
 	m.Mu.Lock()
 	m.testedCount++
 	m.Mu.Unlock()
@@ -423,7 +417,7 @@ func (m *BrokenAccessControl) testParamPayload(ctx context.Context, u *url.URL, 
 
 	m.Mu.Lock()
 	m.RecordPoC(req, nil, "Potential IDOR found. Reached object with ID "+payload+" at "+testURL.String())
-	m.results = append(m.results, BrokenAccessControlResult{
+	m.results = append(m.results, brokenAccessControlResult{
 		Mode:   "param",
 		Target: m.Target,
 		Status: "vulnerable",
@@ -435,7 +429,7 @@ func (m *BrokenAccessControl) testParamPayload(ctx context.Context, u *url.URL, 
 // paramDifferentialReproduced re-issues the probe with a different mutated ID
 // value and reports whether the normalized-body differential against the
 // baseline reproduces (and the response passes the same gates).
-func (m *BrokenAccessControl) paramDifferentialReproduced(ctx context.Context, u *url.URL, confirmPayload, baselineNorm string) bool {
+func (m *brokenAccessControl) paramDifferentialReproduced(ctx context.Context, u *url.URL, confirmPayload, baselineNorm string) bool {
 	query := u.Query()
 	for _, key := range idorIDKeys {
 		if _, ok := query[key]; ok {
@@ -472,7 +466,7 @@ func (m *BrokenAccessControl) paramDifferentialReproduced(ctx context.Context, u
 // runFunctionMode ports the former BFLA technique: probe adminPaths against a nonexistent-path baseline and require
 // the finding condition to reproduce on a second request. It appends any
 // findings to m.results and returns a summary note when nothing confirmed.
-func (m *BrokenAccessControl) runFunctionMode(ctx context.Context) (string, error) {
+func (m *brokenAccessControl) runFunctionMode(ctx context.Context) (string, error) {
 	m.testedCount, m.successCount, m.probeErrors = 0, 0, 0
 
 	baselineLen, err := m.getFunctionBaselineLength(ctx)
@@ -499,7 +493,7 @@ func (m *BrokenAccessControl) runFunctionMode(ctx context.Context) (string, erro
 	return fmt.Sprintf("function mode: %d paths probed, %d returned HTTP 200, %d transport errors; no exposed administrative function was confirmed", m.testedCount, m.successCount, m.probeErrors), nil
 }
 
-func (m *BrokenAccessControl) getFunctionBaselineLength(ctx context.Context) (int, error) {
+func (m *brokenAccessControl) getFunctionBaselineLength(ctx context.Context) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", m.Target+"/nonexistent_admin_path_12345", nil)
 	if err != nil {
 		return 0, err
@@ -516,7 +510,7 @@ func (m *BrokenAccessControl) getFunctionBaselineLength(ctx context.Context) (in
 	return len(body), nil
 }
 
-func (m *BrokenAccessControl) testFunctionPath(ctx context.Context, path string, baselineLen int) {
+func (m *brokenAccessControl) testFunctionPath(ctx context.Context, path string, baselineLen int) {
 	m.Mu.Lock()
 	m.testedCount++
 	m.Mu.Unlock()
@@ -564,7 +558,7 @@ func (m *BrokenAccessControl) testFunctionPath(ctx context.Context, path string,
 	}
 	m.Mu.Lock()
 	m.RecordPoC(req, nil, "Unauthenticated access to administrative endpoint: "+testURL)
-	m.results = append(m.results, BrokenAccessControlResult{
+	m.results = append(m.results, brokenAccessControlResult{
 		Mode:   "function",
 		Target: m.Target,
 		Status: "vulnerable",
@@ -576,7 +570,7 @@ func (m *BrokenAccessControl) testFunctionPath(ctx context.Context, path string,
 // functionCandidate evaluates one probe response against the function-mode
 // finding gates: HTTP 200, no login wall, no error envelope, admin content
 // on gated slugs, and a significant length differential versus the baseline.
-func (m *BrokenAccessControl) functionCandidate(bodyBytes []byte, path string, baselineLen int) bool {
+func (m *brokenAccessControl) functionCandidate(bodyBytes []byte, path string, baselineLen int) bool {
 	bodyLower := strings.ToLower(string(bodyBytes))
 	if authzLoginWallDetected(bodyLower) || authzErrorEnvelope(bodyLower) {
 		return false
@@ -592,7 +586,7 @@ func (m *BrokenAccessControl) functionCandidate(bodyBytes []byte, path string, b
 
 // functionReproduces re-issues the probe request and requires the full
 // finding condition to hold again.
-func (m *BrokenAccessControl) functionReproduces(ctx context.Context, path string, baselineLen int) bool {
+func (m *brokenAccessControl) functionReproduces(ctx context.Context, path string, baselineLen int) bool {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.Target+path, nil)
 	if err != nil {
 		return false
@@ -614,7 +608,7 @@ func (m *BrokenAccessControl) functionReproduces(ctx context.Context, path strin
 // require the length differential to reproduce on a second sentinel. It
 // appends any findings to m.results and returns a summary note when nothing
 // confirmed.
-func (m *BrokenAccessControl) runPathMode(ctx context.Context) (string, error) {
+func (m *brokenAccessControl) runPathMode(ctx context.Context) (string, error) {
 	m.testedCount, m.successCount, m.probeErrors = 0, 0, 0
 
 	// Probe surface: when the target path ends in a numeric/ID-shaped
@@ -734,7 +728,7 @@ func sentinelIDsAround(observed string) []string {
 // getPathBaselineLength fetches the sentinel URL and reports its body length.
 // A 200 on the sentinel means the ID resolved to a real object and no
 // reliable baseline can be established from it.
-func (m *BrokenAccessControl) getPathBaselineLength(ctx context.Context, baselineURL string) (int, error) {
+func (m *brokenAccessControl) getPathBaselineLength(ctx context.Context, baselineURL string) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", baselineURL, nil)
 	if err != nil {
 		return 0, err
@@ -754,7 +748,7 @@ func (m *BrokenAccessControl) getPathBaselineLength(ctx context.Context, baselin
 	return len(body), nil
 }
 
-func (m *BrokenAccessControl) testPathID(ctx context.Context, probeURLFor, confirmIDFor func(string) string, id string, baselineLen int) {
+func (m *brokenAccessControl) testPathID(ctx context.Context, probeURLFor, confirmIDFor func(string) string, id string, baselineLen int) {
 	m.Mu.Lock()
 	m.testedCount++
 	m.Mu.Unlock()
@@ -813,7 +807,7 @@ func (m *BrokenAccessControl) testPathID(ctx context.Context, probeURLFor, confi
 	}
 	m.Mu.Lock()
 	m.RecordPoC(req, nil, "Unauthorized access to object at: "+testURL)
-	m.results = append(m.results, BrokenAccessControlResult{
+	m.results = append(m.results, brokenAccessControlResult{
 		Mode:   "path",
 		Target: m.Target,
 		Status: "vulnerable",
@@ -825,7 +819,7 @@ func (m *BrokenAccessControl) testPathID(ctx context.Context, probeURLFor, confi
 // pathDifferentialReproduced re-issues the probe against a different sentinel
 // object ID and reports whether the length differential against the baseline
 // reproduces on a gated 200 response.
-func (m *BrokenAccessControl) pathDifferentialReproduced(ctx context.Context, probeURLFor func(string) string, confirmID string, baselineLen int) bool {
+func (m *brokenAccessControl) pathDifferentialReproduced(ctx context.Context, probeURLFor func(string) string, confirmID string, baselineLen int) bool {
 	req, err := http.NewRequestWithContext(ctx, "GET", probeURLFor(confirmID), nil)
 	if err != nil {
 		return false
@@ -850,5 +844,5 @@ func (m *BrokenAccessControl) pathDifferentialReproduced(ctx context.Context, pr
 }
 
 func init() {
-	registerSimpleModule("broken_access_control", "BrokenAccessControl", NewBrokenAccessControl)
+	registerSimpleModule("broken_access_control", "BrokenAccessControl", newBrokenAccessControl)
 }

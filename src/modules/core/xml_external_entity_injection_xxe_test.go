@@ -25,7 +25,7 @@ func TestXMLExternalEntityInjectionXxe_Execute(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewXMLExternalEntityInjectionXxe("http://example.com")
+	module := newXMLExternalEntityInjectionXxe("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -60,7 +60,7 @@ func TestXMLExternalEntityInjectionXxe_MarkerDetection(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewXMLExternalEntityInjectionXxe("http://example.com")
+	module := newXMLExternalEntityInjectionXxe("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -91,7 +91,7 @@ func TestXMLExternalEntityInjectionXxe_MarkerInBaselineNotVulnerable(t *testing.
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewXMLExternalEntityInjectionXxe("http://example.com")
+	module := newXMLExternalEntityInjectionXxe("http://example.com")
 
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
@@ -107,7 +107,7 @@ func TestXMLExternalEntityInjectionXxe_MarkerInBaselineNotVulnerable(t *testing.
 }
 
 func TestXMLExternalEntityInjectionXxe__Execute_CanceledContext(t *testing.T) {
-	module := NewXMLExternalEntityInjectionXxe("http://example.com")
+	module := newXMLExternalEntityInjectionXxe("http://example.com")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
@@ -115,7 +115,7 @@ func TestXMLExternalEntityInjectionXxe__Execute_CanceledContext(t *testing.T) {
 }
 
 func TestXMLExternalEntityInjectionXxe__Execute_InvalidURL(t *testing.T) {
-	module := NewXMLExternalEntityInjectionXxe("http://invalid-url-:foo")
+	module := newXMLExternalEntityInjectionXxe("http://invalid-url-:foo")
 	ctx := context.Background()
 	_, _ = module.Execute(ctx)
 }
@@ -133,7 +133,7 @@ func TestXMLExternalEntityInjectionXxe__Execute_HTTPError(t *testing.T) {
 	cleanup := SetMockTransport(mockTransport)
 	defer cleanup()
 
-	module := NewXMLExternalEntityInjectionXxe("http://example.com")
+	module := newXMLExternalEntityInjectionXxe("http://example.com")
 	ctx := context.Background()
 	result, err := module.Execute(ctx)
 	if err != nil {
@@ -177,7 +177,7 @@ func TestXMLExternalEntityInjectionXxe_OOBInteraction(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	module := NewXMLExternalEntityInjectionXxe(ts.URL)
+	module := newXMLExternalEntityInjectionXxe(ts.URL)
 	module.SetThreads(1)
 	module.OOB = oob
 	// Release keep-alive connections before ts.Close so the server is not

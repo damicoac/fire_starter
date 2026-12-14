@@ -12,7 +12,7 @@ import (
 // runUserEnumeration builds the registered user_enumeration module through
 // the factory exactly the way the real executor does and returns its rows
 // and recorded PoCs.
-func runUserEnumeration(t *testing.T, payload map[string]any) ([]UserEnumerationResult, []ProofOfConcept) {
+func runUserEnumeration(t *testing.T, payload map[string]any) ([]userEnumerationResult, []ProofOfConcept) {
 	t.Helper()
 	factory, ok := GetModuleFactory("user_enumeration")
 	if !ok {
@@ -26,7 +26,7 @@ func runUserEnumeration(t *testing.T, payload map[string]any) ([]UserEnumeration
 	if err != nil {
 		t.Fatalf("Execute(user_enumeration) failed: %v", err)
 	}
-	rows, ok := result.([]UserEnumerationResult)
+	rows, ok := result.([]userEnumerationResult)
 	if !ok {
 		t.Fatalf("unexpected result type %T", result)
 	}
@@ -37,7 +37,7 @@ func runUserEnumeration(t *testing.T, payload map[string]any) ([]UserEnumeration
 	return rows, pocs
 }
 
-func findUserEnumerationRow(rows []UserEnumerationResult, username string) *UserEnumerationResult {
+func findUserEnumerationRow(rows []userEnumerationResult, username string) *userEnumerationResult {
 	for i := range rows {
 		if rows[i].Username == username {
 			return &rows[i]
