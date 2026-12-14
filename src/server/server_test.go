@@ -1353,36 +1353,6 @@ func TestServerShutdownEndpoint(t *testing.T) {
 			t.Fatal("shutdownRequest unexpectedly configured")
 		}
 	})
-
-	t.Run("401 without bearer when token set", func(t *testing.T) {
-		t.Chdir(t.TempDir())
-		srv, err := New(WithRunner(&fakeRunner{}), WithToken("sekrit"), WithShutdownRequest(func() {}))
-		if err != nil {
-			t.Fatalf("New: %v", err)
-		}
-		ts := httptest.NewServer(srv.Handler())
-		t.Cleanup(ts.Close)
-
-		resp, err := http.Post(ts.URL+"/api/v1/server/shutdown", "application/json", nil)
-		if err != nil {
-			t.Fatalf("POST shutdown: %v", err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("status = %d, want 401", resp.StatusCode)
-		}
-
-		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/server/shutdown", nil)
-		req.Header.Set("Authorization", "Bearer sekrit")
-		ok, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("POST shutdown with bearer: %v", err)
-		}
-		ok.Body.Close()
-		if ok.StatusCode != http.StatusAccepted {
-			t.Fatalf("status with bearer = %d, want 202", ok.StatusCode)
-		}
-	})
 }
 
 // TestSSEStreamEndsOnShutdown pins the contract that Shutdown cancels the

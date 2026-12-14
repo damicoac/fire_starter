@@ -34,7 +34,7 @@ This starts the REST API + embedded Web UI on `http://127.0.0.1:8765/` (override
 
 ```bash
 cp .env.example .env
-# Set FIRE_STARTER_API_TOKEN and your LLM API key in .env
+# Set your LLM API key in .env
 docker compose up -d --build
 # Open http://127.0.0.1:8765/
 ```

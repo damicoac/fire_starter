@@ -1,10 +1,8 @@
 // api.js — HTTP + SSE transport for the Fire Starter REST API.
-// Zero dependencies. Token lives in sessionStorage (never localStorage,
-// never URL query strings); baseURL defaults to http://localhost:8765 for
+// Zero dependencies. baseURL defaults to http://localhost:8765 for
 // local pages (the page's own origin for remote deployments); a saved URL
 // overrides.
 
-const TOKEN_KEY = 'fire_starter_token';
 const BASE_KEY = 'fire_starter_base_url';
 
 /** Default server connection: http://localhost:8765 for pages served from a
@@ -51,14 +49,6 @@ class ApiError extends Error {
 export class ApiClient {
   constructor() {
     this.baseURL = localStorage.getItem(BASE_KEY) ?? defaultBaseURL();
-    this.token = sessionStorage.getItem(TOKEN_KEY) || '';
-    this.onAuthError = null; // (status) => void
-  }
-
-  setToken(tok) {
-    this.token = String(tok || '').trim();
-    if (this.token) sessionStorage.setItem(TOKEN_KEY, this.token);
-    else sessionStorage.removeItem(TOKEN_KEY);
   }
 
   setBaseURL(url) {
@@ -72,9 +62,7 @@ export class ApiClient {
   }
 
   #authHeaders(extra = {}) {
-    const headers = Object.assign({}, extra);
-    if (this.token) headers['Authorization'] = 'Bearer ' + this.token;
-    return headers;
+    return Object.assign({}, extra);
   }
 
   async #fetchJSON(method, path, body) {
@@ -90,11 +78,6 @@ export class ApiClient {
       });
     } catch (e) {
       throw new ApiError(0, { error: 'connection failed: ' + (e && e.message ? e.message : e) });
-    }
-    if (resp.status === 401 || resp.status === 403) {
-      const err = new ApiError(resp.status, await safeJSON(resp));
-      if (this.onAuthError) this.onAuthError(resp.status);
-      throw err;
     }
     if (!resp.ok) throw new ApiError(resp.status, await safeJSON(resp));
     if (resp.status === 204) return null;
@@ -136,11 +119,6 @@ export class ApiClient {
     } catch (e) {
       return { ready: false };
     }
-    if (resp.status === 401 || resp.status === 403) {
-      const err = new ApiError(resp.status, await safeJSON(resp));
-      if (this.onAuthError) this.onAuthError(resp.status);
-      throw err;
-    }
     if (resp.status === 404) return { ready: false };
     if (!resp.ok) return { ready: false };
     return { ready: true, markdown: await resp.text() };
@@ -179,11 +157,6 @@ export class ApiClient {
           if (stopped || ctrl.signal.aborted) return;
           await sleepBackoff();
           continue;
-        }
-        if (resp.status === 401 || resp.status === 403) {
-          if (resp.body) resp.body.cancel().catch(() => {});
-          if (this.onAuthError) this.onAuthError(resp.status);
-          return;
         }
         if (resp.status === 404) {
           if (resp.body) resp.body.cancel().catch(() => {});

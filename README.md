@@ -110,7 +110,7 @@ Fire Starter uses a pluggable database layer (`matrix.Store`) with two default o
 
 ```bash
 cp .env.example .env
-# Set FIRE_STARTER_API_TOKEN and your LLM provider key in .env
+# Set your LLM provider key in .env
 docker compose up -d --build
 # Open http://127.0.0.1:8765/
 ```
@@ -123,8 +123,6 @@ For HTTPS on any cloud VM (`--profile tls`), external managed databases (`compos
 |---|---|---|
 | `FIRE_STARTER_DB_BACKEND` | `sqlite` (native) / `postgres` (container) | Database backend (`sqlite`, `postgres`, `memory`, or custom registered backend) |
 | `FIRE_STARTER_DB_URI` / `DATABASE_URL` | `sqlite://fire_starter.db` (native) / required for `postgres` | Database connection URI (`*_FILE` variants supported) |
-| `FIRE_STARTER_API_TOKEN` | _(empty)_ | Bearer token required on non-loopback binds (`*_FILE` supported) |
-| `FIRE_STARTER_ALLOW_UNAUTHENTICATED` | `false` | Opt-out for non-loopback binds behind an authenticating proxy/VPN |
 | `PORT` / `FIRE_STARTER_ADDR` | `127.0.0.1:8765` (`0.0.0.0:8765` in container) | Listen address |
 | `FIRE_STARTER_ALLOW_LOOPBACK_TARGET` | `false` | Opt-in to schedule loopback-resolving scan targets (dropped by default) |
 
@@ -153,10 +151,8 @@ See [docs/deployment.md](docs/deployment.md) for the complete environment-variab
 | **Database** | | |
 | `-db-backend <name>` | Database backend (sqlite, postgres, memory) | `FIRE_STARTER_DB_BACKEND` |
 | `-db-uri <uri>` | Database connection URI or local SQLite path | `FIRE_STARTER_DB_URI` / `DATABASE_URL` |
-| **Server & auth** | | |
+| **Server** | | |
 | `-addr <host:port>` | listen address | `FIRE_STARTER_ADDR` / `PORT` |
-| `-api-token <token>` | API bearer token required for non-loopback binds | `FIRE_STARTER_API_TOKEN` / `FIRE_STARTER_API_TOKEN_FILE` |
-| `-allow-unauthenticated` | allow non-loopback binds without an API token (use only behind an authenticating proxy/VPN) | `FIRE_STARTER_ALLOW_UNAUTHENTICATED` |
 | `-cors-origin <origin>` | Allow cross-origin API requests from this origin (loopback spellings of the same host:port are always allowed) | `FIRE_STARTER_CORS_ORIGIN` |
 | `-max-scans <n>` | maximum concurrent API-driven scans | `FIRE_STARTER_MAX_SCANS` |
 | `-reports-dir <dir>` | optional directory to mirror scan reports on disk | `FIRE_STARTER_REPORTS_DIR` |

@@ -18,57 +18,6 @@ import (
 	core "fire_starter/src/modules/core"
 )
 
-func TestDualModeAuthPolicy(t *testing.T) {
-	// Non-loopback without token or opt-out must be rejected.
-	if _, err := New(WithRunner(&fakeRunner{}), WithWebHandler(nil), WithHost("0.0.0.0")); err == nil {
-		t.Fatal("expected error for non-loopback bind without token")
-	}
-	// Non-loopback with explicit opt-out succeeds.
-	if _, err := New(WithRunner(&fakeRunner{}), WithWebHandler(nil), WithHost("0.0.0.0"), WithAllowUnauthenticated(true)); err != nil {
-		t.Fatalf("opt-out non-loopback failed: %v", err)
-	}
-	// Non-loopback with token succeeds and enforces Bearer auth on /api/ only.
-	srv, err := New(WithRunner(&fakeRunner{}), WithWebHandler(nil), WithHost("0.0.0.0"), WithToken("top-secret"))
-	if err != nil {
-		t.Fatalf("tokenized non-loopback failed: %v", err)
-	}
-	h := srv.Handler()
-
-	// /healthz and /readyz stay publicly accessible.
-	for _, path := range []string{"/healthz", "/readyz"} {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		if rec.Code != http.StatusOK {
-			t.Errorf("GET %s without token = %d, want 200", path, rec.Code)
-		}
-	}
-
-	// /api/v1/scans without token -> 401.
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/scans", nil))
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("GET /api/v1/scans without token = %d, want 401", rec.Code)
-	}
-
-	// Wrong token -> 401.
-	rec = httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/scans", nil)
-	req.Header.Set("Authorization", "Bearer wrong")
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("GET /api/v1/scans with wrong token = %d, want 401", rec.Code)
-	}
-
-	// Correct token -> 200.
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/scans", nil)
-	req.Header.Set("Authorization", "Bearer top-secret")
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/scans with valid token = %d, want 200", rec.Code)
-	}
-}
-
 func TestReadyzReflectsStoreHealth(t *testing.T) {
 	fail := false
 	srv, err := New(
@@ -106,7 +55,6 @@ func TestServerHardeningDBURIAndBaseURLPolicy(t *testing.T) {
 		WithRunner(fr),
 		WithWebHandler(nil),
 		WithHost("0.0.0.0"),
-		WithToken("tok"),
 		WithEnforceDBURI("postgres://server-locked/db"),
 		WithBaseURLPolicy(false, []string{"https://llm.internal.example"}),
 		WithReportsDir(""),
@@ -122,7 +70,6 @@ func TestServerHardeningDBURIAndBaseURLPolicy(t *testing.T) {
 		BaseURL: "https://attacker.evil/v1",
 	})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/scans", bytes.NewReader(badBody))
-	req.Header.Set("Authorization", "Bearer tok")
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -137,7 +84,6 @@ func TestServerHardeningDBURIAndBaseURLPolicy(t *testing.T) {
 		DBURI:   "postgres://attacker-db/evil",
 	})
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/scans", bytes.NewReader(okBody))
-	req.Header.Set("Authorization", "Bearer tok")
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -474,6 +420,32 @@ func TestOOBBrokerEndToEndWithOOBManager(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("GET /oob/%s after StopOOBReceiver = %d, want 404", id, rec.Code)
 	}
+}
+
+// Non-loopback binds serve the API unauthenticated: open access on any bind
+// address (public deployments front the server with an authenticating proxy).
+func TestNonLoopbackBindServesUnauthenticated(t *testing.T) {
+	srv, err := New(WithRunner(&fakeRunner{}), WithWebHandler(nil), WithHost("0.0.0.0"))
+	if err != nil {
+		t.Fatalf("New on non-loopback bind: %v", err)
+	}
+	h := srv.Handler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/scans", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/scans without auth = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	// A bearer header is simply ignored now.
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/scans", nil)
+	req.Header.Set("Authorization", "Bearer wrong")
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/scans with wrong bearer = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	_ = srv.Shutdown(context.Background())
 }
 
 func TestValidBearerToken(t *testing.T) {

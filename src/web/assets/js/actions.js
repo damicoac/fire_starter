@@ -8,13 +8,6 @@ import { getState, setState, appendLogs } from './state.js';
 let api = new ApiClient();
 let stopStream = null; // abort fn of the live SSE stream
 
-api.onAuthError = () => {
-  const s = getState();
-  if (!s.authRequired || s.activeModal !== 'settings') {
-    setState({ authRequired: true, activeModal: 'settings', settingsFocus: 'connection' }, 'auth');
-  }
-};
-
 export function getApi() {
   return api;
 }
@@ -174,7 +167,7 @@ export async function testConnect() {
     toast(e.message || String(e), true);
     throw e;
   }
-  setState({ connDown: false, authRequired: false, activeModal: null }, 'settings:connected');
+  setState({ connDown: false, activeModal: null }, 'settings:connected');
   toast('Connected');
   await refreshScans();
   return true;

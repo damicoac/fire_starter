@@ -45,8 +45,6 @@ var (
 	dbBackend    = flag.String("db-backend", "", "Database backend (sqlite, postgres, memory; env: FIRE_STARTER_DB_BACKEND)")
 	dbURI        = flag.String("db-uri", "", "Database connection URI or local SQLite path (env: FIRE_STARTER_DB_URI / DATABASE_URL)")
 	serveAddr    = flag.String("addr", "127.0.0.1:8765", "listen address (env: FIRE_STARTER_ADDR or PORT)")
-	apiToken     = flag.String("api-token", "", "API bearer token required for non-loopback binds (env: FIRE_STARTER_API_TOKEN or FIRE_STARTER_API_TOKEN_FILE)")
-	allowUnauth  = flag.Bool("allow-unauthenticated", false, "allow non-loopback binds without an API token (use only behind an authenticating proxy/VPN; env: FIRE_STARTER_ALLOW_UNAUTHENTICATED)")
 	corsOrigin   = flag.String("cors-origin", "", "Allow cross-origin API requests from this origin (env: FIRE_STARTER_CORS_ORIGIN)")
 	maxScansFlag = flag.Int("max-scans", 2, "maximum concurrent API-driven scans (env: FIRE_STARTER_MAX_SCANS)")
 	reportsDir   = flag.String("reports-dir", "", "optional directory to mirror scan reports on disk (env: FIRE_STARTER_REPORTS_DIR; empty keeps runs stateless — artifacts stay in the database)")
@@ -157,15 +155,6 @@ func main() {
 		log.SetLevel(log.DebugLevel)
 	}
 
-	token := *apiToken
-	if token == "" {
-		token = readEnvOrFile("FIRE_STARTER_API_TOKEN")
-	}
-	allowUnauthEffective := *allowUnauth
-	if !flagSet("allow-unauthenticated") {
-		allowUnauthEffective = parseEnvBool("FIRE_STARTER_ALLOW_UNAUTHENTICATED")
-	}
-
 	// Unified server mode: REST API + embedded Web UI on one port (default
 	// 127.0.0.1:8765, FIRE_STARTER_ADDR / PORT override).
 	addr := resolveServeAddr()
@@ -203,8 +192,6 @@ func main() {
 
 	opts := []server.Option{
 		server.WithHost(bindHost),
-		server.WithToken(token),
-		server.WithAllowUnauthenticated(allowUnauthEffective),
 		server.WithStore(store),
 		server.WithMaxScans(maxScans),
 		server.WithCORSOrigin(cors),

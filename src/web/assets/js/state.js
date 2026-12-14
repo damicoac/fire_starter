@@ -40,7 +40,6 @@ const initialState = {
   activeTab: 'scans',
 
   // Connection
-  authRequired: false,    // true after 401/403 until token succeeds
   connDown: false,        // last registry poll failed
 
   // Scans

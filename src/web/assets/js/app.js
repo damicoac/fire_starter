@@ -37,7 +37,6 @@ let pollArmed = false;
 let autoFollowDone = false; // initial-load auto-follow fires at most once
 
 async function pollOnce() {
-  if (getState().authRequired) return;
   await refreshScans();
   const s = getState();
   // Initial-load ergonomics: follow the first running scan when nothing is

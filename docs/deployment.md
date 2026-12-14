@@ -35,11 +35,11 @@ The container image ([Containerfile](../Containerfile)) runs as a non-root user 
 
 ```bash
 cp .env.example .env
-# Edit .env: set FIRE_STARTER_API_TOKEN (e.g. `openssl rand -hex 32`) and your LLM API key
+# Edit .env: set your LLM API key
 docker compose up -d --build
 ```
 
-Open the Web UI at `http://127.0.0.1:8765/` and enter your API token in **⚙ Server** when prompted.
+Open the Web UI at `http://127.0.0.1:8765/`.
 
 - Health probe: `GET /healthz`
 - Readiness probe (verifies database connectivity): `GET /readyz`
@@ -59,7 +59,6 @@ docker run -d --name fire-starter \
   -p 127.0.0.1:8765:8765 \
   -e FIRE_STARTER_DB_BACKEND=postgres \
   -e FIRE_STARTER_DB_URI='postgres://user:pass@db.example.com:5432/fire_starter?sslmode=require' \
-  -e FIRE_STARTER_API_TOKEN="$(openssl rand -hex 32)" \
   ghcr.io/damicoac/fire_starter:main
 ```
 
@@ -71,11 +70,10 @@ One command to build and run a single containerized server ([deploy-container.sh
 
 ```bash
 ./deploy-container.sh                       # serves http://127.0.0.1:8765
-./deploy-container.sh --port 9000 --token "$TOKEN" [--allow-unauthenticated] [--no-rebuild] [-- <extra binary args>]
+./deploy-container.sh --port 9000 [--no-rebuild] [-- <extra binary args>]
 ```
 
 - Auto-detects Docker, Podman, or Apple `container` as the runtime (override with `CONTAINER_BIN`).
-- Generates an ephemeral API token with `openssl rand -hex 32` when neither `--token` nor `FIRE_STARTER_API_TOKEN` is set (unless `--allow-unauthenticated`).
 - Unless `FIRE_STARTER_DB_URI` is set, starts the shared local Postgres via `scripts/start-db.sh` and points the app at it; otherwise passes the given URI through.
 - Publishes `127.0.0.1:$PORT` → container port `8765` and gates startup on `/readyz` (HTTP server up + database reachable).
 
@@ -87,7 +85,6 @@ Deploy the exact same Compose stack on any Linux VM (AWS EC2, GCP Compute Engine
 cp .env.example .env
 # Set FIRE_STARTER_DOMAIN=scanner.example.com
 # Set FIRE_STARTER_OOB_HOST=scanner.example.com
-# Set FIRE_STARTER_API_TOKEN=$(openssl rand -hex 32)
 # Set POSTGRES_PASSWORD and OPENROUTER_API_KEY
 
 docker compose --profile tls up -d
@@ -137,7 +134,7 @@ docker compose --profile local-llm up -d
 | any verb on `/oob/{id}` | Out-of-band callback sink — any HTTP verb counts as callback evidence (when the OOB broker is enabled) |
 | `GET /` | Embedded Web UI |
 
-Auth scope: the bearer token guards `/api/` paths only — `/`, `/healthz`, `/readyz`, and `/oob/{id}` stay publicly readable so browsers can load the Web UI and prompt for the token on the first `401` (`WWW-Authenticate: Bearer`). Non-loopback binds refuse to start without `-api-token` / `FIRE_STARTER_API_TOKEN` or an explicit `-allow-unauthenticated` opt-out.
+All endpoints (REST API, Web UI, health probes, and `/oob/{id}` callbacks) are unauthenticated; put an authenticating reverse proxy in front of the server before exposing it publicly.
 
 ---
 
@@ -191,7 +188,7 @@ scripts/start-db.sh start
 
 ## 4. Environment Variables & Secrets
 
-Secret-bearing variables also support the Docker/container `*_FILE` convention (e.g. `FIRE_STARTER_API_TOKEN_FILE`, `FIRE_STARTER_DB_URI_FILE`, `DATABASE_URL_FILE`).
+Secret-bearing variables also support the Docker/container `*_FILE` convention (e.g. `FIRE_STARTER_DB_URI_FILE`, `DATABASE_URL_FILE`).
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -200,8 +197,6 @@ Secret-bearing variables also support the Docker/container `*_FILE` convention (
 | `FIRE_STARTER_DB_BACKEND` | `sqlite` natively / `postgres` in container | Explicit backend selector (`sqlite`, `postgres`, `memory`, …) |
 | `FIRE_STARTER_DB_URI` / `DATABASE_URL` | `sqlite://fire_starter.db` natively / required for `postgres` | Database connection URI (`*_FILE` supported) |
 | `FIRE_STARTER_DB_WAIT_SECONDS` | `15` for remote DBs / `0` for SQLite and `memory` | Startup wait/retry window for DB availability — forwarded by Compose; raise it when `compose.external-db.yaml` points at a slow remote database |
-| `FIRE_STARTER_API_TOKEN` | _(empty)_ | Bearer token required on non-loopback binds (`*_FILE` supported) |
-| `FIRE_STARTER_ALLOW_UNAUTHENTICATED` | `false` | Opt-out for non-loopback binds behind an authenticating proxy/VPN |
 | `FIRE_STARTER_MAX_SCANS` | `2` | Maximum concurrent scans |
 | `FIRE_STARTER_CORS_ORIGIN` | _(empty)_ | Opt-in `Access-Control-Allow-Origin` |
 | `FIRE_STARTER_OOB_HOST` | _(empty)_ | Public host[:port] for blind OOB callbacks (`/oob/{id}`) |

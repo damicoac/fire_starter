@@ -1,4 +1,4 @@
-// settings.js — unified Settings modal: Connection (server URL + API token),
+// settings.js — unified Settings modal: Connection (server URL),
 // Scan (the former New Scan form), and Server Control (two-step graceful
 // shutdown). Absorbs the old form.js and the connect modal from chrome.js.
 // The panel lives in the persistent #modal-settings containers, so listeners
@@ -21,7 +21,7 @@ const FIELDS = [
   { key: 'provider', label: 'Provider', type: 'text', list: 'provider-list', group: 'Engine' },
   { key: 'model', label: 'Model', type: 'text', group: 'Engine' },
   { key: 'base_url', label: 'LLM Provider URL', type: 'text', group: 'Engine', placeholderFor: providerURLPlaceholder, hint: 'OpenAI-compatible endpoint the scan engine calls for model access. Blank = provider default: https://openrouter.ai/api/v1 for openrouter, http://127.0.0.1:11434/v1 for local/Ollama. This is NOT the fire_starter server.' },
-  { key: 'api_key', label: 'LLM API Key', type: 'password', group: 'Engine', placeholder: 'sk-... (optional)', hint: 'API key for the LLM provider above. Blank = server env OPENROUTER_API_KEY. This is NOT the fire_starter API token.' },
+  { key: 'api_key', label: 'LLM API Key', type: 'password', group: 'Engine', placeholder: 'sk-... (optional)', hint: 'API key for the LLM provider above. Blank = server env OPENROUTER_API_KEY.' },
   { key: 'max_iters', label: 'Max Iters', type: 'number', group: 'Engine' },
   { key: 'target_domains', label: 'Target Domains', type: 'text', placeholder: 'comma separated', group: 'Scope' },
   { key: 'ip_whitelist', label: 'IP Whitelist', type: 'text', placeholder: 'comma separated', group: 'Scope' },
@@ -169,7 +169,6 @@ function showError(msg, extraHTML = '') {
 function submitConnect() {
   const urlInput = document.getElementById('connect-url');
   if (!urlInput) return;
-  const tokenInput = document.getElementById('connect-token');
   const status = document.getElementById('connect-status');
   if (status) status.textContent = '';
 
@@ -181,7 +180,6 @@ function submitConnect() {
 
   const api = getApi();
   api.setBaseURL(normalized);
-  if (tokenInput) api.setToken(tokenInput.value);
 
   // testConnect() (actions): lists scans, toasts + closes this modal on
   // success, writes the failure to #connect-status otherwise.
@@ -357,9 +355,7 @@ function groupedFieldRows() {
 }
 
 function populate(panel) {
-  const st = getState();
   const api = getApi();
-  const connectHint = st.authRequired ? 'API token required to access this server.' : '';
   panel.innerHTML =
     `<h2>Settings</h2>` +
 
@@ -371,17 +367,11 @@ function populate(panel) {
                ` placeholder="http://host:port (empty = default)" autocomplete="url" spellcheck="false">` +
       `</div>` +
       `<div class="f-hint">Where this dashboard finds the fire_starter REST API. Defaults to http://localhost:8765 for local pages (all loopback spellings work), or this page's origin for remote deployments. Not the LLM endpoint.</div>` +
-      `<div class="form-row">` +
-        `<label class="f-label" for="connect-token">API Token</label>` +
-        `<input type="password" id="connect-token" value="${escapeHTML(api.token || '')}"` +
-               ` placeholder="Optional bearer token (required for remote/cloud servers)" autocomplete="off" spellcheck="false">` +
-      `</div>` +
-      `<div class="f-hint">Bearer token for the fire_starter server itself, only when it requires one. Not the LLM API key.</div>` +
     `</div>` +
     `<div class="form-actions">` +
       `<button class="btn" type="button" id="connect-test">Test &amp; Save</button>` +
     `</div>` +
-    `<div class="form-err" id="connect-status">${escapeHTML(connectHint)}</div>` +
+    `<div class="form-err" id="connect-status"></div>` +
 
     `<h3 class="settings-h">Scan</h3>` +
     `<form id="new-scan-form" class="form-grid" novalidate>` +

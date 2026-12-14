@@ -6,20 +6,16 @@
 # (see compose.yaml and docs/deployment.md).
 #
 # Usage:
-#   ./deploy-container.sh [--port N] [--token T] [--allow-unauthenticated] [--no-rebuild] [-- <binary args...>]
+#   ./deploy-container.sh [--port N] [--no-rebuild] [-- <binary args...>]
 set -euo pipefail
 
 PORT=8765
-TOKEN_ARG=""
-ALLOW_UNAUTH="${FIRE_STARTER_ALLOW_UNAUTHENTICATED:-false}"
 NO_REBUILD=0
 EXTRA_ARGS=()
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --port) PORT="${2:?--port needs a value}"; shift 2 ;;
-    --token) TOKEN_ARG="${2:?--token needs a value}"; shift 2 ;;
-    --allow-unauthenticated) ALLOW_UNAUTH="true"; shift ;;
     --no-rebuild) NO_REBUILD=1; shift ;;
     --) shift; EXTRA_ARGS=("$@"); break ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
@@ -42,17 +38,6 @@ fi
 
 if [ "$CLI" = "container" ]; then
   container ls >/dev/null 2>&1 || container system start
-fi
-
-# API token: required on 0.0.0.0 unless --allow-unauthenticated is set.
-TOKEN=""
-if [ -n "$TOKEN_ARG" ]; then
-  TOKEN="$TOKEN_ARG"
-elif [ -n "${FIRE_STARTER_API_TOKEN:-}" ]; then
-  TOKEN="$FIRE_STARTER_API_TOKEN"
-elif [ "$ALLOW_UNAUTH" != "true" ]; then
-  TOKEN="$(openssl rand -hex 32)"
-  echo "generated ephemeral API token: $TOKEN"
 fi
 
 # Replace any previous instance
@@ -103,12 +88,6 @@ for key in OPENROUTER_API_KEY FIRE_STARTER_ALLOW_LOOPBACK_TARGET FIRE_STARTER_DB
     ENV_PASSTHROUGH+=(-e "$key")
   fi
 done
-if [ -n "$TOKEN" ]; then
-  ENV_PASSTHROUGH+=(-e "FIRE_STARTER_API_TOKEN=$TOKEN")
-fi
-if [ "$ALLOW_UNAUTH" = "true" ]; then
-  ENV_PASSTHROUGH+=(-e "FIRE_STARTER_ALLOW_UNAUTHENTICATED=true")
-fi
 
 SECURITY_FLAGS=()
 if [ "$CLI" != "container" ]; then
