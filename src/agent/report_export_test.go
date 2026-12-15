@@ -519,6 +519,8 @@ func TestStripJSONFences(t *testing.T) {
 		{name: "bare-fenced", in: "```\n{\"a\": 1}\n```", want: "{\"a\": 1}"},
 		{name: "unfenced", in: "  [{\"a\": 1}]  ", want: "[{\"a\": 1}]"},
 		{name: "fence-only garbage", in: "```json", want: ""},
+		{name: "crlf-fenced", in: "```json\r\n[{\"a\": 1}]\r\n```", want: "[{\"a\": 1}]"},
+		{name: "empty fence body", in: "```json\n```", want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := stripJSONFences(tc.in); got != tc.want {
