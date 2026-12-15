@@ -52,8 +52,8 @@ function grayBadgeHTML(label) {
   return badgeHTML('--gray-light', label);
 }
 
-function counterPill(label, n, colorVar, darkText) {
-  return `<span class="counter-pill"${darkText ? ' style="background:var(' + colorVar + ');color:#000"' : ' style="background:var(' + colorVar + ')"'}>${label} ${n}</span>`;
+function counterPill(label, n, colorVar) {
+  return `<span class="counter-pill" style="--badge-bg:var(${colorVar})">${label} ${n}</span>`;
 }
 
 function targetRowHTML(t, kg) {
@@ -65,11 +65,12 @@ function targetRowHTML(t, kg) {
       '<span class="row-actions"><button class="btn" data-act="map">Map →</button></span>' +
     '</div>' +
     '<div class="row-sub">' +
-      counterPill('P', (t.open_ports || []).length, '--blue', false) +
-      counterPill('V', getTargetVulns(kg, t.value).length, '--red', false) +
-      counterPill('C', (t.credentials || []).length, '--yellow', true) +
-      counterPill('T', (t.tokens || []).length, '--purple', false) +
+      counterPill('P', (t.open_ports || []).length, '--blue') +
+      counterPill('V', getTargetVulns(kg, t.value).length, '--red') +
+      counterPill('C', (t.credentials || []).length, '--yellow') +
+      counterPill('T', (t.tokens || []).length, '--purple') +
       `<span class="tgt-score f-muted">score ${Number(t.score) || 0}</span>` +
+
     '</div>'
   );
 }

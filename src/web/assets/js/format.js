@@ -3,7 +3,7 @@
 //   - renderLogEntry  (marker precedence, badges, quotes, collapsible tool summaries)
 //   - formatDuration
 //   - phaseOrder / phaseShortName
-//   - phase/severity/status palettes + badge contrast rule
+//   - phase/severity/status palettes (code names only; chip styling lives in CSS)
 //   - severityRank / severityRankOf
 // Every dynamic string passes through escapeHTML() before template insertion;
 // renderers return HTML strings and never touch the DOM.
@@ -177,12 +177,9 @@ const ANSI_BADGE = {
   245: "b-gray",
 };
 
-// badgeTextForeground (styles.go): bright fills get dark text.
-const ANSI_DARK_TEXT = new Set([46, 214, 220, 226, 245, 86, 111, 205]);
-
-// The same bright fills keyed by CSS custom-property name (styles.css
-// `.badge.b-dark`); derived so the two tables cannot drift.
-const BRIGHT_FILLS = new Set([...ANSI_DARK_TEXT].map((code) => ANSI_VAR[code]));
+// Contrast note: the Go TUI (styles.go badgeTextForeground) still picks dark
+// text on bright fills; web badges are CSS-tinted chips (styles.css `.badge`)
+// whose foreground is the fill hue itself, so they need no dark-text logic.
 
 function severityLabel(sev) {
   return String(sev ?? "").trim().toLowerCase();
@@ -220,8 +217,7 @@ function ansiBadgeHTML(label, ansi, { bold = true } = {}) {
   const classes = ["badge"];
   let style = "";
   if (cls) classes.push(cls);
-  else style = ` style="background:var(${ANSI_VAR[ansi] ?? "--fg-muted"})"`;
-  if (ANSI_DARK_TEXT.has(ansi)) classes.push("b-dark");
+  else style = ` style="--badge-bg:var(${ANSI_VAR[ansi] ?? "--fg-muted"})"`;
   if (!bold) classes.push("b-nopad");
   return `<span class="${classes.join(" ")}"${style}>${escapeHTML(label)}</span>`;
 }
@@ -243,15 +239,15 @@ export function phaseBadgeHTML(phase) {
 }
 
 /** Var-keyed badge for callers composing custom labels (count chips in the
- * top bar / findings summary, plain gray chips): inline background style plus
- * `b-dark` on bright fills. Prefer the sev/status/phase builders above when
- * you have a raw value. */
+ * top bar / findings summary, plain gray chips): sets --badge-bg inline; the
+ * tint/colors come from styles.css `.badge`. Prefer the sev/status/phase
+ * builders above when you have a raw value. */
 export function badgeHTML(colorVar, label) {
-  const dark = BRIGHT_FILLS.has(colorVar) ? ' b-dark' : '';
-  return `<span class="badge${dark}" style="background:var(${colorVar})">${escapeHTML(label)}</span>`;
+  return `<span class="badge" style="--badge-bg:var(${colorVar})">${escapeHTML(label)}</span>`;
 }
 
 /* ── Go string unquoting (strconv.Unquote subset) ─────────── */
+
 
 // Decodes a Go %q double-quoted literal (must start with `"` and consume the
 // ENTIRE input, mirroring strconv.Unquote). Returns null on any parse error.

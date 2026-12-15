@@ -424,7 +424,7 @@ function renderTree(body, s, target) {
     const params = row.node.parameters && row.node.parameters.length > 0
       ? ` <span class="param-tag">?${escapeHTML(row.node.parameters.join(','))}</span>` : '';
     const collapsedBadge = row.expandable && !row.expanded
-      ? ` <span class="counter-pill" style="background:var(--tab-inactive-bg);color:var(--fg-dim)">+${countDescendants(row.node, s.sitemapFilter)}</span>` : '';
+      ? ` <span class="counter-pill" style="--badge-bg:var(--fg-muted)">+${countDescendants(row.node, s.sitemapFilter)}</span>` : '';
     return `<div class="tree-row${row.fullPath === s.selectedNodePath ? ' selected' : ''}" data-path="${escapeHTML(row.fullPath)}">` +
       indent + `<span class="caret">${marker}</span> ` +
       `<span class="${pathCls}">${escapeHTML(row.fullPath)}</span>` + method + status + params + collapsedBadge +
@@ -488,6 +488,6 @@ function renderDetail(body) {
     (vulns.length === 0
       ? `<div class="f-muted">None</div>`
       : `<ul>${vulns.map((v) => v.candidate
-          ? `<li class="vuln-line"><span class="badge b-gray b-dark">candidate</span> ${escapeHTML(v.summary)}</li>`
+          ? `<li class="vuln-line"><span class="badge b-gray">candidate</span> ${escapeHTML(v.summary)}</li>`
           : `<li class="vuln-line">${statusBadgeHTML(v.Status)} ${severityBadgeHTML(v.Severity)} ${escapeHTML(v.Finding)}</li>`).join('')}</ul>`);
 }
