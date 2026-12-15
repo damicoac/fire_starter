@@ -33,7 +33,7 @@ var (
 	modelName    = flag.String("model", "", "Model ID to use")
 	baseURL      = flag.String("base-url", "", "Custom base URL for the provider")
 	apiKey       = flag.String("api-key", "", "API key for the LLM provider (overrides config; OPENROUTER_API_KEY env is the fallback)")
-	maxIters     = flag.Int("max-iters", 0, "Maximum execution loop iterations")
+	maxIters     = flag.Int("max-iters", 0, "Maximum model iterations for the entire scan (shared across all targets and helper sub-agents)")
 	verbose      = flag.Bool("verbose", false, "Enable verbose logging")
 	efficiency   = flag.Bool("efficiency", true, "Enable efficiency mode to skip low value targets (default true, use -efficiency=false to disable)")
 	mcpMode      = flag.Bool("mcp", false, "Run in Model Context Protocol (MCP) server mode via STDIO")

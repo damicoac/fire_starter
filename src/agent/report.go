@@ -57,7 +57,7 @@ func buildVulnerabilityReportInput(vulns []matrix.VulnInfo) (string, []matrix.Vu
 		}
 	}
 	if len(informationalFindings) > 0 {
-		sb.WriteString("Informational findings to append to the final report:\n\n")
+		sb.WriteString("Informational findings (already appended verbatim to the report as a separate section; summarize them in at most one short paragraph and never restate them row by row):\n\n")
 		for _, v := range informationalFindings {
 			sb.WriteString(renderConfirmedFinding(v))
 		}
@@ -272,7 +272,7 @@ func dedupVulnerabilities(ctx context.Context, model fantasy.LanguageModel, vuln
 	}
 	respText := extractFantasyText(resp)
 	var ops []llmMergeOp
-	if err := json.Unmarshal([]byte(respText), &ops); err != nil {
+	if err := json.Unmarshal([]byte(stripJSONFences(respText)), &ops); err != nil {
 		log.Debugf("LLM finding-merge output is not valid JSON; keeping deterministic dedup: %v", err)
 		return deduped
 	}
@@ -309,25 +309,91 @@ func collectReportVulnerabilities(ctx context.Context, model fantasy.LanguageMod
 	return vulnsListStr, informationalFindings, vulns
 }
 
+// narrativeMaxOutputTokens caps final-report generation so a degenerate
+// model loop cannot produce an unbounded report.
+const narrativeMaxOutputTokens = int64(8192)
+
+// narrativeMaxBytes and the repeated-line threshold define degenerate
+// runaway-repetition output, treated as a failed generation.
+const narrativeMaxBytes = 64 * 1024
+
+// narrativeIsDegenerate reports whether s shows a repetition loop:
+// longer than narrativeMaxBytes, or any line of >= 60 chars appearing
+// at least 5 times.
+func narrativeIsDegenerate(s string) bool {
+	if len(s) > narrativeMaxBytes {
+		return true
+	}
+	counts := make(map[string]int)
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if len(line) < 60 {
+			continue
+		}
+		counts[line]++
+		if counts[line] >= 5 {
+			return true
+		}
+	}
+	return false
+}
+
+// stripJSONFences removes a markdown code fence wrapping a JSON payload
+// (```json ... ``` or ``` ... ```), returning the inner text. Unfenced
+// input is returned trimmed.
+func stripJSONFences(s string) string {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "```") {
+		return s
+	}
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = strings.TrimSpace(s[i+1:])
+	} else {
+		s = ""
+	}
+	return strings.TrimSpace(strings.TrimSuffix(s, "```"))
+}
+
 // generateNarrativeReport asks the LLM for the executive narrative and returns
-// the concatenated text, or "" when generation failed.
+// the concatenated text, or "" when generation failed or the model only
+// produced degenerate (repetition-loop) output. Sampling is constrained and a
+// degenerate first draft gets one retry with an anti-repetition instruction;
+// a still-degenerate retry yields "" so the caller falls back to the
+// deterministic report.
 func generateNarrativeReport(ctx context.Context, model fantasy.LanguageModel, vulnsListStr string) string {
 	if model == nil {
 		return ""
 	}
 	log.Infof("Generating final executive report via LLM...")
-	reportPrompt := fmt.Sprintf("You are an expert security consultant. The red team engagement has concluded. Review the following confirmed vulnerabilities and informational findings. Write a comprehensive final executive summary and technical report. Your report should be formatted in markdown. Do NOT include any reproduction steps, commands, or code in the final report; focus on summarizing the scope, targets, and findings. Do not promote candidate or disproven findings into vulnerabilities.\n\n%s", vulnsListStr)
-	resp, err := model.Generate(ctx, fantasy.Call{
-		Prompt: []fantasy.Message{
-			{Role: "system", Content: []fantasy.MessagePart{fantasy.TextPart{Text: "You write final executive security reports."}}},
-			fantasy.NewUserMessage(reportPrompt),
-		},
-	})
-	if err != nil {
-		log.Errorf("Failed to generate final report via LLM: %v", err)
-		return ""
+	basePrompt := fmt.Sprintf("You are an expert security consultant. The red team engagement has concluded. Review the following confirmed vulnerabilities and informational findings. Write a comprehensive final executive summary and technical report. Your report should be formatted in markdown. Do NOT include any reproduction steps, commands, or code in the final report; focus on summarizing the scope, targets, and findings. Do not promote candidate or disproven findings into vulnerabilities. State every fact and finding exactly once: never repeat a sentence, paragraph, or section heading, and write the report structure exactly once.\n\n%s", vulnsListStr)
+	maxTokens := narrativeMaxOutputTokens
+	temp := 0.2
+	freq := 0.3
+	prompt := basePrompt
+	for attempt := range 2 {
+		if attempt > 0 {
+			prompt = basePrompt + "\n\nYour previous draft repeated itself. Rewrite it with each fact stated exactly once, no repeated sentences or headings, and at most half the previous length."
+		}
+		resp, err := model.Generate(ctx, fantasy.Call{
+			Prompt: []fantasy.Message{
+				{Role: "system", Content: []fantasy.MessagePart{fantasy.TextPart{Text: "You write final executive security reports."}}},
+				fantasy.NewUserMessage(prompt),
+			},
+			MaxOutputTokens:  &maxTokens,
+			Temperature:      &temp,
+			FrequencyPenalty: &freq,
+		})
+		if err != nil {
+			log.Errorf("Failed to generate final report via LLM: %v", err)
+			return ""
+		}
+		text := extractFantasyText(resp)
+		if !narrativeIsDegenerate(text) {
+			return text
+		}
+		log.Warnf("Narrative report attempt %d was degenerate (repetition loop); retrying", attempt)
 	}
-	return extractFantasyText(resp)
+	return ""
 }
 
 // fantasyTextContents returns the TextContent parts of an LLM response in

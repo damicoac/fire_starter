@@ -104,7 +104,7 @@ Notes:
 - `-provider`: `openrouter` or `local` (`ollama` aliases `local`)
 - `-model`: model identifier
 - `-base-url`: provider base URL for local or proxy deployments
-- `-max-iters`: maximum iterations per target; the scan runs until every scoped target reaches the reporting phase
+- `-max-iters`: maximum model iterations for the entire scan — one shared budget across every target loop and helper sub-agent; the scan runs until every scoped target reaches the reporting phase
 - `-verbose`: debug logging
 - `-efficiency=false`: force deeper target completion rules instead of early triage
 - `-fresh`: start a clean assessment — clear the target's persisted engagement state (phase, executed tools, sitemap, findings) before running. The default is to resume the previous run.

@@ -142,7 +142,7 @@ See [docs/deployment.md](docs/deployment.md) for the full environment-variable t
 | `-model <model-id>` | Model ID to use | |
 | `-api-key <key>` | API key for the LLM provider (overrides config; `OPENROUTER_API_KEY` is the fallback) | |
 | `-base-url <url>` | Custom provider base URL. `/v1` is appended when missing for local/ollama, `/api/v1` for openrouter. Defaults when unset: `http://127.0.0.1:11434/v1` (local), `https://openrouter.ai/api/v1` (openrouter) | |
-| `-max-iters <n>` | Maximum iterations per target; the scan runs until every scoped target reaches the reporting phase | |
+| `-max-iters <n>` | Maximum model iterations for the entire scan — one shared budget across every target loop and helper sub-agent; the scan runs until every scoped target reaches the reporting phase | |
 | `-verbose` | Enable verbose logging | |
 | `-efficiency` | Skip low-value targets (default true; disable with `-efficiency=false`) | |
 | `-fresh` | Start a clean assessment: clear persisted engagement state (phase, tools, sitemap, findings) for the target before running | |

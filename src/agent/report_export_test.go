@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -362,6 +363,25 @@ func (m *mergeResponseModel) Generate(ctx context.Context, call fantasy.Call) (*
 	return &fantasy.Response{Content: fantasy.ResponseContent{fantasy.TextContent{Text: m.response}}}, nil
 }
 
+// narrativeStubModel returns canned responses in order (the last one repeats
+// when the calls run out) and records every fantasy.Call it received.
+type narrativeStubModel struct {
+	fantasy.LanguageModel
+	responses []string
+	calls     []fantasy.Call
+}
+
+func (m *narrativeStubModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
+	m.calls = append(m.calls, call)
+	idx := len(m.calls) - 1
+	if idx >= len(m.responses) {
+		idx = len(m.responses) - 1
+	}
+	return &fantasy.Response{Content: fantasy.ResponseContent{
+		fantasy.TextContent{Text: m.responses[idx]},
+	}}, nil
+}
+
 func dedupRow(target, finding, status, severity string, dt time.Time) matrix.VulnInfo {
 	return matrix.VulnInfo{TargetDomain: target, Finding: finding, Status: status, Severity: severity, DateTime: dt}
 }
@@ -474,6 +494,40 @@ func TestDedupVulnerabilitiesLLMMerge(t *testing.T) {
 	}
 }
 
+// GLM-style providers frequently wrap strict-JSON replies in markdown fences;
+// the merge pass must strip them instead of silently keeping duplicates.
+func TestDedupVulnerabilitiesLLMFencedJSONMerges(t *testing.T) {
+	dt := time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
+	input := []matrix.VulnInfo{
+		dedupRow("h.com", "SQL injection in login form", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityHigh, dt),
+		dedupRow("h.com", "SQLi in the login form", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityHigh, dt.Add(time.Hour)),
+	}
+
+	model := &mergeResponseModel{response: "```json\n[{\"keep\": 0, \"drop\": [1]}]\n```"}
+	got := dedupVulnerabilities(context.Background(), model, input)
+	if len(got) != 1 {
+		t.Fatalf("expected 1 merged row behind the fence, got %d: %+v", len(got), got)
+	}
+	if got[0].Finding != "SQL injection in login form" {
+		t.Errorf("survivor finding = %q, want the keep-row text unchanged", got[0].Finding)
+	}
+}
+
+func TestStripJSONFences(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{name: "json-fenced", in: "```json\n[{\"keep\": 0}]\n```", want: "[{\"keep\": 0}]"},
+		{name: "bare-fenced", in: "```\n{\"a\": 1}\n```", want: "{\"a\": 1}"},
+		{name: "unfenced", in: "  [{\"a\": 1}]  ", want: "[{\"a\": 1}]"},
+		{name: "fence-only garbage", in: "```json", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := stripJSONFences(tc.in); got != tc.want {
+				t.Errorf("stripJSONFences(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
 // The LLM merge pass may decide WHICH rows form a group, but the survivor is
 // chosen by the deterministic rule — a model response naming an unresolved
 // row as "keep" can never evict a resolved row from publication.
@@ -507,6 +561,91 @@ func TestDedupVulnerabilitiesLLMMissingKeepRejected(t *testing.T) {
 	got := dedupVulnerabilities(context.Background(), model, input)
 	if len(got) != 2 {
 		t.Fatalf("missing-keep op must be rejected; got %d rows: %+v", len(got), got)
+	}
+}
+
+func TestNarrativeIsDegenerate(t *testing.T) {
+	long := "The scope of the assessment covered every in-scope host and its findings."
+	for _, tc := range []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{name: "long line repeated five times", in: strings.Repeat(long+"\n", 5), want: true},
+		{name: "over the byte cap", in: strings.Repeat("x", 64*1024+1), want: true},
+		{name: "clean multi-paragraph report", in: "# Executive Summary\n\nThe engagement confirmed two high-severity findings on the checkout host.\n\n## Detailed Findings\n\nEach finding below is stated exactly once, with scope and impact.\n", want: false},
+		{name: "short line repeated five times", in: strings.Repeat("## Summary\n", 5), want: false},
+		{name: "long line only four times", in: strings.Repeat(long+"\n", 4), want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := narrativeIsDegenerate(tc.in); got != tc.want {
+				t.Errorf("narrativeIsDegenerate = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGenerateNarrativeReportRetriesDegenerateOutput(t *testing.T) {
+	degenerate := strings.Repeat("The scope of the assessment covered every in-scope host and its findings.\n", 6)
+	model := &narrativeStubModel{responses: []string{degenerate, "clean report"}}
+
+	got := generateNarrativeReport(context.Background(), model, "findings go here")
+	if got != "clean report" {
+		t.Fatalf("generateNarrativeReport = %q, want the clean retry output", got)
+	}
+	if len(model.calls) != 2 {
+		t.Fatalf("model calls = %d, want 2 (degenerate first draft + one retry)", len(model.calls))
+	}
+	first := model.calls[0]
+	if first.MaxOutputTokens == nil || *first.MaxOutputTokens != narrativeMaxOutputTokens {
+		t.Errorf("first call MaxOutputTokens = %v, want %d", first.MaxOutputTokens, narrativeMaxOutputTokens)
+	}
+	if first.Temperature == nil || first.FrequencyPenalty == nil {
+		t.Errorf("first call missing Temperature or FrequencyPenalty constraint")
+	}
+	var retryPrompt string
+	for _, msg := range model.calls[1].Prompt {
+		if msg.Role == "system" {
+			continue
+		}
+		for _, part := range msg.Content {
+			if tp, ok := part.(fantasy.TextPart); ok {
+				retryPrompt += tp.Text
+			}
+		}
+	}
+	if !strings.Contains(retryPrompt, "repeated itself") {
+		t.Errorf("retry prompt %q must carry the anti-repetition instruction", retryPrompt)
+	}
+}
+
+// A model stuck in a repetition loop must yield the deterministic fallback
+// report instead of shipping megabytes of repeated prose.
+func TestGenerateFinalReportDegenerateFallsBack(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Cleanup(matrix.ResetDBForTest)
+	matrix.ResetDBForTest()
+
+	degenerate := strings.Repeat("The scope of the assessment covered every in-scope host and its findings.\n", 6)
+	env := &agentEnv{kg: matrix.NewKnowledgeGraph(), model: &narrativeStubModel{responses: []string{degenerate, degenerate}}}
+	defer env.kg.Close()
+	env.cfg.ReportPath = filepath.Join(t.TempDir(), "report.md")
+
+	generateFinalReport(context.Background(), env)
+
+	raw, err := os.ReadFile(env.cfg.ReportPath)
+	if err != nil {
+		t.Fatalf("read report: %v", err)
+	}
+	report := string(raw)
+	if !strings.Contains(report, "# Final Report") {
+		t.Errorf("report must use the deterministic fallback heading")
+	}
+	if !strings.Contains(report, "**Engagement Completed (Failed to generate narrative report).**") {
+		t.Errorf("report must disclose the failed narrative generation")
+	}
+	if strings.Count(report, "The scope of the assessment") > 0 {
+		t.Errorf("degenerate narrative prose leaked into the final report")
 	}
 }
 

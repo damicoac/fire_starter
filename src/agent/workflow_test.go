@@ -855,7 +855,7 @@ func TestDispatchTechniqueTool_CachedPathOtherHostNotEvidence(t *testing.T) {
 }
 
 // TestRunTargetAgentExhaustionMovesToReporting pins the scan-finishing
-// invariant: a target whose per-target iteration budget runs out is
+// invariant: a target whose shared global iteration budget runs out is
 // force-moved to the reporting phase with its partial report saved, so a
 // budget-exhausted target can never leave a run unfinished.
 func TestRunTargetAgentExhaustionMovesToReporting(t *testing.T) {
@@ -870,7 +870,7 @@ func TestRunTargetAgentExhaustionMovesToReporting(t *testing.T) {
 	}
 
 	if model.calls != 3 {
-		t.Fatalf("model calls = %d, want 3 (one per per-target iteration)", model.calls)
+		t.Fatalf("model calls = %d, want 3 (one per global iteration)", model.calls)
 	}
 	if phase := env.kg.GetTargetPhase("budget.example.com"); phase != matrix.PhaseReporting {
 		t.Fatalf("phase after budget exhaustion = %q, want reporting", phase)
@@ -883,8 +883,43 @@ func TestRunTargetAgentExhaustionMovesToReporting(t *testing.T) {
 	}
 }
 
+// TestRunOrchestrationLoopGlobalBudgetSharedAcrossTargets pins max_iters as a
+// run-wide budget: two targets sharing MaxIters=3 make exactly 3 model calls
+// in total — the second target starts, sees the exhausted global counter at
+// its first loop-top check, and is force-moved to reporting without ever
+// reaching the model.
+func TestRunOrchestrationLoopGlobalBudgetSharedAcrossTargets(t *testing.T) {
+	model := &noToolCallModel{}
+	env := newCancelTestEnv(t, model)
+	env.cfg.MaxIters = 3
+	env.kg.AddURL("alpha.example.com", "https://alpha.example.com")
+	env.kg.AddURL("beta.example.com", "https://beta.example.com")
+
+	processed, err := runOrchestrationLoop(context.Background(), env)
+	if err != nil {
+		t.Fatalf("runOrchestrationLoop: %v", err)
+	}
+	if len(processed) != 2 {
+		t.Fatalf("processed = %v, want both targets scheduled", processed)
+	}
+	if model.calls != 3 {
+		t.Fatalf("model calls = %d, want 3 shared across both targets (per-target budgeting would make 6)", model.calls)
+	}
+	if iters := *env.globalIters; iters != 3 {
+		t.Fatalf("globalIters = %d, want 3", iters)
+	}
+	for _, target := range []string{"alpha.example.com", "beta.example.com"} {
+		if phase := env.kg.GetTargetPhase(target); phase != matrix.PhaseReporting {
+			t.Fatalf("phase of %s after global exhaustion = %q, want reporting", target, phase)
+		}
+	}
+	if pending := env.kg.GetPendingTargets(nil); len(pending) != 0 {
+		t.Fatalf("targets still pending after global exhaustion: %v", pending)
+	}
+}
+
 // noToolCallModel answers every Generate with plain text and no tool calls,
-// so the target loop burns its per-target iteration budget without ever
+// so the target loop burns the shared global iteration budget without ever
 // completing the target.
 type noToolCallModel struct {
 	fantasy.LanguageModel
@@ -1363,8 +1398,8 @@ func TestRunOrchestrationLoopStopsSchedulingAfterCancel(t *testing.T) {
 // TestRunOrchestrationLoopRunsUntilAllTargetsReporting pins the scan-finishing
 // invariant: the loop keeps scheduling until every host-scope target has
 // reached the reporting phase — a model that never completes a target still
-// ends with every target reporting (forced out by its per-target budget) and
-// nothing pending.
+// ends with every target reporting (forced out by the shared global budget)
+// and nothing pending.
 func TestRunOrchestrationLoopRunsUntilAllTargetsReporting(t *testing.T) {
 	model := &noToolCallModel{}
 	env := newCancelTestEnv(t, model)
@@ -1387,8 +1422,8 @@ func TestRunOrchestrationLoopRunsUntilAllTargetsReporting(t *testing.T) {
 	if pending := env.kg.GetPendingTargets(nil); len(pending) != 0 {
 		t.Fatalf("pending targets remain after the loop: %v", pending)
 	}
-	if model.calls != 4 {
-		t.Fatalf("model calls = %d, want 4 (per-target budget of 2 for each target)", model.calls)
+	if model.calls != 2 {
+		t.Fatalf("model calls = %d, want 2 (shared budget of 2, exhausted by the first target; the second is force-moved without a call)", model.calls)
 	}
 }
 
