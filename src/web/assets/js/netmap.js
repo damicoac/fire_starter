@@ -145,23 +145,14 @@ export function mountNetworkMap(containerEl, callbacks) {
     b.dataset.val = val;
     if (title) b.title = title;
     b.addEventListener('click', (e) => {
-      // The sitemap root delegates [data-ctl] clicks; without stopping
-      // propagation here the scope pills would be toggled twice (set by this
-      // listener, then reverted by the root's toggleScope) and become no-ops.
+      // The sitemap root also delegates [data-ctl] clicks from the pane
+      // header; stopping propagation keeps overlay buttons handled solely
+      // by this overlay's onControl callback.
       e.stopPropagation();
       call('onControl', ctl, val);
     });
     return b;
   }
-
-  const layoutGrp = ctlGroup('Graph layout');
-  ctlButton(layoutGrp, 'layout', 'tree', 'Tree', 'Tidy tree layout');
-  ctlButton(layoutGrp, 'layout', 'radial', 'Radial', 'Radial rings layout');
-  ctlButton(layoutGrp, 'layout', 'force', 'Force', 'Force-directed layout');
-
-  const scopeGrp = ctlGroup('Graph scope');
-  ctlButton(scopeGrp, 'scope', 'target', 'Target', 'Active target only');
-  ctlButton(scopeGrp, 'scope', 'all', 'All', 'All targets');
 
   const zoomGrp = ctlGroup('Zoom');
   ctlButton(zoomGrp, 'zoom', 'out', '−', 'Zoom out');
@@ -891,11 +882,6 @@ export function mountNetworkMap(containerEl, callbacks) {
       const le = linkEls.get(cur.parentId + '→' + cur.id);
       if (le) { le.classList.add('selected-path'); selectedLinkEls.push(le); }
       cur = G.byId.get(cur.parentId);
-    }
-    for (const b of controlsEl.querySelectorAll('[data-ctl]')) {
-      const c = b.dataset.ctl, v = b.dataset.val;
-      if (c === 'layout') b.classList.toggle('active', v === curModel.layout);
-      else if (c === 'scope') b.classList.toggle('active', v === curModel.scope);
     }
     banner.hidden = autoCollapsed.size === 0;
   }

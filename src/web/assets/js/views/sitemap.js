@@ -355,9 +355,7 @@ function renderGraph(body, s, targets, target, idx) {
         setState({ collapsedNodes: new Map(getState().collapsedNodes) }, 'map');
       },
       onControl: (name, value) => {
-        if (name === 'layout') setState({ sitemapGraphLayout: value }, 'mapctl');
-        else if (name === 'scope') setState({ sitemapGraphScope: value }, 'mapctl');
-        else if (name === 'zoom') {
+        if (name === 'zoom') {
           if (value === 'fit') fitGraph();
           else if (netmap) netmap.zoomBy(value === 'in' ? 1.25 : 0.8);
         }
