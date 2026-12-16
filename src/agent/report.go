@@ -313,13 +313,26 @@ func collectReportVulnerabilities(ctx context.Context, model fantasy.LanguageMod
 // model loop cannot produce an unbounded report.
 const narrativeMaxOutputTokens = int64(8192)
 
-// narrativeMaxBytes and the repeated-line threshold define degenerate
+// narrativeMaxBytes and the repetition thresholds define degenerate
 // runaway-repetition output, treated as a failed generation.
 const narrativeMaxBytes = 64 * 1024
 
+// narrativeShingleWords is the sliding-window size of the word-sequence
+// repetition check and narrativeShingleHits the number of occurrences of
+// one window that make a narrative degenerate. The window slides one word
+// at a time, so a phrase repeated N times yields ~N hits of its leading
+// shingle; the threshold mirrors the repeated-line threshold so a line
+// repeated four times stays acceptable.
+const (
+	narrativeShingleWords = 6
+	narrativeShingleHits  = 5
+)
+
 // narrativeIsDegenerate reports whether s shows a repetition loop:
-// longer than narrativeMaxBytes, or any line of >= 60 chars appearing
-// at least 5 times.
+// longer than narrativeMaxBytes, any line of >= 60 chars appearing at
+// least 5 times, or any 6-word sequence appearing at least 5 times
+// (sliding window over the lowercased words — catches single-line
+// synonym loops that never repeat a full line).
 func narrativeIsDegenerate(s string) bool {
 	if len(s) > narrativeMaxBytes {
 		return true
@@ -332,6 +345,15 @@ func narrativeIsDegenerate(s string) bool {
 		}
 		counts[line]++
 		if counts[line] >= 5 {
+			return true
+		}
+	}
+	fields := strings.Fields(strings.ToLower(s))
+	shingles := make(map[string]int, len(fields))
+	for i := 0; i+narrativeShingleWords <= len(fields); i++ {
+		key := strings.Join(fields[i:i+narrativeShingleWords], " ")
+		shingles[key]++
+		if shingles[key] >= narrativeShingleHits {
 			return true
 		}
 	}
@@ -355,11 +377,11 @@ func stripJSONFences(s string) string {
 }
 
 // generateNarrativeReport asks the LLM for the executive narrative and returns
-// the concatenated text, or "" when generation failed or the model only
-// produced degenerate (repetition-loop) output. Sampling is constrained and a
-// degenerate first draft gets one retry with an anti-repetition instruction;
-// a still-degenerate retry yields "" so the caller falls back to the
-// deterministic report.
+// the concatenated text, or "" when generation failed, the response was
+// truncated at the token cap, or the model only produced degenerate
+// (repetition-loop) output. Sampling is constrained and a failed first draft
+// gets one retry with an anti-repetition instruction; a still-failed retry
+// yields "" so the caller falls back to the deterministic report.
 func generateNarrativeReport(ctx context.Context, model fantasy.LanguageModel, vulnsListStr string) string {
 	if model == nil {
 		return ""
@@ -388,6 +410,10 @@ func generateNarrativeReport(ctx context.Context, model fantasy.LanguageModel, v
 			return ""
 		}
 		text := extractFantasyText(resp)
+		if resp.FinishReason == fantasy.FinishReasonLength {
+			log.Warnf("Narrative report attempt %d was truncated at the token cap (finish_reason=length); retrying", attempt)
+			continue
+		}
 		if !narrativeIsDegenerate(text) {
 			return text
 		}
@@ -424,11 +450,27 @@ func extractFantasyText(resp *fantasy.Response) string {
 func generateFinalReport(ctx context.Context, env *agentEnv) string {
 	vulnsListStr, informationalFindings, vulns := collectReportVulnerabilities(ctx, env.model)
 
-	reportStr := generateNarrativeReport(ctx, env.model, vulnsListStr)
+	hasInformational := len(informationalFindings) > 0
+	hasConfirmed := false
+	for _, v := range vulns {
+		if strings.ToLower(strings.TrimSpace(v.Status)) == matrix.VulnerabilityStatusConfirmed {
+			hasConfirmed = true
+			break
+		}
+	}
 
-	if reportStr == "" {
-		confirmedSummary := buildConfirmedVulnerabilitiesSummary(vulns)
-		reportStr = "# Final Report\n\n**Engagement Completed (Failed to generate narrative report).**\n\n" + confirmedSummary
+	var reportStr string
+	if !hasInformational && !hasConfirmed {
+		// Nothing to narrate: a long LLM generation over an empty register
+		// only invites degenerate padding, so write the deterministic report
+		// directly instead of calling the model.
+		log.Infof("No confirmed or informational findings; writing deterministic report without LLM narrative")
+		reportStr = "# Final Report\n\n**Engagement Completed.**\n\n" + buildConfirmedVulnerabilitiesSummary(vulns)
+	} else {
+		reportStr = generateNarrativeReport(ctx, env.model, vulnsListStr)
+		if reportStr == "" {
+			reportStr = "# Final Report\n\n**Engagement Completed (Failed to generate narrative report).**\n\n" + buildConfirmedVulnerabilitiesSummary(vulns)
+		}
 	}
 
 	reportStr = appendInformationalFindings(reportStr, informationalFindings)

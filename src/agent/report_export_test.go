@@ -367,8 +367,9 @@ func (m *mergeResponseModel) Generate(ctx context.Context, call fantasy.Call) (*
 // when the calls run out) and records every fantasy.Call it received.
 type narrativeStubModel struct {
 	fantasy.LanguageModel
-	responses []string
-	calls     []fantasy.Call
+	responses     []string
+	finishReasons []fantasy.FinishReason
+	calls         []fantasy.Call
 }
 
 func (m *narrativeStubModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
@@ -377,9 +378,13 @@ func (m *narrativeStubModel) Generate(ctx context.Context, call fantasy.Call) (*
 	if idx >= len(m.responses) {
 		idx = len(m.responses) - 1
 	}
-	return &fantasy.Response{Content: fantasy.ResponseContent{
+	resp := &fantasy.Response{Content: fantasy.ResponseContent{
 		fantasy.TextContent{Text: m.responses[idx]},
-	}}, nil
+	}}
+	if idx < len(m.finishReasons) {
+		resp.FinishReason = m.finishReasons[idx]
+	}
+	return resp, nil
 }
 
 func dedupRow(target, finding, status, severity string, dt time.Time) matrix.VulnInfo {
@@ -578,6 +583,9 @@ func TestNarrativeIsDegenerate(t *testing.T) {
 		{name: "clean multi-paragraph report", in: "# Executive Summary\n\nThe engagement confirmed two high-severity findings on the checkout host.\n\n## Detailed Findings\n\nEach finding below is stated exactly once, with scope and impact.\n", want: false},
 		{name: "short line repeated five times", in: strings.Repeat("## Summary\n", 5), want: false},
 		{name: "long line only four times", in: strings.Repeat(long+"\n", 4), want: false},
+		{name: "single-line word loop no newlines", in: strings.Repeat("promises kept ", 40), want: true},
+		{name: "single-line synonym run", in: "The assessment finished " + strings.Repeat("pinpoint ", 30), want: true},
+		{name: "realistic drift paragraph", in: "The engagement concluded cleanly and successfully completed all promised deliverables promised delivered " + strings.Repeat("promises kept ", 8) + "across every phase phase phase.", want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := narrativeIsDegenerate(tc.in); got != tc.want {
@@ -621,12 +629,53 @@ func TestGenerateNarrativeReportRetriesDegenerateOutput(t *testing.T) {
 	}
 }
 
+// A response truncated at the token cap is an incomplete document, never
+// publishable: it must be retried like degenerate output.
+func TestGenerateNarrativeReportRetriesTruncatedOutput(t *testing.T) {
+	model := &narrativeStubModel{
+		responses:     []string{"clean but truncated", "clean report"},
+		finishReasons: []fantasy.FinishReason{fantasy.FinishReasonLength, fantasy.FinishReasonStop},
+	}
+
+	got := generateNarrativeReport(context.Background(), model, "findings go here")
+	if got != "clean report" {
+		t.Fatalf("generateNarrativeReport = %q, want the clean retry output", got)
+	}
+	if len(model.calls) != 2 {
+		t.Fatalf("model calls = %d, want 2 (truncated first draft + one retry)", len(model.calls))
+	}
+}
+
+func TestGenerateNarrativeReportFallsBackWhenAlwaysTruncated(t *testing.T) {
+	model := &narrativeStubModel{
+		responses:     []string{"x"},
+		finishReasons: []fantasy.FinishReason{fantasy.FinishReasonLength},
+	}
+
+	got := generateNarrativeReport(context.Background(), model, "findings go here")
+	if got != "" {
+		t.Fatalf("generateNarrativeReport = %q, want empty so the caller falls back", got)
+	}
+	if len(model.calls) != 2 {
+		t.Fatalf("model calls = %d, want 2 (both truncated attempts)", len(model.calls))
+	}
+}
+
 // A model stuck in a repetition loop must yield the deterministic fallback
-// report instead of shipping megabytes of repeated prose.
+// report instead of shipping megabytes of repeated prose. Seeds one confirmed
+// finding so the register is non-empty: an empty register short-circuits the
+// LLM entirely (see TestGenerateFinalReportSkipsLLMWhenNoFindings).
 func TestGenerateFinalReportDegenerateFallsBack(t *testing.T) {
+	requireTestDB(t)
 	t.Chdir(t.TempDir())
-	t.Cleanup(matrix.ResetDBForTest)
-	matrix.ResetDBForTest()
+	if err := matrix.LogVulnerabilityWithStatus(
+		"VULN-TEST-0100", "app.example.com", "SQL injection in login form",
+		"Union-based SQL injection on login",
+		"yes", matrix.VulnerabilityStatusConfirmed, matrix.VulnerabilitySeverityHigh,
+		matrix.VulnEvidence{},
+	); err != nil {
+		t.Fatalf("failed to seed confirmed finding: %v", err)
+	}
 
 	degenerate := strings.Repeat("The scope of the assessment covered every in-scope host and its findings.\n", 6)
 	env := &agentEnv{kg: matrix.NewKnowledgeGraph(), model: &narrativeStubModel{responses: []string{degenerate, degenerate}}}
@@ -648,6 +697,38 @@ func TestGenerateFinalReportDegenerateFallsBack(t *testing.T) {
 	}
 	if strings.Count(report, "The scope of the assessment") > 0 {
 		t.Errorf("degenerate narrative prose leaked into the final report")
+	}
+}
+
+// An empty register (no confirmed, no informational findings) must not invoke
+// the LLM at all: the deterministic report is written directly.
+func TestGenerateFinalReportSkipsLLMWhenNoFindings(t *testing.T) {
+	requireTestDB(t)
+	t.Chdir(t.TempDir())
+
+	model := &narrativeStubModel{}
+	env := &agentEnv{kg: matrix.NewKnowledgeGraph(), model: model}
+	defer env.kg.Close()
+	env.cfg.ReportPath = filepath.Join(t.TempDir(), "report.md")
+
+	generateFinalReport(context.Background(), env)
+
+	if len(model.calls) != 0 {
+		t.Fatalf("model calls = %d, want 0 (empty register must skip the LLM)", len(model.calls))
+	}
+	raw, err := os.ReadFile(env.cfg.ReportPath)
+	if err != nil {
+		t.Fatalf("read report: %v", err)
+	}
+	report := string(raw)
+	if !strings.Contains(report, "# Final Report") {
+		t.Errorf("report must use the deterministic heading")
+	}
+	if !strings.Contains(report, "**Engagement Completed.**") {
+		t.Errorf("report must not disclose a failed narrative generation when the LLM was skipped; got:\n%s", report)
+	}
+	if !strings.Contains(report, "No confirmed vulnerabilities were detected") {
+		t.Errorf("report must state that no confirmed vulnerabilities were detected")
 	}
 }
 
