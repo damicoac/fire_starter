@@ -2,7 +2,7 @@
 // pills, sortable-receive table (pre-sorted by getAllFindings), detail pane.
 
 import { getState, setState, getAllFindings, getSeverityCounts, FINDINGS_STATUS_CYCLE } from '/js/state.js';
-import { escapeHTML, severitySummaryBadgesHTML, severityBadgeHTML, statusBadgeHTML } from '/js/format.js';
+import { escapeHTML, renderMarkdown, severitySummaryBadgesHTML, severityBadgeHTML, statusBadgeHTML } from '/js/format.js';
 import { createDblClickTracker } from '/js/dom.js';
 
 const STATUS_PILLS = FINDINGS_STATUS_CYCLE.map((st) => [st, st || 'all']);
@@ -138,7 +138,7 @@ export function render(root) {
         `<td>${severityBadgeHTML(f.severity)}</td>` +
         `<td>${statusBadgeHTML(f.status)}</td>` +
         `<td>${escapeHTML(f.target)}</td>` +
-        `<td class="finding-text"><span class="row-summary">${escapeHTML(f.finding)}</span></td></tr>`
+        `<td><span class="row-summary">${escapeHTML(f.finding)}</span></td></tr>`
       );
     })
     .join('');
@@ -181,7 +181,7 @@ export function render(root) {
       `<div class="detail-badges">${severityBadgeHTML(f.severity)} ${statusBadgeHTML(f.status)}</div>` +
       meta +
       '<div class="detail-section-label">Finding</div>' +
-      `<div class="finding-body">${escapeHTML(f.finding)}</div>` +
+      `<div class="finding-body md">${renderMarkdown(f.finding)}</div>` +
       poc;
   }
 }

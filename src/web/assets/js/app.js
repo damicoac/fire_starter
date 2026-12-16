@@ -11,7 +11,7 @@ import * as sitemap from '/js/views/sitemap.js';
 import * as findings from '/js/views/findings.js';
 import * as report from '/js/views/report.js';
 import * as settings from '/js/views/settings.js';
-import { followScan, stopScan, deleteScan, refreshScans, loadReport, abortStream, getApi, focusTab } from '/js/actions.js';
+import { followScan, stopScan, refreshScans, loadReport, abortStream, getApi, focusTab } from '/js/actions.js';
 
 const views = { scans, logs, targets, sitemap, findings, report };
 
@@ -227,16 +227,12 @@ function onKeyDown(e) {
       e.preventDefault();
       break;
     case 'n': setState({ activeModal: 'settings', settingsFocus: 'scan' }, 'key:n'); break;
-    case 'd': if (tab === 'scans' && s.selectedScanId) deleteScan(s.selectedScanId); break;
+    case 'd': if (tab === 'scans') views.scans.armOrDeleteScan(s.selectedScanId); break;
     case 'r': refreshScans(); break;
     case '?': setState({ activeModal: 'help' }, 'key:?'); break;
     case 'v': if (tab === 'sitemap') sitemap.toggleViewMode(); break;
     case 'a': if (tab === 'sitemap') sitemap.toggleScope(); break;
     case '0': if (tab === 'sitemap') sitemap.fitGraph(); break;
-    case 'q':
-      // no quit on the web — q only closes any open UI (terminal-era habit)
-      if (s.activeModal) setState({ activeModal: null }, 'key:q');
-      break;
     default:
       break;
   }

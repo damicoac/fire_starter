@@ -3,7 +3,7 @@
 // filter state so toggling `v` preserves everything.
 
 import { getState, setState, getSortedTargets, getTargetVulns, SITEMAP_FILTERS } from '/js/state.js';
-import { escapeHTML, statusBand, statusBadgeHTML, severityBadgeHTML } from '/js/format.js';
+import { escapeHTML, renderMarkdown, statusBand, statusBadgeHTML, severityBadgeHTML } from '/js/format.js';
 import { filterMatches, joinSitePath, sortedChildren, countDescendants } from '/js/sitemap-shared.js';
 import { mountNetworkMap } from '/js/netmap.js';
 
@@ -309,7 +309,7 @@ function renderHeader(root, s, targets, target, idx) {
         `<button class="pill ${s.sitemapGraphScope === 'target' ? 'active' : ''}" data-ctl="scope" title="a">Target scope</button>` +
         `<button class="pill ${s.sitemapGraphScope === 'all' ? 'active' : ''}" data-ctl="scope" title="a">All scope</button>` +
         `<span class="legend">layout:</span>` +
-        layoutPill('tree', 'Tree') + layoutPill('radial', 'Radial') + layoutPill('force', 'Force')
+        layoutPill('tree', 'Tree') + layoutPill('radial', 'Radial')
       : '');
 }
 
@@ -416,6 +416,11 @@ function renderTree(body, s, target) {
   pane.innerHTML = rows.map((row) => {
     const marker = row.expandable ? (row.expanded ? '▾' : '▸') : ' ';
     const indent = `<span class="tree-indent" style="width:${row.depth * 2}ch"></span>`;
+    // Dimmed parent prefix + final segment; dir/f-bold (folder emphasis)
+    // move onto the path span. The full path lives in the row title.
+    const slashIdx = row.fullPath.lastIndexOf('/');
+    const parent = row.fullPath.slice(0, slashIdx + 1);
+    const seg = row.fullPath.slice(slashIdx + 1);
     const pathCls = row.expandable ? 'dir' + (row.expanded ? ' f-bold' : '') : '';
     const method = row.node.method ? ` <span class="method-tag">[${escapeHTML(row.node.method)}]</span>` : '';
     const status = row.node.status_code > 0 ? ` <span class="status-tag ${statusClass(row.node.status_code)}">[${row.node.status_code}]</span>` : '';
@@ -423,9 +428,9 @@ function renderTree(body, s, target) {
       ? ` <span class="param-tag">?${escapeHTML(row.node.parameters.join(','))}</span>` : '';
     const collapsedBadge = row.expandable && !row.expanded
       ? ` <span class="counter-pill" style="--badge-bg:var(--fg-muted)">+${countDescendants(row.node, s.sitemapFilter)}</span>` : '';
-    return `<div class="tree-row${row.fullPath === s.selectedNodePath ? ' selected' : ''}" data-path="${escapeHTML(row.fullPath)}">` +
-      indent + `<span class="caret">${marker}</span> ` +
-      `<span class="${pathCls}">${escapeHTML(row.fullPath)}</span>` + method + status + params + collapsedBadge +
+    return `<div class="tree-row${row.fullPath === s.selectedNodePath ? ' selected' : ''}" data-path="${escapeHTML(row.fullPath)}" title="${escapeHTML(row.fullPath)}">` +
+      indent + `<span class="caret">${marker}</span>` +
+      `<span class="tree-path${pathCls ? ' ' + pathCls : ''}"><span class="tree-parent">${escapeHTML(parent)}</span>${escapeHTML(seg)}</span>` + method + status + params + collapsedBadge +
       `</div>`;
   }).join('');
 
@@ -470,7 +475,7 @@ function renderDetail(body) {
   let discovered = 'unknown';
   if (node.discovered) {
     const d = new Date(node.discovered);
-    if (!Number.isNaN(d.getTime())) discovered = d.toISOString().replace('T', ' ').replace('Z', 'Z');
+    if (!Number.isNaN(d.getTime())) discovered = d.toISOString().slice(0, 16).replace('T', ' ');
   }
   const params = node.parameters || [];
 
@@ -486,6 +491,6 @@ function renderDetail(body) {
     (vulns.length === 0
       ? `<div class="f-muted">None</div>`
       : `<ul>${vulns.map((v) => v.candidate
-          ? `<li class="vuln-line"><span class="badge b-gray">candidate</span> ${escapeHTML(v.summary)}</li>`
-          : `<li class="vuln-line">${statusBadgeHTML(v.Status)} ${severityBadgeHTML(v.Severity)} ${escapeHTML(v.Finding)}</li>`).join('')}</ul>`);
+          ? `<li class="vuln-line"><span class="badge b-gray">candidate</span> ${renderMarkdown(v.summary)}</li>`
+          : `<li class="vuln-line">${statusBadgeHTML(v.Status)} ${severityBadgeHTML(v.Severity)} ${renderMarkdown(v.Finding)}</li>`).join('')}</ul>`);
 }

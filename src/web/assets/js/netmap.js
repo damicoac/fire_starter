@@ -6,7 +6,7 @@
 // model: { targets: KGTargetDTO[] (sorted), kg: KGSnapshot|null (vuln lookups),
 //          scope: 'target'|'all', targetIdx: int,
 //          filter: 'all'|'no3xx'|'no4xx', collapsed: Set<string> (ACTIVE target's full paths),
-//          selectedHost, selectedPath, layout: 'tree'|'radial'|'force', fitRequested? }
+//          selectedHost, selectedPath, layout: 'tree'|'radial', fitRequested? }
 //
 // Filter/collapse semantics (invariant since the terminal-client era):
 //   - siteFilter.matches(status): no3xx hides 300≤s<400, no4xx hides s≥400;
@@ -37,7 +37,6 @@ const HUB_W = 170;
 const HUB_H = 42;
 const AUTO_LIMIT = 300;      // visible nodes above which auto-collapse kicks in
 const AUTO_DEPTH = 3;        // auto-collapse nodes at depth >= 3
-const FORCE_TICKS = 120;     // synchronous force-simulation cap
 
 // ─── small helpers ─────────────────────────────────────────────────────────
 
@@ -62,6 +61,23 @@ function htmlEl(tag, cls, parent) {
 function truncLabel(s, max) {
   s = String(s == null ? '' : s);
   return s.length > max ? s.slice(0, max - 1) + '…' : s;
+}
+
+/** Canvas 2D measurer for SVG label widths — same font stack as --mono /
+ * .netmap-svg text — replacing char-count width heuristics. */
+const measureCtx = document.createElement('canvas').getContext('2d');
+
+function textW(s, px, weight = 400) {
+  measureCtx.font = `${weight === 700 ? '700 ' : ''}${px}px 'JetBrains Mono', ui-monospace, Menlo, monospace`;
+  return measureCtx.measureText(s).width;
+}
+
+/** 'YYYY-MM-DD HH:MM' from an ISO timestamp ('unknown'/raw on parse miss). */
+function fmtDate(iso) {
+  if (!iso) return 'unknown';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toISOString().slice(0, 16).replace('T', ' ');
 }
 
 /** HTTP status → dot fill: 2xx green / 3xx yellow / 4xx+ red / 0 gray. */
@@ -166,7 +182,11 @@ export function mountNetworkMap(containerEl, callbacks) {
     '<span>2xx</span><span class="swatch" style="background:var(--green)"></span>' +
     '<span>3xx</span><span class="swatch" style="background:var(--yellow)"></span>' +
     '<span>4xx+</span><span class="swatch" style="background:var(--red)"></span>' +
+    '<span>[GET]</span><span class="swatch" style="background:var(--orange)"></span>' +
+    '<span>?N</span><span class="swatch" style="background:var(--yellow)"></span>' +
+    '<span>+N</span><span class="swatch" style="border:2px solid var(--pink)"></span>' +
     '<span>Host</span><span class="swatch" style="background:var(--surface-elevated);border:1px solid var(--border)"></span>' +
+    '<span>Severe vulns</span><span class="swatch ring"></span>' +
     '<span>Selected</span><span class="swatch" style="background:var(--pink)"></span>';
 
   const banner = htmlEl('div', 'netmap-banner', containerEl);
@@ -180,6 +200,12 @@ export function mountNetworkMap(containerEl, callbacks) {
 
   const tooltip = htmlEl('div', 'netmap-tooltip', containerEl);
   tooltip.style.display = 'none';
+
+  // Filter-empty notice (graph mode): shown when the filter removes every
+  // path node. No-data-at-all is covered by the sitemap empty state.
+  const emptyEl = htmlEl('div', 'netmap-empty', containerEl);
+  emptyEl.hidden = true;
+  emptyEl.textContent = 'No paths match the active filter — cycle the filter pills (x) to widen it.';
 
   // ── view state ──────────────────────────────────────────────────────────
   let destroyed = false;
@@ -213,7 +239,7 @@ export function mountNetworkMap(containerEl, callbacks) {
       collapsed,
       selectedHost: m && m.selectedHost != null ? String(m.selectedHost) : '',
       selectedPath: m && m.selectedPath != null ? String(m.selectedPath) : '/',
-      layout: m && (m.layout === 'radial' || m.layout === 'force') ? m.layout : 'tree',
+      layout: m && m.layout === 'radial' ? m.layout : 'tree',
       kg: m && m.kg ? m.kg : null,
       fitRequested: !!(m && m.fitRequested),
     };
@@ -375,7 +401,6 @@ export function mountNetworkMap(containerEl, callbacks) {
         target: null, pulse: false, ports: 0, vulns: 0, phase: '', type: '',
         score: 0, subtitle: '',
       });
-      nd.w = pillWidth(nd);
       addLink(g, parentId, id);
       if (isCollapsed(host, p)) {
         nd.collapsedHere = true;
@@ -383,6 +408,7 @@ export function mountNetworkMap(containerEl, callbacks) {
       } else {
         walkChildren(g, child, p, depth + 1, host, id);
       }
+      nd.w = pillWidth(nd); // after collapse marking: badge width counts
     }
   }
 
@@ -421,7 +447,6 @@ export function mountNetworkMap(containerEl, callbacks) {
 
   function layoutGraph() {
     if (curModel.layout === 'radial') layoutRadial();
-    else if (curModel.layout === 'force') layoutForce();
     else layoutTree();
   }
 
@@ -456,104 +481,101 @@ export function mountNetworkMap(containerEl, callbacks) {
       }
       return nd._angle;
     };
-    for (const nd of G.nodes) {
-      const a = angleOf(nd);
-      const r = nd.depth * R_STEP;
-      nd.x = r * Math.cos(a);
-      nd.y = r * Math.sin(a);
-    }
-  }
+    for (const nd of G.nodes) angleOf(nd);
 
-  /** Bounded spring-repulsion sim, capped at FORCE_TICKS synchronous ticks,
-   * seeded from the tree layout (stable across repeated updates). */
-  function layoutForce() {
-    layoutTree();
-    const N = G.nodes;
-    if (!N.length) return;
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const nd of N) {
-      if (nd.x < minX) minX = nd.x;
-      if (nd.x > maxX) maxX = nd.x;
-      if (nd.y < minY) minY = nd.y;
-      if (nd.y > maxY) maxY = nd.y;
+    // Deterministic collision relaxation, rings deepest-first: each ring is
+    // swept forward enforcing a min angular gap ((w_i+w_j)/2 + 18) / r, the
+    // wraparound slack is spread evenly (centroid preserved), and parents
+    // re-center on their relaxed children before the next shallower ring is
+    // processed — subtree angular order (and thus links) never crosses.
+    const byDepth = new Map();
+    for (const nd of G.nodes) {
+      if (nd.depth < 1) continue;
+      let ring = byDepth.get(nd.depth);
+      if (!ring) byDepth.set(nd.depth, (ring = []));
+      ring.push(nd);
     }
-    const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-    const n = N.length;
-    const px = new Float64Array(n), py = new Float64Array(n);
-    const vx = new Float64Array(n), vy = new Float64Array(n);
-    const size = new Float64Array(n);
-    const idx = new Map();
-    for (let i = 0; i < n; i++) {
-      px[i] = N[i].x - cx;
-      py[i] = N[i].y - cy;
-      size[i] = Math.max(N[i].w, N[i].h);
-      idx.set(N[i].id, i);
-    }
-    const links = [];
-    for (const lk of G.links) {
-      const a = idx.get(lk.source), b = idx.get(lk.target);
-      if (a !== undefined && b !== undefined) links.push(a, b);
-    }
-    const bounds = Math.max(600, Math.max(maxX - minX, maxY - minY) * 1.2);
-    const CUT2 = 700 * 700;
-    for (let tick = 0; tick < FORCE_TICKS; tick++) {
-      const fx = new Float64Array(n), fy = new Float64Array(n);
-      // Pairwise repulsion + overlap separation (cutoff for speed).
-      for (let i = 0; i < n; i++) {
-        for (let j = i + 1; j < n; j++) {
-          const dx = px[j] - px[i], dy = py[j] - py[i];
-          const d2 = dx * dx + dy * dy;
-          if (d2 > CUT2) continue;
-          const d = Math.sqrt(d2) || 0.01;
-          const minD = (size[i] + size[j]) / 2 + 34;
-          let f = 26000 / d2;
-          if (d < minD) f += (minD - d) * 0.6;
-          const ux = dx / d, uy = dy / d;
-          fx[i] -= ux * f; fy[i] -= uy * f;
-          fx[j] += ux * f; fy[j] += uy * f;
+    const depths = [...byDepth.keys()].sort((a, b) => b - a);
+    for (const d of depths) {
+      const ring = byDepth.get(d).slice().sort((a, b) => a._angle - b._angle);
+      const n = ring.length;
+      let r = d * R_STEP;
+      // Ring 1 must clear the depth-0 center card(s) at every angle: the
+      // card's widest box plus the widest ring pill, plus margin. Without
+      // this a wide ring-1 pill aligned with the card's horizontal band
+      // overlaps it (neighbor gaps alone never see the center).
+      if (d === 1) {
+        let centerMax = 0;
+        for (const nd of G.nodes) if (nd.depth === 0 && nd.w > centerMax) centerMax = nd.w;
+        if (centerMax > 0) {
+          let ringMax = 0;
+          for (const nd of ring) if (nd.w > ringMax) ringMax = nd.w;
+          r = Math.max(r, centerMax / 2 + ringMax / 2 + 24);
         }
       }
-      // Link springs.
-      for (let li = 0; li < links.length; li += 2) {
-        const a = links[li], b = links[li + 1];
-        const dx = px[b] - px[a], dy = py[b] - py[a];
-        const d = Math.hypot(dx, dy) || 0.01;
-        const f = (d - 165) * 0.045;
-        const ux = dx / d, uy = dy / d;
-        fx[a] += ux * f; fy[a] += uy * f;
-        fx[b] -= ux * f; fy[b] -= uy * f;
+      if (n > 1) {
+        // The ring's circumference must fit its total min-gap budget; grow r
+        // (bounded passes; residual overlap stays tooltip-readable) until it
+        // does.
+        for (let pass = 0; pass < 3; pass++) {
+          let budget = 0;
+          for (let i = 0; i < n; i++) {
+            const j = (i + 1) % n;
+            budget += (ring[i].w + ring[j].w) / 2 + 18;
+          }
+          const need = Math.ceil(budget / (2 * Math.PI)) + 2;
+          if (need <= r) break;
+          r = need;
+        }
+        const pos = new Array(n);
+        pos[0] = ring[0]._angle;
+        for (let i = 0; i < n - 1; i++) {
+          pos[i + 1] = pos[i] + ((ring[i].w + ring[i + 1].w) / 2 + 18) / r;
+        }
+        const wrapGap = ((ring[n - 1].w + ring[0].w) / 2 + 18) / r;
+        const slack = Math.max(0, ring[0]._angle + 2 * Math.PI - pos[n - 1] - wrapGap);
+        const shift = slack / n;
+        for (let i = 0; i < n; i++) ring[i]._angle = pos[i] + shift;
       }
-      let moved = 0;
-      for (let i = 0; i < n; i++) {
-        fx[i] -= px[i] * 0.008; fy[i] -= py[i] * 0.008; // centering
-        vx[i] = (vx[i] + fx[i]) * 0.82;
-        vy[i] = (vy[i] + fy[i]) * 0.82;
-        const vm = Math.hypot(vx[i], vy[i]);
-        if (vm > 26) { vx[i] *= 26 / vm; vy[i] *= 26 / vm; }
-        px[i] = clamp(px[i] + vx[i], -bounds, bounds);
-        py[i] = clamp(py[i] + vy[i], -bounds, bounds);
-        moved += Math.abs(vx[i]) + Math.abs(vy[i]);
+      for (const nd of ring) {
+        nd.x = r * Math.cos(nd._angle);
+        nd.y = r * Math.sin(nd._angle);
       }
-      if (tick > 10 && moved < 0.5) break;
+      // Parents at depth d-1 take the mean of their relaxed children's
+      // angles before ring d-1 is processed.
+      const parentIds = new Set();
+      for (const nd of ring) if (nd.parentId) parentIds.add(nd.parentId);
+      for (const pid of parentIds) {
+        const parent = G.byId.get(pid);
+        if (!parent || parent.depth < 1) continue;
+        let sum = 0;
+        for (const cid of parent.childrenIds) sum += G.byId.get(cid)._angle;
+        parent._angle = sum / parent.childrenIds.length;
+      }
     }
-    for (let i = 0; i < n; i++) { N[i].x = px[i]; N[i].y = py[i]; }
+    // Roots stay at the center.
+    for (const nd of G.nodes) {
+      if (nd.depth < 1) {
+        nd.x = 0;
+        nd.y = 0;
+      }
+    }
   }
 
   // ── SVG rendering ───────────────────────────────────────────────────────
 
   function pillWidth(nd) {
-    let w = 22 + 8; // left pad + status dot
-    if (nd.method) w += (nd.method.length + 2) * 6.6 + 8; // "[GET]"
-    w += nd.label.length * 7.3;
+    const isEndpoint = !!nd.method || nd.status > 0;
+    let w = 30; // left pad + status dot
+    if (nd.method) w += textW('[' + nd.method.toUpperCase() + ']', 10.5) + 8;
+    w += textW(nd.label, 12, isEndpoint ? 400 : 600);
+    if (nd.status > 0) w += textW(String(nd.status), 10) + 6;
     if (nd.params.length) w += 26;
-    if (nd.collapsedHere) w += 36;
+    if (nd.collapsedHere) w += Math.max(30, Math.ceil(textW('+' + nd.descCount, 10.5, 700)) + 12) + 6;
     return Math.ceil(w + 12);
   }
 
   function linkD(s, t) {
-    if (curModel.layout === 'force') {
-      return 'M' + s.x + ' ' + s.y + 'L' + t.x + ' ' + t.y;
-    }
     if (curModel.layout === 'radial') {
       const r1 = Math.hypot(s.x, s.y), r2 = Math.hypot(t.x, t.y);
       const a1 = Math.atan2(s.y, s.x), a2 = Math.atan2(t.y, t.x);
@@ -610,32 +632,39 @@ export function mountNetworkMap(containerEl, callbacks) {
       if (nd.method) {
         const mt = svgEl('text', { x: cur, y: 0, dy: '0.35em', 'font-size': 10.5, fill: 'var(--orange)' }, g);
         setTxt(mt, '[' + nd.method.toUpperCase() + ']');
-        cur += (nd.method.length + 2) * 6.6 + 8;
+        cur += textW('[' + nd.method.toUpperCase() + ']', 10.5) + 8;
       }
       const st = svgEl('text', {
         x: cur, y: 0, dy: '0.35em', 'font-size': 12,
         'font-weight': isEndpoint ? 400 : 600,
       }, g);
       setTxt(st, nd.label);
-      cur += nd.label.length * 7.3;
+      cur += textW(nd.label, 12, isEndpoint ? 400 : 600);
+      if (nd.status > 0) {
+        // Status number on the pill: colorblind redundancy next to the dot.
+        const stat = svgEl('text', { x: cur + 6, y: 0, dy: '0.35em', 'font-size': 10, fill: 'var(--fg-muted)' }, g);
+        setTxt(stat, String(nd.status));
+        cur += textW(String(nd.status), 10) + 6;
+      }
       if (nd.params.length) {
         const pt = svgEl('text', { x: cur + 4, y: 0, dy: '0.35em', 'font-size': 10.5, fill: 'var(--yellow)' }, g);
         setTxt(pt, '?' + nd.params.length);
       }
       if (nd.collapsedHere) {
-        const bx = nd.w / 2 - 40;
+        const badgeW = Math.max(30, Math.ceil(textW('+' + nd.descCount, 10.5, 700)) + 12);
+        const bx = nd.w / 2 - badgeW - 6;
         const bg = svgEl('g', { class: 'plus-badge' }, g);
         svgEl('rect', {
-          x: bx, y: -9, width: 30, height: 18, rx: 9,
+          x: bx, y: -9, width: badgeW, height: 18, rx: 9,
           fill: 'var(--surface-elevated)', stroke: 'var(--pink)',
         }, bg);
         const bt = svgEl('text', {
-          x: bx + 15, y: 0, dy: '0.35em', 'font-size': 10.5,
+          x: bx + badgeW / 2, y: 0, dy: '0.35em', 'font-size': 10.5,
           fill: 'var(--pink)', 'text-anchor': 'middle', 'font-weight': 700,
         }, bg);
         setTxt(bt, '+' + nd.descCount);
         const hit = svgEl('rect', {
-          x: bx - 3, y: -12, width: 36, height: 24, fill: 'transparent',
+          x: bx - 3, y: -12, width: badgeW + 6, height: 24, fill: 'transparent',
         }, bg);
         hit.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -657,10 +686,18 @@ export function mountNetworkMap(containerEl, callbacks) {
         class: 'host-accent', x: -w / 2 + 1, y: -h / 2 + 1, width: 4, height: h - 2, rx: 2,
         fill: nd.kind === 'hub' ? 'var(--pink)' : 'var(' + phaseColorVar(nd.phase) + ')',
       }, g);
-      const name = svgEl('text', {
+      let name = nd.kind === 'hub' ? '🌐 ' + nd.label : nd.label;
+      // Truncate to the measured available width (badge reserves its share).
+      const nameAvail = w - 28 - (nd.collapsedHere
+        ? Math.max(30, Math.ceil(textW('+' + nd.descCount, 10.5, 700)) + 12) + 12 : 0);
+      if (textW(name, 12.5, 700) > nameAvail) {
+        while (name.length > 4 && textW(name + '…', 12.5, 700) > nameAvail) name = name.slice(0, -1);
+        name += '…';
+      }
+      const nameEl = svgEl('text', {
         x: -w / 2 + 14, y: -h / 2 + 18, 'font-size': 12.5, 'font-weight': 700,
       }, g);
-      setTxt(name, nd.kind === 'hub' ? '🌐 ' + nd.label : nd.label);
+      setTxt(nameEl, name);
       const sub = svgEl('text', { x: -w / 2 + 14, y: h / 2 - 9, class: 'dim', 'font-size': 10.5 }, g);
       if (nd.kind === 'hub') {
         setTxt(sub, nd.subtitle);
@@ -734,7 +771,7 @@ export function mountNetworkMap(containerEl, callbacks) {
     lines.push(escapeHTML('status: ' + (nd.status > 0 ? nd.status : '—')));
     if (nd.contentType) lines.push(escapeHTML('content-type: ' + nd.contentType));
     if (nd.params.length) lines.push(escapeHTML('params: ' + nd.params.join(', ')));
-    lines.push(escapeHTML('discovered: ' + (nd.discovered || 'unknown')));
+    lines.push(escapeHTML('discovered: ' + fmtDate(nd.discovered)));
     return lines;
   }
 
@@ -765,6 +802,7 @@ export function mountNetworkMap(containerEl, callbacks) {
 
   function applyTransform() {
     viewport.setAttribute('transform', 'translate(' + tx + ' ' + ty + ') scale(' + k + ')');
+    svg.classList.toggle('lod-low', k < 0.45);
   }
 
   function viewSize() {
@@ -916,6 +954,8 @@ export function mountNetworkMap(containerEl, callbacks) {
       renderGraph();
     }
     refresh();
+    const pathNodes = G.nodes.filter((nd) => nd.kind === 'path').length;
+    emptyEl.hidden = !(pathNodes === 0 && curModel.filter !== 'all');
     if (curModel.fitRequested || firstUpdate) {
       // First mount fits the first non-empty graph; an explicit
       // fitRequested is always honored (even on an empty graph).

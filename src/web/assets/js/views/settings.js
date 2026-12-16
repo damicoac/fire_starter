@@ -274,6 +274,10 @@ async function onSubmit(e) {
 }
 
 function onClick(e) {
+  if (e.target.closest('#settings-close')) {
+    setState({ activeModal: null }, 'form:close');
+    return;
+  }
   if (e.target.closest('#form-cancel')) {
     setState({ activeModal: null }, 'form:cancel');
     return;
@@ -357,7 +361,7 @@ function groupedFieldRows() {
 function populate(panel) {
   const api = getApi();
   panel.innerHTML =
-    `<h2>Settings</h2>` +
+    `<h2>Settings<button type="button" class="modal-close" id="settings-close" aria-label="Close settings">×</button></h2>` +
 
     `<h3 class="settings-h">Connection</h3>` +
     `<div class="form-grid">` +
@@ -378,7 +382,7 @@ function populate(panel) {
       groupedFieldRows() +
       `<datalist id="provider-list">${PROVIDERS.map((p) => `<option value="${p}"></option>`).join('')}</datalist>` +
       `<div class="form-actions">` +
-        `<button type="button" class="btn" id="form-cancel">Close</button>` +
+        `<button type="button" class="btn" id="form-cancel">Cancel</button>` +
         `<button type="submit" class="btn btn-primary" id="form-submit"${submitting ? ' disabled' : ''}>Start Scan</button>` +
       `</div>` +
       `<div class="form-err">${errorHTML()}</div>` +

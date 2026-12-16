@@ -358,7 +358,7 @@ export function renderLogEntry(entry, opts = {}) {
     if (idx !== -1) {
       const unquoted = unquoteGoString(line.slice(idx + 5));
       if (unquoted !== null) {
-        return ts + chatBadge + `<div class="log-quote">${escapeHTML(unquoted.trim())}</div>`;
+        return ts + chatBadge + `<div class="log-quote md">${renderMarkdown(unquoted.trim())}</div>`;
       }
     }
     return ts + spliceBadge(line, "LLM_CHAT_MESSAGE", chatBadge);
@@ -581,30 +581,11 @@ function renderBlocks(lines) {
       continue;
     }
 
-    // Unordered / ordered lists (flat, with lazy continuation lines)
-    const ul = line.match(/^\s*[-*+]\s+(.*)$/);
-    const ol = line.match(/^\s*(\d+)[.)]\s+(.*)$/);
-    if (ul || ol) {
-      const ordered = !ul;
-      const itemRe = ordered ? /^\s*\d+[.)]\s+(.*)$/ : /^\s*[-*+]\s+(.*)$/;
-      const items = [ordered ? ol[2] : ul[1]];
-      let start = 1;
-      if (ordered) start = parseInt(ol[1], 10);
-      i++;
-      while (i < lines.length && lines[i].trim()) {
-        const li = lines[i].match(itemRe);
-        if (li) {
-          items.push(li[1]);
-          i++;
-          continue;
-        }
-        if (isBlockStart(lines[i], lines, i)) break;
-        items[items.length - 1] += `\n${lines[i].trim()}`; // lazy continuation
-        i++;
-      }
-      const startAttr = ordered && start !== 1 ? ` start="${start}"` : "";
-      const tag = ordered ? "ol" : "ul";
-      out.push(`<${tag}${startAttr}>${items.map((it) => `<li>${inline(it)}</li>`).join("")}</${tag}>`);
+    // Unordered / ordered lists — nested via parseList (below)
+    if (/^\s*(?:[-*+]\s+\S|\d+[.)]\s+\S)/.test(line)) {
+      const parsed = parseList(lines, i);
+      out.push(parsed.html);
+      i = parsed.next;
       continue;
     }
 
@@ -618,6 +599,75 @@ function renderBlocks(lines) {
     out.push(`<p>${inline(para.join("\n"))}</p>`);
   }
   return out.join("");
+}
+
+function leadingSpaces(l) {
+  return l.match(/^ */)[0].length;
+}
+
+// Nested list parser: consumes one list starting at lines[i] (whose first
+// line carries a marker) and returns { html, next }. The first line's
+// leading spaces set the item indent. A same-indent line with a matching
+// marker kind starts a new item; a deeper-indented marker line opens a
+// recursive child list appended to the current item; any other deeper
+// line is lazy continuation (trimmed, like the flat parser's was). A
+// shallower line closes the list; a blank line closes it too unless a
+// deeper or same-indent marker follows (loose list). Same-indent block
+// starts (other marker kinds, headings, fences, tables) close the list
+// and are re-dispatched by the caller.
+function parseList(lines, i) {
+  const first = lines[i];
+  const ordered = /^\s*\d+[.)]\s/.test(first);
+  const itemIndent = leadingSpaces(first);
+  const itemRe = ordered ? /^\s*\d+[.)]\s+(.*)$/ : /^\s*[-*+]\s+(.*)$/;
+  const start = ordered ? parseInt(first.match(/^\s*(\d+)[.)]/)[1], 10) : 1;
+  const items = [];
+  let cur = { text: first.match(itemRe)[1], childHTML: "" };
+  items.push(cur);
+  i++;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) {
+      let j = i + 1;
+      while (j < lines.length && !lines[j].trim()) j++;
+      if (j >= lines.length || leadingSpaces(lines[j]) < itemIndent ||
+          !/^\s*(?:[-*+]\s+\S|\d+[.)]\s+\S)/.test(lines[j])) {
+        i = j; // close: end of input, shallower line, or non-list block
+        break;
+      }
+      i = j; // loose-list continuation
+      continue;
+    }
+    const indent = leadingSpaces(line);
+    if (indent < itemIndent) break;
+    if (indent === itemIndent) {
+      const marker = line.match(itemRe);
+      if (marker) {
+        cur = { text: marker[1], childHTML: "" };
+        items.push(cur);
+        i++;
+        continue;
+      }
+      if (isBlockStart(line, lines, i)) break;
+      cur.text += "\n" + line.trim(); // same-indent lazy continuation
+      i++;
+      continue;
+    }
+    if (/^\s*(?:[-*+]\s+\S|\d+[.)]\s+\S)/.test(line)) {
+      const child = parseList(lines, i); // deeper marker → child list
+      cur.childHTML += child.html;
+      i = child.next;
+      continue;
+    }
+    cur.text += "\n" + line.trim(); // deeper lazy continuation
+    i++;
+  }
+  const tag = ordered ? "ol" : "ul";
+  const startAttr = ordered && start !== 1 ? ` start="${start}"` : "";
+  const body = items
+    .map((it) => `<li>${inline(it.text)}${it.childHTML}</li>`)
+    .join("");
+  return { html: `<${tag}${startAttr}>${body}</${tag}>`, next: i };
 }
 
 export function renderMarkdown(md) {

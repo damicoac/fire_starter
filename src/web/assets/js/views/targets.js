@@ -7,6 +7,7 @@ import {
   PHASE_ORDER,
   PHASE_SHORT,
   phaseColorVar,
+  renderMarkdown,
   severityColorVar,
   badgeHTML,
   phaseBadgeHTML,
@@ -84,7 +85,7 @@ function vulnItemsHTML(vulns) {
       ? grayBadgeHTML('candidate')
       : `${statusBadgeHTML(v.Status)} ${severityBadgeHTML(v.Severity)}`;
     const text = v.candidate ? v.summary : v.Finding;
-    return `<div${attrs}><div class="vuln-badges">${badges}</div><div class="vuln-text">${escapeHTML(text)}</div></div>`;
+    return `<div${attrs}><div class="vuln-badges">${badges}</div><div class="vuln-text md">${renderMarkdown(text)}</div></div>`;
   }).join('');
 }
 
@@ -122,10 +123,10 @@ function inspectorHTML(s, kg, t) {
       '<div class="insp-meta">' +
         `<span class="kv">Type<b>${escapeHTML(t.type || '')}</b></span>` +
         `<span class="kv">Score<b>${Number(t.score) || 0}</b></span>` +
-        '<span class="insp-actions">' +
-          '<button type="button" class="btn" id="view-in-map">View in Network Map →</button>' +
-          (hasSecrets ? `<button type="button" class="btn" id="reveal-secrets">${s.revealSecrets ? 'Hide secrets' : 'Reveal secrets'}</button>` : '') +
-        '</span>' +
+        (hasSecrets ?
+          '<span class="insp-actions">' +
+          `<button type="button" class="btn" id="reveal-secrets">${s.revealSecrets ? 'Hide secrets' : 'Reveal secrets'}</button>` +
+          '</span>' : '') +
       '</div>' +
       `<div class="insp-progress"><span class="f-muted">${escapeHTML(PHASE_SHORT[phase] || phase)}</span>` +
       `<div class="progress-track"><div class="progress-fill" style="width:${pct}%;background:var(${phaseColorVar(phase)})"></div></div></div>` +
@@ -221,10 +222,6 @@ export function mount(root) {
 
   // Inspector content is replaced wholesale on render; delegate on the pane.
   inspector.addEventListener('click', (ev) => {
-    if (ev.target.closest('#view-in-map')) {
-      jumpToTargetMap(getState().selectedTargetKey, 'targets:map');
-      return;
-    }
     if (ev.target.closest('#reveal-secrets')) {
       setState({ revealSecrets: !getState().revealSecrets }, 'key:m');
       return;

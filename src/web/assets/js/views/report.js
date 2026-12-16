@@ -28,7 +28,7 @@ function docHTML(s) {
   }
   if (String(s.finishedReportLine || '').trim() !== '') {
     return (
-      '<div class="md"><p>--- Final Report ---</p>' +
+      '<div class="md"><h2>Final Report</h2>' +
       `<p>${escapeHTML(s.finishedReportLine)}</p></div>`
     );
   }

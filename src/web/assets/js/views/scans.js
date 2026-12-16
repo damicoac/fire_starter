@@ -20,6 +20,7 @@ const FILTER_EMPTY = 'No scans match the current filter.';
 
 let lastRoot = null;   // active .tab-view root (for focusFilter from the key router)
 let prevSig = null;    // rendered signature of the list (null = force render)
+let deleteArm = { id: null, timer: 0 }; // two-step delete confirm state
 
 // ── row helpers ────────────────────────────────────────────────────────────
 
@@ -73,7 +74,7 @@ function ensureSkeleton(root) {
       if (!id) return;
       if (actBtn.dataset.act === 'follow') followScan(id, 'scans');
       else if (actBtn.dataset.act === 'stop') stopScan(id);
-      else if (actBtn.dataset.act === 'delete') deleteScan(id);
+      else if (actBtn.dataset.act === 'delete') armOrDeleteScan(id);
       return;
     }
     if (e.target.closest('#scan-new') || e.target.closest('.empty-new-scan')) {
@@ -122,7 +123,7 @@ function rowHTML(sc, now, s) {
       '<span class="row-actions">' +
         '<button class="btn" data-act="follow">Follow</button>' +
         (running ? '<button class="btn" data-act="stop">Stop</button>' : '') +
-        (!running ? '<button class="btn btn-danger" data-act="delete">Delete</button>' : '') +
+        (!running ? `<button class="btn btn-danger" data-act="delete">${sc.id === deleteArm.id ? 'Confirm delete?' : 'Delete'}</button>` : '') +
       '</span>' +
     '</div>'
   );
@@ -174,11 +175,41 @@ export function render(root) {
   const sig =
     list.map((sc) =>
       `${sc.id}:${sc.status}:${sc.id === s.selectedScanId ? 1 : 0}`
-    ).join('|') + `#${s.connDown ? 'down' : 'up'}#${s.scans.length}#${s.scansFilter}`;
+    ).join('|') + `#${s.connDown ? 'down' : 'up'}#${s.scans.length}#${s.scansFilter}` +
+    `#${deleteArm.id || ''}`; // arm/disarm must re-render (relabel the button)
   const changed = sig !== prevSig;
   prevSig = sig;
   if (changed) listEl.innerHTML = listHTML(list, now, s);
   updateDurations(listEl, list, now);
+}
+
+function disarmDelete() {
+  deleteArm.id = null;
+  if (deleteArm.timer) {
+    clearTimeout(deleteArm.timer);
+    deleteArm.timer = 0;
+  }
+}
+
+/** Two-step delete confirm, mirroring the Settings shutdown arm: the first
+ * call arms the row's Delete button (relabelled "Confirm delete?" via the
+ * render signature) for 3s; a second call on the same row fires deleteScan
+ * fire-and-forget (actions.js owns toasts/error surfacing). Wired to the row
+ * Delete button and the `d` key. */
+export function armOrDeleteScan(id) {
+  if (!id) return;
+  if (deleteArm.id === id) {
+    disarmDelete();
+    deleteScan(id);
+    return;
+  }
+  clearTimeout(deleteArm.timer);
+  deleteArm.id = id;
+  deleteArm.timer = setTimeout(() => {
+    disarmDelete();
+    render(lastRoot); // detached root is harmless
+  }, 3000);
+  render(lastRoot);
 }
 
 /** Focus (and select) the filter input — wired to the `/` key by the app.js router. */

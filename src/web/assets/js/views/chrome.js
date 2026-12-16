@@ -39,38 +39,52 @@ const SESSION_START = Date.now();
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 let spinnerIdx = 0;
 
-// Help overlay groups (terminal-era FullHelp layout) plus the web-only additions column.
+// Help overlay groups, verified against app.js onKeyDown (the keymap is the
+// documented power layer over the hover buttons).
 const HELP_GROUPS = [
   {
     title: 'Global',
-    rows: [['tab', 'switch tab'], ['?', 'more help'], ['q', 'quit']],
+    rows: [
+      ['1–6', 'focus tab'], ['tab', 'cycle tabs'],
+      ['esc', 'close modal / blur input'], ['?', 'toggle help'],
+      ['n', 'new scan'], ['r', 'refresh scans'], ['m', 'reveal secrets'],
+    ],
+  },
+  {
+    title: 'Lists',
+    rows: [
+      ['↑/k', 'move selection up'], ['↓/j', 'move selection down'],
+      ['enter', 'open selected (follow scan / target map / finding target)'],
+      ['/', 'focus filter (scans, targets)'],
+    ],
   },
   {
     title: 'Scans',
     rows: [
-      ['n', 'new scan'], ['x', 'stop scan'], ['d', 'delete scan'],
-      ['r', 'refresh scans'], ['/', 'filter targets'],
+      ['space/l/→', 'follow selected scan'], ['x', 'stop selected scan'],
+      ['d', 'delete selected scan — press twice'],
     ],
   },
   {
-    title: 'Navigate',
+    title: 'Sitemap',
     rows: [
-      ['↑/k', 'up'], ['↓/j', 'down'], ['space/l', 'expand'],
-      ['h', 'collapse/parent'], ['x', 'status filter'], ['t', 'next target'],
+      ['t', 'next target'], ['x', 'cycle status filter'], ['v', 'graph/tree'],
+      ['a', 'target/all scope'], ['0', 'fit graph'], ['space', 'expand node'],
+      ['h', 'collapse/to parent'],
     ],
   },
   {
-    title: 'Filters',
+    title: 'Logs & Findings',
     rows: [
-      ['f', 'log filter'], ['g', 'group summaries'],
-      ['m', 'reveal secrets'], ['s', 'status filter'],
+      ['f', 'cycle log filter'], ['g', 'collapse tool summaries'],
+      ['s', 'cycle findings status filter'],
     ],
   },
   {
-    title: 'Web extras',
+    title: 'Mouse',
     rows: [
-      ['v', 'graph/tree view'], ['a', 'target/all scope'], ['0', 'fit graph'],
-      ['click', 'select node'], ['dbl-click', 'collapse node'],
+      ['click', 'select row/node'],
+      ['dbl-click', 'open (follow scan · target map · expand node)'],
     ],
   },
 ];
@@ -155,7 +169,7 @@ function helpPanelHTML() {
       .join('');
     return `<div class="help-col"><h3>${escapeHTML(g.title)}</h3>${rows}</div>`;
   }).join('');
-  return `<h2>? Help — press ? or Esc to close</h2><div class="help-cols">${cols}</div>` +
+  return `<h2>? Help — press ? or Esc to close<button type="button" class="modal-close" id="help-x" aria-label="Close help">×</button></h2><div class="help-cols">${cols}</div>` +
     '<div class="form-actions"><button class="btn" type="button" id="help-close">Close</button></div>';
 }
 
@@ -229,9 +243,9 @@ export function mountChrome() {
     });
   }
 
-  // Backdrop click dismissal (help; click on the backdrop itself,
-  // not the panel inside it).
-  for (const id of ['modal-help']) {
+  // Backdrop click dismissal (help + settings): click on the backdrop
+  // itself, not the panel inside it.
+  for (const id of ['modal-help', 'modal-settings']) {
     const backdrop = document.getElementById(id);
     if (!backdrop) continue;
     backdrop.addEventListener('click', (e) => {
@@ -246,7 +260,7 @@ export function mountChrome() {
   const helpPanel = document.getElementById('modal-help-panel');
   if (helpPanel) {
     helpPanel.addEventListener('click', (e) => {
-      if (!e.target.closest('#help-close')) return;
+      if (!e.target.closest('#help-close, #help-x')) return;
       setState({ activeModal: null }, 'click:help-close');
     });
   }
@@ -255,7 +269,7 @@ export function mountChrome() {
   const footer = document.getElementById('footer-bar');
   if (footer) {
     footer.innerHTML =
-      'Click rows to select · actions appear on each row · <span class="key">?</span> for shortcuts';
+      'Click rows to select · double-click to open · actions on row hover · <span class="key">?</span> for shortcuts';
   }
 
   const line1 = document.getElementById('top-line1');

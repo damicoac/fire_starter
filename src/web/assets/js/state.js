@@ -68,7 +68,7 @@ const initialState = {
   sitemapFilter: 'all',   // 'all' | 'no3xx' | 'no4xx'
   sitemapViewMode: 'graph',     // 'graph' | 'tree'
   sitemapGraphScope: 'target',  // 'target' | 'all'
-  sitemapGraphLayout: 'tree',   // 'tree' | 'radial' | 'force'
+  sitemapGraphLayout: 'tree',   // 'tree' | 'radial'
   collapsedNodes: new Map(),    // target value -> Set of collapsed node full paths
   selectedNodePath: '/',
   selectedNodeHost: '',
