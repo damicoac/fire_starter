@@ -270,6 +270,7 @@ The server exposes every capability over REST/SSE on `-addr` (default `127.0.0.1
 | GET | `/api/v1/server/info` | Build version, store backend, scan capacity |
 | POST | `/api/v1/server/shutdown` | Graceful shutdown request |
 | GET | `/api/v1/openapi.json` | This API's OpenAPI 3.1 document |
+| GET | `/api/v1/openapi.yaml` | The same contract as YAML (`application/yaml`) |
 
 **Module execution scope.** `POST /api/v1/modules/{name}/execute` is guarded twice: payloads addressing hosts outside the engagement scope are rejected with `403 target out of scope` before execution, and a connect-time dial guard re-checks every resolved outbound connection — the same deny-by-default posture as MCP mode, loopback only by default. Set `FIRE_STARTER_API_SCOPE_IPS` to a comma-separated list of IP literals to replace the loopback-only default with an explicit allow-set (e.g. `FIRE_STARTER_API_SCOPE_IPS=10.0.0.5,192.168.1.1` — add `127.0.0.1` too if loopback targets stay in scope); unparseable entries are dropped, so typos narrow the scope rather than widen it. Concurrent executions are capped (HTTP `429` beyond the cap). A module's own failure is reported as `200 {"status":"error","error":...}` — the outcome is data, mirroring the MCP tool.
 

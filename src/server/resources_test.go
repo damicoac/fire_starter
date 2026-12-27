@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"fire_starter/src/agent"
 	"fire_starter/src/api"
 	"fire_starter/src/matrix"
@@ -576,6 +578,33 @@ func TestOpenAPIEndpoint(t *testing.T) {
 		if _, ok := doc.Paths[p]; !ok {
 			t.Errorf("served spec missing %q", p)
 		}
+	}
+}
+
+// GET /api/v1/openapi.yaml serves the YAML mirror of the same document.
+func TestOpenAPIYAMLEndpoint(t *testing.T) {
+	srv, _, _, _ := newStoreTestServer(t)
+	rec := mustGet(t, srv.Handler(), "/api/v1/openapi.yaml")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("openapi.yaml = %d, want 200 (%q)", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/yaml" {
+		t.Fatalf("openapi.yaml content type = %q, want application/yaml", ct)
+	}
+	var doc any
+	if err := yaml.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("openapi.yaml body is not valid YAML: %v", err)
+	}
+	m, ok := doc.(map[string]any)
+	if !ok {
+		t.Fatal("openapi.yaml body is not a mapping")
+	}
+	paths, ok := m["paths"].(map[string]any)
+	if !ok || len(paths) < 20 {
+		t.Fatalf("openapi.yaml paths = %v, want >= 20 entries", paths)
+	}
+	if _, ok := paths["/api/v1/modules/{name}/execute"]; !ok {
+		t.Fatal("openapi.yaml missing the execute path")
 	}
 }
 

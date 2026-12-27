@@ -144,8 +144,13 @@ GET /api/v1/scans/{id}/logs serves the in-memory ring only: it returns {"logs":[
 			),
 		},
 		"/api/v1/openapi.json": map[string]any{
-			"get": withResponses(op("getOpenAPISpec", "This document", "system"),
+			"get": withResponses(op("getOpenAPISpec", "This document (JSON)", "system"),
 				map[string]any{"200": resp("The OpenAPI 3.1 contract.", content("application/json", sAny()))},
+			),
+		},
+		"/api/v1/openapi.yaml": map[string]any{
+			"get": withResponses(op("getOpenAPISpecYAML", "This document (YAML)", "system"),
+				map[string]any{"200": resp("The OpenAPI 3.1 contract, marshaled as YAML.", content("application/yaml", sAny()))},
 			),
 		},
 		"/api/v1/scans": map[string]any{

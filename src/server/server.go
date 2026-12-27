@@ -996,6 +996,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/config/defaults", s.handleConfigDefaults)
 	mux.HandleFunc("GET /api/v1/server/info", s.handleServerInfo)
 	mux.HandleFunc("GET /api/v1/openapi.json", s.handleOpenAPI)
+	mux.HandleFunc("GET /api/v1/openapi.yaml", s.handleOpenAPIYAML)
 	mux.HandleFunc("POST /api/v1/modules/{name}/execute", s.handleModuleExecute)
 	mux.HandleFunc("POST /api/v1/server/shutdown", s.handleServerShutdown)
 	if s.webHandler != nil {

@@ -488,3 +488,17 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(spec)
 }
+
+// handleOpenAPIYAML serves the same contract marshaled as YAML, for codegen
+// and interop tools that prefer the YAML form (application/yaml). The body
+// is the api.OpenAPISpecYAML mirror of the JSON document — one builder, two
+// encodings.
+func (s *Server) handleOpenAPIYAML(w http.ResponseWriter, _ *http.Request) {
+	spec, err := api.OpenAPISpecYAML()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "build OpenAPI spec: " + err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/yaml")
+	_, _ = w.Write(spec)
+}
