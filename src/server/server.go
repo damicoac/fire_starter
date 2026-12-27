@@ -103,29 +103,36 @@ type scan struct {
 
 // Server manages the scan registry and serves the REST API.
 type Server struct {
-	mu                 sync.Mutex
-	scans              map[string]*scan
-	order              []string // insertion order; lists are newest-first
-	nextID             int
-	maxScans           int // cap on concurrently running scans; <=0 means default
-	runner             scanRunner
-	bindHost           string
-	store              matrix.Store
-	readyCheck         func(context.Context) error
-	reportsDir         string
-	lockDBURI          bool
-	enforcedDBURI      string
-	allowCustomBaseURL bool
-	baseURLPolicySet   bool
-	allowedBaseURLs    []string
-	defaultOOBHost     string
-	shutdownRequest    func() // invoked via POST /api/v1/server/shutdown; nil disables it
-	oobBroker          *OOBBroker
-	extraWorkerEnv     []string
-	rootCtx            context.Context
-	rootCancel         context.CancelFunc
-	corsOrigin         string       // opt-in Access-Control-Allow-Origin; "" = no CORS
-	webHandler         http.Handler // static web client; nil disables UI serving
+	mu                     sync.Mutex
+	scans                  map[string]*scan
+	order                  []string // insertion order; lists are newest-first
+	nextID                 int
+	maxScans               int // cap on concurrently running scans; <=0 means default
+	runner                 scanRunner
+	bindHost               string
+	store                  matrix.Store
+	readyCheck             func(context.Context) error
+	reportsDir             string
+	lockDBURI              bool
+	enforcedDBURI          string
+	allowCustomBaseURL     bool
+	baseURLPolicySet       bool
+	allowedBaseURLs        []string
+	defaultOOBHost         string
+	shutdownRequest        func() // invoked via POST /api/v1/server/shutdown; nil disables it
+	oobBroker              *OOBBroker
+	extraWorkerEnv         []string
+	rootCtx                context.Context
+	rootCancel             context.CancelFunc
+	corsOrigin             string       // opt-in Access-Control-Allow-Origin; "" = no CORS
+	webHandler             http.Handler // static web client; nil disables UI serving
+	apiGuard               *scope.Guard // execute-scope guard; loopback default (New)
+	execOnce               sync.Once    // guards lazy executor build
+	executor               *executor.Real
+	executorErr            error
+	execSem                chan struct{} // moduleExecConcurrency slots
+	execTransportOnce      sync.Once     // guards the process-global dial-guard install
+	transportTLSSkipVerify bool          // shared-transport TLS posture (WithTransportTLSSkipVerify)
 }
 
 // Option configures a Server at construction.
@@ -1124,9 +1131,9 @@ func (s *Server) handleCreateScan(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrTooManyScans):
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		case errors.Is(err, errNoTarget), errors.Is(err, errPolicyDenied):
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		default:
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		}
 		return
 	}
@@ -1270,7 +1277,7 @@ func (s *Server) serveScanArtifact(
 					_, _ = w.Write([]byte(body))
 					return
 				}
-				http.Error(w, notReadyMsg, http.StatusNotFound)
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": notReadyMsg})
 				return
 			}
 		}
