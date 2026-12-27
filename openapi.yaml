@@ -502,7 +502,19 @@ paths:
                         application/json:
                             schema: {}
                     description: The OpenAPI 3.1 contract.
-            summary: This document
+            summary: This document (JSON)
+            tags:
+                - system
+    /api/v1/openapi.yaml:
+        get:
+            operationId: getOpenAPISpecYAML
+            responses:
+                "200":
+                    content:
+                        application/yaml:
+                            schema: {}
+                    description: The OpenAPI 3.1 contract, marshaled as YAML.
+            summary: This document (YAML)
             tags:
                 - system
     /api/v1/scans:
