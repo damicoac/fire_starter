@@ -243,7 +243,7 @@ Module-level proof-of-concept data is carried into vulnerability logging, so tec
 
 ## REST API
 
-The server exposes every capability over REST/SSE on `-addr` (default `127.0.0.1:8765`). There is **no authentication**: the API trusts its network caller, binds loopback by default, and cross-origin browser clients need `-cors-origin` — expose it deliberately (reverse proxy, non-loopback `-addr`). `GET /api/v1/openapi.json` serves the machine-readable OpenAPI 3.1 contract for codegen and interop. Every `/api/*` handler error uses the JSON envelope `{"error": "..."}` (sole exception: the SSE endpoint's non-streaming-writer fallback, unreachable on real servers).
+The server exposes every capability over REST/SSE on `-addr` (default `127.0.0.1:8765`). There is **no authentication**: the API trusts its network caller, binds loopback by default, and cross-origin browser clients need `-cors-origin` — expose it deliberately (reverse proxy, non-loopback `-addr`). `GET /api/v1/openapi.json` serves the machine-readable OpenAPI 3.1 contract for codegen and interop; the repo root carries the same document as committed files (`openapi.json`, `openapi.yaml`) — regenerate with `go run ./cmd/genopenapi` after contract changes (a lockstep test fails if they drift). Every `/api/*` handler error uses the JSON envelope `{"error": "..."}` (sole exception: the SSE endpoint's non-streaming-writer fallback, unreachable on real servers).
 
 | Method | Path | Purpose |
 |---|---|---|

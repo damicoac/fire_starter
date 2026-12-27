@@ -2,10 +2,48 @@ package api
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
 	"sort"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
+
+// The committed openapi.yaml (repo root, written by `go run ./cmd/genopenapi`)
+// must stay derived from the same builder that serves
+// GET /api/v1/openapi.json. Compare after normalizing both through JSON
+// (yaml ints re-marshal identically; the spec carries no bare numbers).
+func TestOpenAPIYAMLFileInLockstep(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "openapi.yaml"))
+	if err != nil {
+		t.Fatalf("openapi.yaml missing — run `go run ./cmd/genopenapi`: %v", err)
+	}
+	var yamlDoc any
+	if err := yaml.Unmarshal(raw, &yamlDoc); err != nil {
+		t.Fatalf("openapi.yaml is not valid YAML: %v", err)
+	}
+	yamlJSON, err := json.Marshal(yamlDoc)
+	if err != nil {
+		t.Fatalf("re-marshal YAML: %v", err)
+	}
+	specJSON, err := OpenAPISpec()
+	if err != nil {
+		t.Fatalf("OpenAPISpec: %v", err)
+	}
+	var fromYAML, fromSpec any
+	if err := json.Unmarshal(yamlJSON, &fromYAML); err != nil {
+		t.Fatalf("decode YAML-derived JSON: %v", err)
+	}
+	if err := json.Unmarshal(specJSON, &fromSpec); err != nil {
+		t.Fatalf("decode spec JSON: %v", err)
+	}
+	if !reflect.DeepEqual(fromYAML, fromSpec) {
+		t.Fatal("openapi.yaml drifted from the built spec — run `go run ./cmd/genopenapi`")
+	}
+}
 
 // standardMethods are the OpenAPI operation method keys used by this API.
 var standardMethods = map[string]bool{
