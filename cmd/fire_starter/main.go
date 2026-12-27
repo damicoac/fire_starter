@@ -199,6 +199,29 @@ func main() {
 		server.WithDefaultOOBHost(effOOBHost),
 	}
 
+	// Cloud metadata egress protection on non-loopback binds (or whenever
+	// FIRE_STARTER_DENY_CIDRS is explicitly configured). Computed here so the
+	// REST execute guard below can enforce the same deny layer in-process
+	// that workers enforce via their environment.
+	denyEnv := resolveDenyCIDRsEnv(bindHost)
+
+	// REST module-execute scope: loopback-only by default; an explicit
+	// FIRE_STARTER_API_SCOPE_IPS replaces it with that allow-set. Entries are
+	// IP literals; unparseable ones are dropped, so typos narrow, never
+	// widen. The deny layer matches the worker/MCP posture
+	// (ConfigScopeGuard honors FIRE_STARTER_DENY_CIDRS in-process too).
+	if scopeIPs := resolveAPIScopeIPs(); len(scopeIPs) > 0 {
+		var denyCIDRs []string
+		if denyEnv != "" {
+			denyCIDRs = strings.Split(denyEnv, ",")
+		}
+		opts = append(opts, server.WithAPIScopeGuard(scope.NewGuardWithDeny(scopeIPs, denyCIDRs)))
+	}
+
+	// Shared-transport TLS posture for the in-process module executor, the
+	// same resolveTLSSkipVerify(cfg.TLSSkipVerify) MCP mode applies.
+	opts = append(opts, server.WithTransportTLSSkipVerify(resolveTLSSkipVerify(cfg.TLSSkipVerify)))
+
 	// Prevent API clients from redirecting scan workers to arbitrary DBs,
 	// and keep the DB URI in the worker environment instead of writing
 	// credentials to the temporary scan config JSON file.
@@ -210,9 +233,7 @@ func main() {
 	allowCustomBase, allowedBaseURLs := resolveBaseURLPolicy(bindHost)
 	opts = append(opts, server.WithBaseURLPolicy(allowCustomBase, allowedBaseURLs))
 
-	// Cloud metadata egress protection on non-loopback binds (or whenever
-	// FIRE_STARTER_DENY_CIDRS is explicitly configured).
-	if denyEnv := resolveDenyCIDRsEnv(bindHost); denyEnv != "" {
+	if denyEnv != "" {
 		extraEnv = append(extraEnv, "FIRE_STARTER_DENY_CIDRS="+denyEnv)
 	}
 	opts = append(opts, server.WithExtraWorkerEnv(extraEnv))
@@ -404,6 +425,23 @@ func resolveOOBAddr() string {
 		return strings.TrimSpace(*oobAddr)
 	}
 	return strings.TrimSpace(os.Getenv("FIRE_STARTER_OOB_ADDR"))
+}
+
+// resolveAPIScopeIPs parses FIRE_STARTER_API_SCOPE_IPS (comma-separated IP
+// literals) for the REST module-execute scope guard. Empty/unset keeps the
+// loopback-only default (no guard override is passed to the server).
+func resolveAPIScopeIPs() []string {
+	raw := strings.TrimSpace(os.Getenv("FIRE_STARTER_API_SCOPE_IPS"))
+	if raw == "" {
+		return nil
+	}
+	var ips []string
+	for _, part := range strings.Split(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			ips = append(ips, p)
+		}
+	}
+	return ips
 }
 
 func resolveBaseURLPolicy(bindHost string) (bool, []string) {

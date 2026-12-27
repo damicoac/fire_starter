@@ -193,3 +193,65 @@ type ScanSummary struct {
 	ReportReady bool       `json:"report_ready"`
 	Result      string     `json:"result,omitempty"`
 }
+
+// Finding is the store-backed vulnerability record for GET /api/v1/findings.
+// Unlike KGVulnerabilityDTO (PascalCase keys, frozen because it mirrors the
+// SSE kg bytes) this is snake_case: it is a new REST contract, not a mirror
+// of an existing wire shape. The server maps matrix.VulnInfo into it (the
+// internal ID row key is dropped); openapi_test.go's drift alarm fails when
+// either side changes a key without the other following.
+type Finding struct {
+	VulnID          string    `json:"vuln_id"`
+	TargetDomain    string    `json:"target_domain"`
+	Finding         string    `json:"finding"`
+	Status          string    `json:"status"`
+	Severity        string    `json:"severity"`
+	TestCode        string    `json:"test_code"`
+	Exploitable     string    `json:"exploitable"`
+	PoCStatus       int       `json:"poc_status"`
+	PoCResponse     string    `json:"poc_response"`
+	CVSSVector      string    `json:"cvss_vector"`
+	CVSSScore       float64   `json:"cvss_score"`
+	AttackTechnique string    `json:"attack_technique"`
+	DateTime        time.Time `json:"date_time"`
+}
+
+// TargetState is one persisted per-target engagement row served by
+// GET /api/v1/targets. PortServices is keyed by the decimal port number in
+// string form (JSON object keys are strings); SitemapNodes carries only the
+// site-map node count — the raw tree stays on the sitemap endpoint.
+type TargetState struct {
+	Target             string            `json:"target"`
+	Type               string            `json:"type"`
+	CurrentPhase       string            `json:"current_phase"`
+	Score              int               `json:"score"`
+	OpenPorts          []int             `json:"open_ports,omitempty"`
+	Tokens             []string          `json:"tokens,omitempty"`
+	Credentials        []Credential      `json:"credentials,omitempty"`
+	PortServices       map[string]string `json:"port_services,omitempty"` // port number (string) -> service
+	SitemapNodes       int               `json:"sitemap_nodes"`
+	ExecutedToolsCount int               `json:"executed_tools_count"`
+}
+
+// ModuleInfo is one catalog entry of GET /api/v1/modules: the metadata of a
+// decision technique executable via POST /api/v1/modules/{name}/execute.
+// InputSchema is the module's own JSON schema (a plain top-level object).
+type ModuleInfo struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Identifier  string         `json:"identifier"`
+	Technique   string         `json:"technique"`
+	Phase       string         `json:"phase,omitempty"`
+	AttackID    string         `json:"attack_id,omitempty"`
+	InputSchema map[string]any `json:"input_schema,omitempty"`
+}
+
+// ServerInfo is the runtime posture served by GET /api/v1/server/info.
+// Version is the Go build info of the running binary (not the OpenAPI
+// document version, which is a separate fixed contract field).
+type ServerInfo struct {
+	Version     string `json:"version"`
+	Backend     string `json:"backend"`
+	MaxScans    int    `json:"max_scans"`
+	ActiveScans int    `json:"active_scans"`
+}

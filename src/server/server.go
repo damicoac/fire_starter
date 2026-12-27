@@ -23,6 +23,7 @@ import (
 
 	"fire_starter/src/agent"
 	"fire_starter/src/api"
+	"fire_starter/src/executor"
 	"fire_starter/src/matrix"
 	"fire_starter/src/scope"
 	"fire_starter/src/web"
@@ -39,6 +40,9 @@ const (
 	subBuffer = 64
 	// stopGrace is how long a SIGTERM'd worker gets before SIGKILL.
 	stopGrace = 5 * time.Second
+	// moduleExecConcurrency caps concurrent POST /api/v1/modules/{name}/
+	// execute runs (MCP mode has no such cap; REST callers can fan out).
+	moduleExecConcurrency = 4
 	// maxTerminalScans bounds how many finished/error/stopped registry
 	// entries are kept; the oldest beyond the cap are pruned (reports stay
 	// on disk).
@@ -213,6 +217,20 @@ func WithCORSOrigin(origin string) Option {
 // serving the embedded UI (tests that only exercise the API use this).
 func WithWebHandler(h http.Handler) Option { return func(s *Server) { s.webHandler = h } }
 
+// WithAPIScopeGuard overrides the engagement-scope guard enforced by
+// POST /api/v1/modules/{name}/execute. When unset, New() installs the
+// deny-by-default loopback guard (scope.NewLoopbackGuard) so an unconfigured
+// server can never execute techniques against remote hosts. Serve mode
+// widens it via FIRE_STARTER_API_SCOPE_IPS (see cmd/fire_starter).
+func WithAPIScopeGuard(g *scope.Guard) Option { return func(s *Server) { s.apiGuard = g } }
+
+// WithTransportTLSSkipVerify sets the TLS verification posture of the
+// shared transport the in-process module executor uses (MCP mode applies the
+// same value from the config; see resolveTLSSkipVerify in cmd/fire_starter).
+func WithTransportTLSSkipVerify(skip bool) Option {
+	return func(s *Server) { s.transportTLSSkipVerify = skip }
+}
+
 // New builds a Server.
 func New(opts ...Option) (*Server, error) {
 	s := &Server{
@@ -226,6 +244,12 @@ func New(opts ...Option) (*Server, error) {
 	}
 	if s.maxScans <= 0 {
 		s.maxScans = 2
+	}
+	if s.apiGuard == nil {
+		s.apiGuard = scope.NewLoopbackGuard()
+	}
+	if s.execSem == nil {
+		s.execSem = make(chan struct{}, moduleExecConcurrency)
 	}
 	if !s.baseURLPolicySet {
 		// Safe default: allow custom base_url on loopback dev binds (e.g. local
@@ -260,9 +284,20 @@ func (s *Server) hydrateFromStore() {
 	// Server.ListScans() preserves newest-first ordering.
 	for i := len(stored) - 1; i >= 0; i-- {
 		st := stored[i]
+		// Rehydrate the full (already redacted) config from the stored row so
+		// the config endpoint serves the real config after a restart instead
+		// of the three identity columns. redactConfigJSON re-masks the "****"
+		// values idempotently on serve.
+		cfg := agent.Config{Target: st.Target, Provider: st.Provider, Model: st.Model}
+		if st.ConfigJSON != "" {
+			var wire api.ScanConfig
+			if err := json.Unmarshal([]byte(st.ConfigJSON), &wire); err == nil {
+				cfg = wire.ToAgent()
+			}
+		}
 		sc := &scan{
 			id:             st.ID,
-			cfg:            agent.Config{Target: st.Target, Provider: st.Provider, Model: st.Model},
+			cfg:            cfg,
 			normTarget:     st.NormTarget,
 			status:         api.ScanStatus(st.Status),
 			createdAt:      st.CreatedAt,
@@ -944,6 +979,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/scans/{id}/findings.json", s.handleFindingsJSON)
 	mux.HandleFunc("GET /api/v1/scans/{id}/findings.sarif", s.handleFindingsSARIF)
 	mux.HandleFunc("GET /api/v1/scans/{id}/events", s.handleEvents)
+	mux.HandleFunc("GET /api/v1/scans/{id}/kg", s.handleScanKG)
+	mux.HandleFunc("GET /api/v1/scans/{id}/logs", s.handleScanLogs)
+	mux.HandleFunc("GET /api/v1/scans/{id}/config", s.handleScanConfig)
+	mux.HandleFunc("GET /api/v1/findings", s.handleFindings)
+	mux.HandleFunc("GET /api/v1/targets", s.handleTargets)
+	mux.HandleFunc("GET /api/v1/targets/{domain}/sitemap", s.handleTargetSitemap)
+	mux.HandleFunc("GET /api/v1/modules", s.handleModules)
+	mux.HandleFunc("GET /api/v1/config/defaults", s.handleConfigDefaults)
+	mux.HandleFunc("GET /api/v1/server/info", s.handleServerInfo)
+	mux.HandleFunc("GET /api/v1/openapi.json", s.handleOpenAPI)
+	mux.HandleFunc("POST /api/v1/modules/{name}/execute", s.handleModuleExecute)
 	mux.HandleFunc("POST /api/v1/server/shutdown", s.handleServerShutdown)
 	if s.webHandler != nil {
 		mux.Handle("GET /", s.webHandler)
@@ -1066,7 +1112,7 @@ func (s *Server) handleCreateScan(w http.ResponseWriter, r *http.Request) {
 	// (e.g. efficiency_mode defaults to true unless explicitly false).
 	cfg := api.DefaultScanConfig()
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
 		return
 	}
 	summary, err := s.StartScan(r.Context(), cfg.ToAgent())
@@ -1096,7 +1142,7 @@ func (s *Server) handleListScans(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
 	summary, err := s.GetScan(r.PathValue("id"))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, summary)
@@ -1121,11 +1167,11 @@ func (s *Server) handleDeleteScan(w http.ResponseWriter, r *http.Request) {
 func writeScanErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errNotFound):
-		http.Error(w, err.Error(), http.StatusNotFound)
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 	case errors.Is(err, errConflict):
-		http.Error(w, err.Error(), http.StatusConflict)
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 	default:
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 	}
 }
 
@@ -1228,7 +1274,7 @@ func (s *Server) serveScanArtifact(
 				return
 			}
 		}
-		http.Error(w, errNotFound.Error(), http.StatusNotFound)
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": errNotFound.Error()})
 		return
 	}
 	if cached != "" {
@@ -1256,7 +1302,7 @@ func (s *Server) serveScanArtifact(
 			}
 		}
 	}
-	http.Error(w, notReadyMsg, http.StatusNotFound)
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": notReadyMsg})
 }
 
 // eventFrame shapes one worker event for SSE: the event name and the bare
@@ -1337,7 +1383,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	sc := s.scans[r.PathValue("id")]
 	if sc == nil {
 		s.mu.Unlock()
-		http.Error(w, errNotFound.Error(), http.StatusNotFound)
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": errNotFound.Error()})
 		return
 	}
 	// Register before snapshotting so no event falls between replay and

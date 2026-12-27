@@ -105,6 +105,25 @@ export class ApiClient {
     await this.#fetchJSON('POST', '/api/v1/server/shutdown');
   }
 
+  /** Latest knowledge-graph snapshot — the same bytes the SSE kg event
+   * carries, parsed into the KGSnapshot shape. */
+  getKG(id) {
+    return this.#fetchJSON('GET', `/api/v1/scans/${encodeURIComponent(id)}/kg`);
+  }
+
+  /** The scan's in-memory log ring; empty after a server restart (logs are
+   * not persisted server-side). */
+  async getLogs(id) {
+    const d = await this.#fetchJSON('GET', `/api/v1/scans/${encodeURIComponent(id)}/logs`);
+    return d.logs || [];
+  }
+
+  /** The server's default scan configuration — the prefill source of truth
+   * for the Settings scan form. */
+  getConfigDefaults() {
+    return this.#fetchJSON('GET', '/api/v1/config/defaults');
+  }
+
   async getReport(id) {
     let resp;
     try {

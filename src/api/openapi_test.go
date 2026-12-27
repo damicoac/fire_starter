@@ -1,0 +1,225 @@
+package api
+
+import (
+	"encoding/json"
+	"sort"
+	"testing"
+	"time"
+)
+
+// standardMethods are the OpenAPI operation method keys used by this API.
+var standardMethods = map[string]bool{
+	"get": true, "post": true, "put": true, "patch": true, "delete": true, "head": true, "options": true, "trace": true,
+}
+
+func mustSpecDoc(t *testing.T) (raw []byte, doc map[string]json.RawMessage, paths map[string]map[string]any, schemas map[string]any) {
+	t.Helper()
+	raw, err := OpenAPISpec()
+	if err != nil {
+		t.Fatalf("OpenAPISpec: %v", err)
+	}
+	if !json.Valid(raw) {
+		t.Fatalf("OpenAPISpec: output is not valid JSON")
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal doc: %v", err)
+	}
+	if err := json.Unmarshal(doc["paths"], &paths); err != nil {
+		t.Fatalf("unmarshal paths: %v", err)
+	}
+	if err := json.Unmarshal(doc["components"], &doc); err != nil {
+		t.Fatalf("unmarshal components: %v", err)
+	}
+	if err := json.Unmarshal(doc["schemas"], &schemas); err != nil {
+		t.Fatalf("unmarshal schemas: %v", err)
+	}
+	return raw, doc, paths, schemas
+}
+
+// TestOpenAPISpecStructure pins the contract-document invariants: valid
+// JSON, every path carries at least one operation, and every $ref resolves
+// to a components.schemas entry.
+func TestOpenAPISpecStructure(t *testing.T) {
+	raw, _, paths, schemas := mustSpecDoc(t)
+	_ = raw
+
+	if len(paths) < 20 {
+		t.Fatalf("spec has %d paths, want >= 20", len(paths))
+	}
+
+	// Every new route from the REST expansion must be present.
+	for _, p := range []string{
+		"/api/v1/scans/{id}/kg",
+		"/api/v1/scans/{id}/logs",
+		"/api/v1/scans/{id}/config",
+		"/api/v1/findings",
+		"/api/v1/targets",
+		"/api/v1/targets/{domain}/sitemap",
+		"/api/v1/modules",
+		"/api/v1/modules/{name}/execute",
+		"/api/v1/config/defaults",
+		"/api/v1/server/info",
+		"/api/v1/openapi.json",
+	} {
+		if _, ok := paths[p]; !ok {
+			t.Errorf("spec missing new path %q", p)
+		}
+	}
+	if _, ok := paths["/api/v1/modules/{name}/execute"]["post"]; !ok {
+		t.Errorf("spec missing POST operation for /api/v1/modules/{name}/execute")
+	}
+
+	for p, methods := range paths {
+		n := 0
+		for k := range methods {
+			if standardMethods[k] {
+				n++
+			}
+		}
+		if n == 0 {
+			t.Errorf("path %q has no operation methods", p)
+		}
+	}
+
+	// Every $ref anywhere in the document must target a defined schema.
+	var walk func(v any)
+	walk = func(v any) {
+		switch tv := v.(type) {
+		case map[string]any:
+			if r, ok := tv["$ref"].(string); ok {
+				const prefix = "#/components/schemas/"
+				if len(r) <= len(prefix) || r[:len(prefix)] != prefix {
+					t.Errorf("non-schema $ref %q", r)
+				} else if _, ok := schemas[r[len(prefix):]]; !ok {
+					t.Errorf("$ref %q targets an undefined schema", r)
+				}
+			}
+			for _, child := range tv {
+				walk(child)
+			}
+		case []any:
+			for _, child := range tv {
+				walk(child)
+			}
+		}
+	}
+	var doc any
+	if err := json.Unmarshal(mustSpecRaw(t), &doc); err != nil {
+		t.Fatalf("re-unmarshal: %v", err)
+	}
+	walk(doc)
+}
+
+func mustSpecRaw(t *testing.T) []byte {
+	t.Helper()
+	raw, err := OpenAPISpec()
+	if err != nil {
+		t.Fatalf("OpenAPISpec: %v", err)
+	}
+	return raw
+}
+
+// TestOpenAPISchemaKeysMatchDTOs is the schema-key drift alarm: for each
+// listed pair the spec schema's properties key set must equal the Go DTO's
+// JSON key set (same convention as api_test.go's ScanConfig parity alarm).
+// Populate representative values with every field set so omitempty keys are
+// included.
+func TestOpenAPISchemaKeysMatchDTOs(t *testing.T) {
+	_, _, _, schemas := mustSpecDoc(t)
+
+	finding := Finding{
+		VulnID: "V-1", TargetDomain: "t.example", Finding: "f", Status: "confirmed",
+		Severity: "high", TestCode: "code", Exploitable: "yes", PoCStatus: 200,
+		PoCResponse: "resp", CVSSVector: "CVSS:3.1/AV:N", CVSSScore: 7.5,
+		AttackTechnique: "T1190", DateTime: mustTime(t, "2026-01-01T00:00:00Z"),
+	}
+	targetState := TargetState{
+		Target: "t.example", Type: "web", CurrentPhase: "exploitation", Score: 10,
+		OpenPorts: []int{80}, Tokens: []string{"tok"},
+		Credentials:        []Credential{{Username: "u", Password: "p"}},
+		PortServices:       map[string]string{"80": "http"},
+		SitemapNodes:       3,
+		ExecutedToolsCount: 7,
+	}
+	module := ModuleInfo{
+		Name: "decision_x", Description: "d", Identifier: "T-1", Technique: "x",
+		Phase: "reconnaissance", AttackID: "T1190",
+		InputSchema: map[string]any{"type": "object"},
+	}
+	serverInfo := ServerInfo{Version: "v", Backend: "sqlite", MaxScans: 2, ActiveScans: 1}
+	scanSummary := ScanSummary{
+		ID: "s1", Target: "t.example", Provider: "openrouter", Model: "m",
+		Status: StatusFinished, CreatedAt: mustTime(t, "2026-01-01T00:00:00Z"),
+		FinishedAt: new(mustTime(t, "2026-01-02T00:00:00Z")),
+		Error:      "e", ReportReady: true, Result: "r",
+	}
+
+	pairs := []struct {
+		schema string
+		value  any
+	}{
+		{"ScanConfig", DefaultScanConfig()},
+		{"ScanSummary", scanSummary},
+		{"LogEntry", LogEntry{Category: LogCategoryTools, Text: "t"}},
+		{"Finding", finding},
+		{"TargetState", targetState},
+		{"ModuleInfo", module},
+		{"ServerInfo", serverInfo},
+	}
+
+	for _, pair := range pairs {
+		raw, err := json.Marshal(pair.value)
+		if err != nil {
+			t.Fatalf("marshal %s DTO: %v", pair.schema, err)
+		}
+		var dtoKeys map[string]any
+		if err := json.Unmarshal(raw, &dtoKeys); err != nil {
+			t.Fatalf("unmarshal %s DTO: %v", pair.schema, err)
+		}
+
+		schemaRaw, err := json.Marshal(schemas[pair.schema])
+		if err != nil {
+			t.Fatalf("marshal %s schema: %v", pair.schema, err)
+		}
+		var schema struct {
+			Properties map[string]any `json:"properties"`
+		}
+		if err := json.Unmarshal(schemaRaw, &schema); err != nil {
+			t.Fatalf("unmarshal %s schema: %v", pair.schema, err)
+		}
+
+		want := make([]string, 0, len(dtoKeys))
+		for k := range dtoKeys {
+			want = append(want, k)
+		}
+		sort.Strings(want)
+		got := make([]string, 0, len(schema.Properties))
+		for k := range schema.Properties {
+			got = append(got, k)
+		}
+		sort.Strings(got)
+
+		if len(got) == 0 {
+			t.Errorf("schema %q has no properties entry in components.schemas", pair.schema)
+			continue
+		}
+		if len(got) != len(want) {
+			t.Errorf("schema %q key drift:\n spec: %v\n DTO:  %v", pair.schema, got, want)
+			continue
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("schema %q key drift: spec %q vs DTO %q", pair.schema, got[i], want[i])
+			}
+		}
+	}
+}
+
+func mustTime(t *testing.T, s string) time.Time {
+	t.Helper()
+	tm, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		t.Fatalf("parse time %q: %v", s, err)
+	}
+	return tm
+}

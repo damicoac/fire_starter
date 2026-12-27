@@ -241,6 +241,38 @@ All run artifacts are written with 0600 permissions.
 
 Module-level proof-of-concept data is carried into vulnerability logging, so technical evidence is retained separately from the final narrative report. The vulnerability lifecycle is tracked as `candidate`, `confirmed`, `disproven`, or `informational`; severity is tracked separately as `critical`, `high`, `medium`, `low`, `informational`, or `unknown`. Only `confirmed` records appear as vulnerabilities in the main section of the final report. `informational` records are always appended in a separate section.
 
+## REST API
+
+The server exposes every capability over REST/SSE on `-addr` (default `127.0.0.1:8765`). There is **no authentication**: the API trusts its network caller, binds loopback by default, and cross-origin browser clients need `-cors-origin` — expose it deliberately (reverse proxy, non-loopback `-addr`). `GET /api/v1/openapi.json` serves the machine-readable OpenAPI 3.1 contract for codegen and interop. Every `/api/*` handler error uses the JSON envelope `{"error": "..."}` (sole exception: the SSE endpoint's non-streaming-writer fallback, unreachable on real servers).
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/healthz` | Liveness probe |
+| GET | `/readyz` | Readiness probe (store ping) |
+| POST | `/api/v1/scans` | Create and start a scan |
+| GET | `/api/v1/scans` | List scans (newest first) |
+| GET | `/api/v1/scans/{id}` | One scan summary |
+| POST | `/api/v1/scans/{id}/stop` | Request a running scan to stop |
+| DELETE | `/api/v1/scans/{id}` | Delete a terminal scan's registry entry |
+| GET | `/api/v1/scans/{id}/report` | Final markdown report |
+| GET | `/api/v1/scans/{id}/findings.json` | Machine-readable findings export |
+| GET | `/api/v1/scans/{id}/findings.sarif` | SARIF 2.1.0 export |
+| GET | `/api/v1/scans/{id}/events` | SSE stream (log/kg replay + live events) |
+| GET | `/api/v1/scans/{id}/kg` | Latest knowledge-graph snapshot (byte-identical to the SSE `kg` event) |
+| GET | `/api/v1/scans/{id}/logs` | In-memory log ring — empty (`{"logs":[]}`) after a server restart; logs are not persisted |
+| GET | `/api/v1/scans/{id}/config` | The scan's effective config, secrets always redacted (`****`) |
+| GET | `/api/v1/findings` | Store-wide findings; filters `target`, `status`, `severity`, `include_disproven` |
+| GET | `/api/v1/targets` | Per-target engagement state, sorted by score (desc) |
+| GET | `/api/v1/targets/{domain}/sitemap` | A target's site-map tree + node count |
+| GET | `/api/v1/modules` | Executable technique catalog (identifier-sorted, with ATT&CK IDs and input schemas) |
+| POST | `/api/v1/modules/{name}/execute` | Execute one technique against a JSON payload (scope-guarded; see below) |
+| GET | `/api/v1/config/defaults` | The server's default scan configuration |
+| GET | `/api/v1/server/info` | Build version, store backend, scan capacity |
+| POST | `/api/v1/server/shutdown` | Graceful shutdown request |
+| GET | `/api/v1/openapi.json` | This API's OpenAPI 3.1 document |
+
+**Module execution scope.** `POST /api/v1/modules/{name}/execute` is guarded twice: payloads addressing hosts outside the engagement scope are rejected with `403 target out of scope` before execution, and a connect-time dial guard re-checks every resolved outbound connection — the same deny-by-default posture as MCP mode, loopback only by default. Set `FIRE_STARTER_API_SCOPE_IPS` to a comma-separated list of IP literals to replace the loopback-only default with an explicit allow-set (e.g. `FIRE_STARTER_API_SCOPE_IPS=10.0.0.5,192.168.1.1` — add `127.0.0.1` too if loopback targets stay in scope); unparseable entries are dropped, so typos narrow the scope rather than widen it. Concurrent executions are capped (HTTP `429` beyond the cap). A module's own failure is reported as `200 {"status":"error","error":...}` — the outcome is data, mirroring the MCP tool.
+
 ## Architecture at a glance
 
 1. `cmd/fire_starter/main.go` parses flags, loads config, opens the store, and serves REST + SSE + the Web UI on `-addr` (default `127.0.0.1:8765`). A `-target` flag or config target auto-starts one scan through the API.

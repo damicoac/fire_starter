@@ -75,24 +75,82 @@ export function followScan(id, fromTab = '') {
       if (g !== getState().streamGen) return;
       setState({ finishedReportLine: report, reportScrollTopPending: true }, 'sse');
       loadReport(id);
+      backfillKGIfMissing(id, g);
     },
     onError: (g, error) => {
       if (g !== getState().streamGen) return;
       setState({ finishedReportLine: '✖ ' + error }, 'sse');
+      backfillKGIfMissing(id, g);
     },
     onStopped: (g) => {
       if (g !== getState().streamGen) return;
       setState({ finishedReportLine: '■ scan stopped' }, 'sse');
+      backfillKGIfMissing(id, g);
     },
     onTerminalError: (g, msg) => {
       if (g !== getState().streamGen) return;
-      setState({ finishedReportLine: '✖ ' + msg }, 'sse');
+      loadHistoricalScan(id, g, msg);
     },
   });
 
   // Terminal scans already have their report on disk: fetch it directly so
   // the Report tab is populated without waiting for a replayed event.
   loadReportIfReady(id);
+}
+
+/** Fetch the latest KG snapshot once for a stream that ended without one
+ * (worker died pre-first-KG but the store has a snapshot). Applies it through
+ * the same mutation as the SSE kg branch — no second write path. */
+async function backfillKGIfMissing(id, gen) {
+  if (gen !== getState().streamGen || getState().kg) return;
+  try {
+    const snapshot = await api.getKG(id);
+    if (gen !== getState().streamGen || getState().kg) return;
+    if (snapshot) setState({ kg: snapshot }, 'sse');
+  } catch {
+    // The store has no snapshot either; the empty state stands.
+  }
+}
+
+/** SSE hit a terminal 404: the scan is not in the live registry (server
+ * restarted, entry pruned). Fall back to the REST read paths — getScan +
+ * getLogs + getKG (+ report when ready) — populating state through exactly
+ * the mutations the SSE branches use. The error line is kept only when the
+ * scan is unknown to the store as well. */
+async function loadHistoricalScan(id, gen, msg) {
+  let summary;
+  try {
+    summary = await api.getScan(id);
+  } catch {
+    if (gen !== getState().streamGen) return;
+    setState({ finishedReportLine: '✖ ' + msg }, 'sse');
+    return;
+  }
+  if (gen !== getState().streamGen) return;
+  try {
+    const logs = await api.getLogs(id);
+    if (gen !== getState().streamGen) return;
+    if (logs.length) appendLogs(logs);
+  } catch {
+    // The log ring is in-memory only; best-effort.
+  }
+  try {
+    const snapshot = await api.getKG(id);
+    if (gen !== getState().streamGen) return;
+    if (snapshot) setState({ kg: snapshot }, 'sse');
+  } catch {
+    // No snapshot yet; Targets/Sitemap tabs keep their empty states.
+  }
+  // Mirror the SSE terminal-branch mutations for the report line.
+  if (summary.status === 'finished') {
+    setState({ finishedReportLine: summary.result || '', reportScrollTopPending: true }, 'sse');
+  } else if (summary.status === 'error') {
+    setState({ finishedReportLine: '✖ ' + (summary.error || 'unknown error') }, 'sse');
+  } else if (summary.status === 'stopped') {
+    setState({ finishedReportLine: '■ scan stopped' }, 'sse');
+  }
+  if (summary.report_ready) await loadReport(id);
+  toast('historical scan — no live stream');
 }
 
 async function loadReportIfReady(id) {

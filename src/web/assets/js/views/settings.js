@@ -50,12 +50,78 @@ function providerURLPlaceholder() {
 let mounted = false;
 let lastOpen = false;
 let draft = null;        // editable scan-form keys; rebuilt from defaults when null
+let touched = new Set(); // draft keys the user edited since the modal opened
 let errMsg = '';
 let submitting = false;
 let confirmArmed = false; // shutdown two-step state
 let confirmTimer = null;
 
 // ── draft helpers ──────────────────────────────────────────────────────────
+
+/** Flatten a wire config (the api.ScanConfig JSON shape served by
+ * GET /api/v1/config/defaults) into the editable draft keys — the same
+ * mapping defaultDraft() applies to the DEFAULT_SCAN_CONFIG literal. */
+function configToDraft(cfg) {
+  const c = cfg || {};
+  return {
+    target: c.target || '',
+    provider: c.provider || '',
+    model: c.model || '',
+    base_url: c.base_url || '',
+    api_key: c.api_key || '',
+    max_iters: String(c.max_iters ?? 50),
+    efficiency_mode: !!c.efficiency_mode,
+    fresh_run: !!c.fresh_run,
+    verbose: !!c.verbose,
+    tls_skip_verify: !!c.tls_skip_verify,
+    oob_public_host: c.oob_public_host || '',
+    target_domains: (c.target_domains || []).join(','),
+    ip_whitelist: (c.ip_whitelist || []).join(','),
+    rules_of_engagement: c.rules_of_engagement || '',
+    credentials: (c.credentials || []).map((x) => `${x.username}:${x.password}`).join(','),
+  };
+}
+
+/** Fill untouched form fields from the server's config defaults
+ * (GET /api/v1/config/defaults via the ApiClient). The DEFAULT_SCAN_CONFIG
+ * literal in state.js stays the offline fallback: on fetch failure, or for
+ * fields the user already touched, nothing changes. Runs after the first
+ * populate and updates inputs in place (no re-render, no focus steal). */
+async function adoptServerDefaults(panel) {
+  let defaults;
+  try {
+    defaults = await getApi().getConfigDefaults();
+  } catch {
+    return; // unreachable server: the literal defaults already populate the draft
+  }
+  if (!draft || !panel || getState().activeModal !== 'settings') return;
+  const merged = configToDraft(defaults);
+  for (const k of Object.keys(merged)) {
+    if (!touched.has(k)) draft[k] = merged[k];
+  }
+  fillUntouchedInputs(panel);
+}
+
+/** Push draft values into inputs the user has not touched, writing only
+ * where the value actually differs so focus and caret survive. */
+function fillUntouchedInputs(panel) {
+  panel.querySelectorAll('[data-field]').forEach((el) => {
+    const k = el.dataset.field;
+    if (!(k in draft) || touched.has(k)) return;
+    if (el.type === 'checkbox') {
+      const v = !!draft[k];
+      if (el.checked !== v) el.checked = v;
+    } else {
+      const v = String(draft[k] ?? '');
+      if (el.value !== v) el.value = v;
+    }
+  });
+  const prov = panel.querySelector('[data-field="provider"]');
+  if (prov) {
+    const bu = prov.closest('form')?.querySelector('#nf-base_url');
+    if (bu) bu.placeholder = providerURLPlaceholder();
+  }
+}
 
 /** Flatten DEFAULT_SCAN_CONFIG into the editable draft fields. */
 function defaultDraft() {
@@ -227,6 +293,7 @@ function onInput(e) {
   const el = e.target;
   const k = el.dataset && el.dataset.field;
   if (!k || !draft || !(k in draft)) return; // connect inputs carry no data-field
+  touched.add(k);
   draft[k] = el.type === 'checkbox' ? el.checked : el.value;
   if (k === 'provider') {
     // Keep the LLM Provider URL placeholder in sync with the selected
@@ -413,6 +480,7 @@ export function renderModal() {
       // open → closed (submit accepted, cancel, Escape, or follow-existing):
       // reset the draft so the next open starts from DEFAULT_SCAN_CONFIG.
       draft = null;
+      touched = new Set();
       errMsg = '';
       submitting = false;
     }
@@ -427,6 +495,9 @@ export function renderModal() {
     errMsg = '';
     disarmShutdown();
     populate(panel);
+    // Refresh untouched fields from the server's live defaults (async;
+    // touched-field tracking keeps it from clobbering in-progress typing).
+    adoptServerDefaults(panel);
     const focus = getState().settingsFocus;
     const el = focus === 'connection'
       ? panel.querySelector('#connect-url')
