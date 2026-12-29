@@ -144,3 +144,79 @@ func TestKGSnapshotMarshalDefaultsVersion(t *testing.T) {
 		t.Fatalf("zero snapshot missing version: %s", out)
 	}
 }
+
+// TestParseKGSnapshotErrors pins the decoder's failure modes: malformed
+// JSON and type mismatches surface as errors, never panics.
+func TestParseKGSnapshotErrors(t *testing.T) {
+	for name, raw := range map[string]string{
+		"truncated json": "{",
+		"version type":   `{"v":"x"}`,
+		"not an object":  `42`,
+		"garbage":        "not json at all",
+		"unclosed array": `{"targets":[`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseKGSnapshot([]byte(raw))
+			if err == nil {
+				t.Fatalf("ParseKGSnapshot(%q) succeeded, want error", raw)
+			}
+		})
+	}
+}
+
+// TestKGSnapshotRoundTrip proves marshal→parse is lossless for a fully
+// seeded snapshot, that a version >= 1 survives verbatim, and that a
+// "null" payload decodes error-free with the version stamped to 1.
+func TestKGSnapshotRoundTrip(t *testing.T) {
+	seed := KGSnapshot{
+		V: 3,
+		Targets: map[string]KGTargetDTO{
+			"app.example.com": {
+				Value:           "app.example.com",
+				Type:            "url",
+				Score:           5,
+				CurrentPhase:    "reconnaissance",
+				OpenPorts:       []int{443},
+				Tokens:          []string{"sess-1"},
+				Vulnerabilities: []string{"XSS in /search"},
+				SiteMap:         json.RawMessage(`{"name":"root","children":[{"name":"/search"}]}`),
+			},
+		},
+		VulnerabilityRecords: []KGVulnerabilityDTO{{
+			TargetDomain: "app.example.com",
+			Finding:      "XSS in /search",
+			Status:       "suspected",
+			Severity:     "medium",
+			VulnID:       "VULN-009",
+			Exploitable:  "no",
+			PoCStatus:    404,
+			CVSSScore:    5.4,
+			DateTime:     time.Date(2026, 12, 20, 8, 30, 0, 0, time.UTC),
+		}},
+	}
+	wire, err := seed.Marshal()
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(wire), `"v":3`) {
+		t.Fatalf("version >= 1 must be preserved verbatim, got %s", wire)
+	}
+	back, err := ParseKGSnapshot(wire)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if !reflect.DeepEqual(back, seed) {
+		t.Fatalf("round trip mismatch:\n got %+v\nwant %+v", back, seed)
+	}
+
+	empty, err := ParseKGSnapshot([]byte("null"))
+	if err != nil {
+		t.Fatalf("parse null: %v", err)
+	}
+	if empty.V != 1 {
+		t.Fatalf("null snapshot version = %d, want 1 (stamped)", empty.V)
+	}
+	if len(empty.Targets) != 0 || len(empty.VulnerabilityRecords) != 0 {
+		t.Fatalf("null snapshot carried payload: %+v", empty)
+	}
+}
