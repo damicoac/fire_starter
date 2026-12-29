@@ -55,6 +55,45 @@ func TestResolveReportsDirDefault(t *testing.T) {
 	}
 }
 
+// TestValidateDenyCIDREntries pins the startup gate around the
+// operator-supplied deny list: unset/blank/"none" and every parseable
+// spelling (bare IPs, CIDRs, surrounding space, trailing comma) are
+// error-free; any unparseable entry is rejected naming the env var, because
+// a dropped deny range silently widens egress. The invalid path must never
+// be exercised through resolveDenyCIDRsEnv — it fatal-exits the process.
+func TestValidateDenyCIDREntries(t *testing.T) {
+	for _, ok := range []string{
+		"", "   ", "none", "NONE", "None",
+		"10.0.0.0/8",
+		"169.254.169.254",
+		"169.254.169.254/32,10.0.0.0/8,fe80::/10",
+		" 169.254.169.254/32 , 10.0.0.0/8 , ", // inner space + trailing comma
+	} {
+		if err := validateDenyCIDREntries(ok); err != nil {
+			t.Errorf("validateDenyCIDREntries(%q) = %v, want nil", ok, err)
+		}
+	}
+	for _, bad := range []struct{ raw, quoted string }{
+		{"169.254.169.254/33", "[169.254.169.254/33]"}, // invalid prefix length
+		{"10.0.0.0/8,oops", "[oops]"},                  // one bad entry poisons the list
+		{"bogus/entry", "[bogus/entry]"},               // slash with no CIDR structure
+		{"010.001.001.001", "[010.001.001.001]"},       // octal-looking spelling
+		{"169.254.169.254/32,,x", "[x]"},               // bad tail entry
+	} {
+		err := validateDenyCIDREntries(bad.raw)
+		if err == nil {
+			t.Errorf("validateDenyCIDREntries(%q) = nil, want error", bad.raw)
+			continue
+		}
+		if !strings.Contains(err.Error(), "FIRE_STARTER_DENY_CIDRS") {
+			t.Errorf("validateDenyCIDREntries(%q) error must name FIRE_STARTER_DENY_CIDRS, got %q", bad.raw, err)
+		}
+		if !strings.Contains(err.Error(), bad.quoted) {
+			t.Errorf("validateDenyCIDREntries(%q) error must quote the invalid entry as %s, got %q", bad.raw, bad.quoted, err)
+		}
+	}
+}
+
 func TestResolveDenyCIDRsEnv(t *testing.T) {
 	t.Setenv("FIRE_STARTER_DENY_CIDRS", "")
 	if got := resolveDenyCIDRsEnv("127.0.0.1"); got != "" {
