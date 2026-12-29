@@ -3,12 +3,210 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"charm.land/fantasy"
 	"fire_starter/src/matrix"
 )
+
+// TestMarkToolExecuted pins payload-key tool attribution: target, url, and
+// ip keys mark the (host-scoped) tool execution, whitespace-only values are
+// skipped, and a payload with none of the keys is a no-op.
+func TestMarkToolExecuted(t *testing.T) {
+	kg := matrix.NewKnowledgeGraph()
+	t.Cleanup(kg.Close)
+
+	markToolExecuted(kg, map[string]any{
+		"target": "alpha.local",
+		"url":    "http://alpha.local/deep/path",
+		"ip":     "127.0.0.1",
+	}, "decision_t")
+
+	got, ok := kg.GetTarget("alpha.local")
+	if !ok || !slices.Contains(got.ExecutedTools, "decision_t") {
+		t.Fatalf("target/url keys must mark the host-scoped target, got ok=%t tools=%#v", ok, got.ExecutedTools)
+	}
+	if len(got.ExecutedTools) != 1 {
+		t.Fatalf("target and url normalize to the same host, want one entry, got %#v", got.ExecutedTools)
+	}
+	ipTarget, ok := kg.GetTarget("127.0.0.1")
+	if !ok || !slices.Contains(ipTarget.ExecutedTools, "decision_t") {
+		t.Fatalf("ip key must mark the IP target, got ok=%t tools=%#v", ok, ipTarget.ExecutedTools)
+	}
+
+	whitespaceOnly := matrix.NewKnowledgeGraph()
+	t.Cleanup(whitespaceOnly.Close)
+	markToolExecuted(whitespaceOnly, map[string]any{"target": "   "}, "decision_t")
+	markToolExecuted(whitespaceOnly, map[string]any{}, "decision_t")
+	if values := whitespaceOnly.GetTargetValues(); len(values) != 0 {
+		t.Fatalf("whitespace-only / missing keys must be a no-op, got targets %v", values)
+	}
+}
+
+// TestAllowlistedIPsSummary pins the LLM-facing allowlist rendering: IPs
+// render sorted and ", "-joined, and an empty allowlist renders as "none".
+func TestAllowlistedIPsSummary(t *testing.T) {
+	if got := allowlistedIPsSummary(nil); got != "none" {
+		t.Fatalf("allowlistedIPsSummary(nil) = %q, want none", got)
+	}
+	if got := allowlistedIPsSummary(map[string]bool{}); got != "none" {
+		t.Fatalf("allowlistedIPsSummary(empty) = %q, want none", got)
+	}
+	got := allowlistedIPsSummary(map[string]bool{"10.0.0.9": true, "10.0.0.2": true, "10.0.0.5": true})
+	if got != "10.0.0.2, 10.0.0.5, 10.0.0.9" {
+		t.Fatalf("allowlistedIPsSummary = %q, want the sorted \"10.0.0.2, 10.0.0.5, 10.0.0.9\"", got)
+	}
+}
+
+// TestBlockedByUnresolvedCandidatesFailClosed pins the exploitation-phase
+// gate: only the exploitation phase consults candidates, a candidate on
+// another target does not block, an unresolved candidate for the target
+// blocks, a DB read failure fails CLOSED (blocked), and helper mode skips
+// the gate entirely. DB-gated: the candidate query is store-backed.
+func TestBlockedByUnresolvedCandidatesFailClosed(t *testing.T) {
+	requireTestDB(t)
+	kg := matrix.NewKnowledgeGraph()
+	t.Cleanup(kg.Close)
+	target := "app.local"
+	kg.EnsureTarget(target, "url")
+
+	// Non-exploitation phases never consult the DB (or the candidates).
+	kg.SetTargetPhase(target, matrix.PhaseReconnaissance)
+	if blocked, _ := blockedByUnresolvedCandidates(kg, target); blocked {
+		t.Fatal("non-exploitation phase must never be blocked")
+	}
+
+	// Exploitation phase with no candidate rows: free to advance.
+	kg.SetTargetPhase(target, matrix.PhaseExploitation)
+	if blocked, _ := blockedByUnresolvedCandidates(kg, target); blocked {
+		t.Fatal("exploitation phase without candidates must not be blocked")
+	}
+
+	// A candidate on ANOTHER target does not block this one.
+	if err := matrix.LogVulnerabilityWithStatus(
+		matrix.GenerateVulnID("other.local", "Other finding"),
+		"other.local", "Other finding", "probe", "no",
+		matrix.VulnerabilityStatusCandidate, matrix.VulnerabilitySeverityUnknown, matrix.VulnEvidence{},
+	); err != nil {
+		t.Fatalf("seed other-target candidate: %v", err)
+	}
+	if blocked, _ := blockedByUnresolvedCandidates(kg, target); blocked {
+		t.Fatal("a candidate on another target must not block this target")
+	}
+
+	// An unresolved candidate for THIS target blocks the transition.
+	if err := matrix.LogVulnerabilityWithStatus(
+		matrix.GenerateVulnID(target, "Unresolved finding"),
+		target, "Unresolved finding", "probe", "no",
+		matrix.VulnerabilityStatusCandidate, matrix.VulnerabilitySeverityUnknown, matrix.VulnEvidence{},
+	); err != nil {
+		t.Fatalf("seed candidate: %v", err)
+	}
+	blocked, reason := blockedByUnresolvedCandidates(kg, target)
+	if !blocked || !strings.Contains(reason, "cannot advance to post-exploitation") {
+		t.Fatalf("blocked=%t reason=%q, want the candidate block reason", blocked, reason)
+	}
+
+	// Fail closed: with the store closed (DB read error) the transition
+	// must stay blocked.
+	matrix.ResetDBForTest()
+	t.Cleanup(matrix.ResetDBForTest)
+	blocked, reason = blockedByUnresolvedCandidates(kg, target)
+	if !blocked || !strings.Contains(reason, "failed to query vulnerabilities") {
+		t.Fatalf("DB-error path blocked=%t reason=%q, want fail-closed with the query-failure reason", blocked, reason)
+	}
+
+	// Helper mode skips the candidate gate entirely: the helper may advance
+	// the phase while candidates remain unresolved.
+	env := &agentEnv{kg: kg, globalIters: new(int)}
+	res := dispatchAdvanceTargetPhase(env, fantasy.ToolCallContent{
+		ToolName: "advance_target_phase",
+		Input:    `{"target":"app.local"}`,
+	}, true)
+	if !strings.Contains(res, "Target advanced to next phase successfully") {
+		t.Fatalf("helper-mode advance = %q, want the candidate gate skipped", res)
+	}
+}
+
+// TestDispatchLogVulnerabilityRouting pins the dispatch split: helper mode
+// reuses the queued vuln_id and updates the record in place, while the
+// target loop mints a new derived vuln_id row and prunes the matching
+// knowledge-graph string. DB-gated: both writers persist through the store.
+func TestDispatchLogVulnerabilityRouting(t *testing.T) {
+	requireTestDB(t)
+	kg := matrix.NewKnowledgeGraph()
+	t.Cleanup(kg.Close)
+	env := &agentEnv{kg: kg, globalIters: new(int)}
+	target := "app.local"
+
+	// Helper mode: the queued vuln_id is reused; the record updates in place.
+	helperFinding := "Stored XSS in comment field"
+	vulnID := matrix.GenerateVulnID(target, helperFinding)
+	if err := matrix.LogVulnerabilityWithStatus(
+		vulnID, target, helperFinding, "candidate probe", "no",
+		matrix.VulnerabilityStatusCandidate, matrix.VulnerabilitySeverityUnknown, matrix.VulnEvidence{},
+	); err != nil {
+		t.Fatalf("seed candidate: %v", err)
+	}
+	helperCall := fantasy.ToolCallContent{ToolName: "log_vulnerability", Input: fmt.Sprintf(
+		`{"target":%q,"finding":%q,"test_code":"verified with decision_http_request","exploitable":"no","status":"informational","severity":"informational"}`,
+		target, helperFinding)}
+	env.vulnLogged = false
+	res := dispatchLogVulnerability(env, helperCall, vulnID, true, target)
+	if !strings.Contains(res, "Finding logged with resolved status.") {
+		t.Fatalf("helper-mode log = %q, want the resolved-status confirmation", res)
+	}
+	if !env.vulnLogged {
+		t.Fatal("helper-mode success must set vulnLogged")
+	}
+	rows, err := matrix.GetVulnerabilitiesByTarget(target)
+	if err != nil {
+		t.Fatalf("GetVulnerabilitiesByTarget: %v", err)
+	}
+	if len(rows) != 1 || rows[0].VulnID != vulnID || rows[0].Status != matrix.VulnerabilityStatusInformational {
+		t.Fatalf("helper mode must update the original row in place, got %#v", rows)
+	}
+
+	// Target-loop mode: a NEW derived vuln_id row is minted and the matching
+	// knowledge-graph string pruned.
+	loopFinding := "Reflected XSS in search parameter"
+	kg.AddVulnerability(target, loopFinding)
+	loopCall := fantasy.ToolCallContent{ToolName: "log_vulnerability", Input: fmt.Sprintf(
+		`{"target":%q,"finding":%q,"test_code":"probe reflected in search","exploitable":"no","status":"confirmed","severity":"high"}`,
+		target, loopFinding)}
+	env.vulnLogged = false
+	res = dispatchLogVulnerability(env, loopCall, "", false, target)
+	if !strings.Contains(res, "Finding logged with resolved status.") {
+		t.Fatalf("target-loop log = %q, want the resolved-status confirmation", res)
+	}
+	// vulnLogged mirrors the HELPER sub-agent's outcome only; the target
+	// loop's writer never touches it.
+	if env.vulnLogged {
+		t.Fatal("target-loop logging must not set the helper-only vulnLogged flag")
+	}
+	if tgt, ok := kg.GetTarget(target); ok && slices.Contains(tgt.Vulnerabilities, loopFinding) {
+		t.Fatalf("target-loop logging must prune the KG string, got %v", tgt.Vulnerabilities)
+	}
+	rows, err = matrix.GetVulnerabilitiesByTarget(target)
+	if err != nil {
+		t.Fatalf("GetVulnerabilitiesByTarget: %v", err)
+	}
+	derivedID := matrix.GenerateVulnID(target, loopFinding)
+	foundDerived := false
+	for _, row := range rows {
+		if row.VulnID == derivedID && row.Status == matrix.VulnerabilityStatusConfirmed && row.Severity == matrix.VulnerabilitySeverityHigh {
+			foundDerived = true
+		}
+	}
+	if !foundDerived {
+		t.Fatalf("target loop must mint a new derived row (id %s), got %#v", derivedID, rows)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2 (helper update + loop mint)", len(rows))
+	}
+}
 
 // requireTestDB gates a database-backed test on FIRE_STARTER_TEST_POSTGRES_DSN
 // (skipping when unset, so a plain `go test` never needs a live database) and

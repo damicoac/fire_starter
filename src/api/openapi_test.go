@@ -274,3 +274,53 @@ func mustTime(t *testing.T, s string) time.Time {
 	}
 	return tm
 }
+
+// TestOpenAPISpecYAMLMatchesJSON proves the YAML mirror carries the same
+// document as the JSON spec: both sides normalize through a JSON decode
+// (the same recipe as TestOpenAPIYAMLFileInLockstep) and must be deeply
+// equal.
+func TestOpenAPISpecYAMLMatchesJSON(t *testing.T) {
+	yamlRaw, err := OpenAPISpecYAML()
+	if err != nil {
+		t.Fatalf("OpenAPISpecYAML: %v", err)
+	}
+	var yamlDoc any
+	if err := yaml.Unmarshal(yamlRaw, &yamlDoc); err != nil {
+		t.Fatalf("OpenAPISpecYAML is not valid YAML: %v", err)
+	}
+	yamlJSON, err := json.Marshal(yamlDoc)
+	if err != nil {
+		t.Fatalf("re-marshal YAML: %v", err)
+	}
+	specRaw, err := OpenAPISpec()
+	if err != nil {
+		t.Fatalf("OpenAPISpec: %v", err)
+	}
+	var fromYAML, fromSpec any
+	if err := json.Unmarshal(yamlJSON, &fromYAML); err != nil {
+		t.Fatalf("decode YAML-derived JSON: %v", err)
+	}
+	if err := json.Unmarshal(specRaw, &fromSpec); err != nil {
+		t.Fatalf("decode spec JSON: %v", err)
+	}
+	if !reflect.DeepEqual(fromYAML, fromSpec) {
+		t.Fatal("OpenAPISpecYAML() drifted from OpenAPISpec()")
+	}
+}
+
+// TestOpenAPISpecYAMLDeterministic pins the sync.Once cache: repeated calls
+// return byte-identical bytes and a stable error, so regenerating
+// openapi.yaml with cmd/genopenapi cannot churn diffs.
+func TestOpenAPISpecYAMLDeterministic(t *testing.T) {
+	first, err1 := OpenAPISpecYAML()
+	second, err2 := OpenAPISpecYAML()
+	if err1 != nil || err2 != nil {
+		t.Fatalf("errors: %v / %v", err1, err2)
+	}
+	if len(first) == 0 {
+		t.Fatal("OpenAPISpecYAML empty")
+	}
+	if string(first) != string(second) {
+		t.Fatal("OpenAPISpecYAML not deterministic across calls")
+	}
+}

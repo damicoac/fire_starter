@@ -464,12 +464,35 @@ func resolveDenyCIDRsEnv(bindHost string) string {
 		if strings.EqualFold(v, "none") {
 			return ""
 		}
+		if err := validateDenyCIDREntries(v); err != nil {
+			log.Fatal(err) // startup gate: never run with a weakened deny layer
+		}
 		return v
 	}
 	if !scope.IsLoopbackHost(bindHost) {
 		return strings.Join(scope.DefaultCloudMetadataDenyCIDRs, ",")
 	}
 	return ""
+}
+
+// validateDenyCIDREntries rejects an operator-supplied FIRE_STARTER_DENY_CIDRS
+// value containing unparseable entries. A silently dropped deny entry widens
+// egress (the dropped range is no longer blocked), so a typo must stop the
+// server at startup rather than weaken the deny layer — the same "typos
+// narrow, never widen" philosophy as the API scope IP list. The computed
+// default (DefaultCloudMetadataDenyCIDRs) is known-good and never passes
+// through here. Only called from resolveDenyCIDRsEnv, which exits via
+// log.Fatal — never exercise the invalid path in-process.
+func validateDenyCIDREntries(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.EqualFold(trimmed, "none") {
+		return nil
+	}
+	_, invalid := scope.ValidateCIDRs(strings.Split(trimmed, ","))
+	if len(invalid) > 0 {
+		return fmt.Errorf("FIRE_STARTER_DENY_CIDRS contains invalid entries (a dropped deny range silently widens egress): %v", invalid)
+	}
+	return nil
 }
 
 // applyFlagOverrides applies the explicitly passed CLI flags onto the loaded

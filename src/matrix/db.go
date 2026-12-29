@@ -544,15 +544,66 @@ func targetKeyVariants(target string) (exact []string, prefixes []string) {
 		if host := u.Hostname(); host != "" && host != raw {
 			exact = append(exact, host)
 		}
+		// The origin itself always matches (raw and origin may be equal;
+		// duplicate exact entries are harmless in an OR clause).
 		origin := strings.TrimSuffix(u.Scheme+"://"+u.Host, "/")
-		prefixes = append(prefixes, escapeLikePrefix(origin)+"%")
+		exact = append(exact, origin)
+		// Prefix matches must stop at an origin boundary: ':' (port or a
+		// bare-hostname continuation) or '/' (path). A bare origin prefix
+		// would also match distinct hosts whose key merely starts with the
+		// target's origin ("http://app.local.evil.com" vs "http://app.local").
+		prefixes = append(prefixes,
+			escapeLikePrefix(origin+":")+"%",
+			escapeLikePrefix(origin+"/")+"%",
+		)
+		// DNS root-dot spelling of the same origin: rows may be stored under
+		// the dotless origin (and its port/path variants) — the previous
+		// unbounded prefix cleared them, so keep clearing them via exact +
+		// boundary patterns for the trimmed spelling. The dotted origin and
+		// its own variants are already covered by the entries above. The
+		// boundary chars stay ':' and '/'; a '.' inside the name must NOT
+		// become a boundary, or "http://app.local." would again swallow
+		// "http://app.local.evil.com".
+		if trimmedHost := strings.TrimSuffix(u.Host, "."); trimmedHost != u.Host {
+			trimmedOrigin := u.Scheme + "://" + trimmedHost
+			exact = append(exact, trimmedOrigin)
+			prefixes = append(prefixes,
+				escapeLikePrefix(trimmedOrigin+":")+"%",
+				escapeLikePrefix(trimmedOrigin+"/")+"%",
+			)
+		}
 		return exact, prefixes
 	}
 
-	prefixes = append(prefixes,
-		escapeLikePrefix("http://"+raw)+"%",
-		escapeLikePrefix("https://"+raw)+"%",
-	)
+	// Bare-host input: the http(s) origins are exact matches and their
+	// boundary patterns are prefixes, so port- and path-qualified keys for
+	// this host are cleared while distinct hosts sharing the string prefix
+	// ("app.local.evil.com", "app.local2") survive. FQDN root-dot spellings
+	// of the same host are cleared in both directions: a dotted target's
+	// origins carry the dot, and a dotless target additionally emits the
+	// dotted origin variants — mirroring what the old unbounded prefix
+	// cleared without its over-match.
+	for _, scheme := range []string{"http", "https"} {
+		origin := scheme + "://" + raw
+		exact = append(exact, origin)
+		prefixes = append(prefixes,
+			escapeLikePrefix(origin+":")+"%",
+			escapeLikePrefix(origin+"/")+"%",
+		)
+		// FQDN root-dot spelling of the same host: rows stored under the
+		// dotted origin (or its port/path variants) used to be cleared by
+		// the old unbounded prefix, so emit exact + boundary patterns for
+		// the dotted spelling too. Boundaries stay ':' and '/', so
+		// "http://app.local.evil.com" still never matches.
+		if !strings.HasSuffix(raw, ".") {
+			dotted := scheme + "://" + raw + "."
+			exact = append(exact, dotted)
+			prefixes = append(prefixes,
+				escapeLikePrefix(dotted+":")+"%",
+				escapeLikePrefix(dotted+"/")+"%",
+			)
+		}
+	}
 	return exact, prefixes
 }
 

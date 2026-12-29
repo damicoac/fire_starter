@@ -5,9 +5,70 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"testing"
 	"time"
 )
+
+// contractBackends returns the per-backend openers shared by the store
+// contract suite and the reset-isolation/differential tests. The postgres
+// backend is only included when FIRE_STARTER_TEST_POSTGRES_DSN is set.
+func contractBackends(t *testing.T) []struct {
+	name string
+	open func(t *testing.T) Store
+} {
+	t.Helper()
+	backends := []struct {
+		name string
+		open func(t *testing.T) Store
+	}{
+		{
+			name: "memory",
+			open: func(t *testing.T) Store {
+				st, err := OpenStore("memory://")
+				if err != nil {
+					t.Fatalf("open memory store: %v", err)
+				}
+				t.Cleanup(func() { _ = st.Close() })
+				return st
+			},
+		},
+		{
+			name: "sqlite",
+			open: func(t *testing.T) Store {
+				dbPath := filepath.Join(t.TempDir(), "sub", "fire_starter.db")
+				st, err := OpenStore("sqlite://" + dbPath)
+				if err != nil {
+					t.Fatalf("open sqlite store: %v", err)
+				}
+				t.Cleanup(func() { _ = st.Close() })
+				return st
+			},
+		},
+	}
+
+	if pgDSN, ok := TestDSNFor("matrix_contract"); ok {
+		backends = append(backends, struct {
+			name string
+			open func(t *testing.T) Store
+		}{
+			name: "postgres",
+			open: func(t *testing.T) Store {
+				st, err := OpenStore(pgDSN)
+				if err != nil {
+					t.Fatalf("open postgres store: %v", err)
+				}
+				if prov, ok := st.(SQLDBProvider); ok {
+					_, _ = prov.SQLDB().Exec(`TRUNCATE TABLE execution_log, target_state, executed_payloads, vuln, scans, steering_message RESTART IDENTITY`)
+				}
+				t.Cleanup(func() { _ = st.Close() })
+				return st
+			},
+		})
+	}
+	return backends
+}
 
 func TestStoreBackendDetectionAndResolution(t *testing.T) {
 	t.Setenv("FIRE_STARTER_DB_URI", "")
@@ -81,58 +142,11 @@ func TestRedactDSNMultiBackend(t *testing.T) {
 }
 
 func TestStoreContractSuite(t *testing.T) {
-	backends := []struct {
-		name string
-		open func(t *testing.T) Store
-	}{
-		{
-			name: "memory",
-			open: func(t *testing.T) Store {
-				st, err := OpenStore("memory://")
-				if err != nil {
-					t.Fatalf("open memory store: %v", err)
-				}
-				t.Cleanup(func() { _ = st.Close() })
-				return st
-			},
-		},
-		{
-			name: "sqlite",
-			open: func(t *testing.T) Store {
-				dbPath := filepath.Join(t.TempDir(), "sub", "fire_starter.db")
-				st, err := OpenStore("sqlite://" + dbPath)
-				if err != nil {
-					t.Fatalf("open sqlite store: %v", err)
-				}
-				t.Cleanup(func() { _ = st.Close() })
-				return st
-			},
-		},
-	}
-
-	if pgDSN, ok := TestDSNFor("matrix_contract"); ok {
-		backends = append(backends, struct {
-			name string
-			open func(t *testing.T) Store
-		}{
-			name: "postgres",
-			open: func(t *testing.T) Store {
-				st, err := OpenStore(pgDSN)
-				if err != nil {
-					t.Fatalf("open postgres store: %v", err)
-				}
-				if prov, ok := st.(SQLDBProvider); ok {
-					_, _ = prov.SQLDB().Exec(`TRUNCATE TABLE execution_log, target_state, executed_payloads, vuln, scans, steering_message RESTART IDENTITY`)
-				}
-				t.Cleanup(func() { _ = st.Close() })
-				return st
-			},
-		})
-	}
-
-	for _, bc := range backends {
+	for _, bc := range contractBackends(t) {
 		t.Run(bc.name, func(t *testing.T) {
-			runStoreContract(t, bc.open(t))
+			st := bc.open(t)
+			runStoreContract(t, st)
+			runStoreContractLifecycleExtras(t, st)
 		})
 	}
 }
@@ -311,6 +325,343 @@ func runStoreContract(t *testing.T, st Store) {
 	rows, err = st.ListSteeringMessages("scan-1", second.ID)
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("ListSteeringMessages(after last) = (%+v, %v)", rows, err)
+	}
+}
+
+// runStoreContractLifecycleExtras pins lifecycle behaviors the base contract
+// does not cover: UpdateScan full-field round-trip and its missing-id silent
+// no-op, partial target-state upserts (credentials / port services) never
+// clobbering the other columns, millisecond-precision time round-trips, and
+// the per-backend CreateScan duplicate-id behavior (pinned as-is per backend;
+// divergence is intentional and must not be unified).
+func runStoreContractLifecycleExtras(t *testing.T, st Store) {
+	t.Helper()
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	fin := now.Add(2 * time.Minute)
+	if err := st.CreateScan(StoredScan{
+		ID:         "lc-scan-1",
+		Target:     "http://app.local",
+		NormTarget: "app.local",
+		Provider:   "openrouter",
+		Model:      "openai/gpt-4o",
+		ConfigJSON: `{"target":"http://app.local"}`,
+		Status:     "running",
+		CreatedAt:  now,
+	}); err != nil {
+		t.Fatalf("CreateScan lc-scan-1: %v", err)
+	}
+	if err := st.UpdateScan(StoredScan{
+		ID:          "lc-scan-1",
+		Status:      "complete",
+		Result:      "report-ok",
+		ReportReady: true,
+		FinishedAt:  &fin,
+	}); err != nil {
+		t.Fatalf("UpdateScan lc-scan-1: %v", err)
+	}
+	got, ok, err := st.GetScan("lc-scan-1")
+	if err != nil || !ok {
+		t.Fatalf("GetScan lc-scan-1 = (ok=%v, %v)", ok, err)
+	}
+	if got.Status != "complete" || got.Result != "report-ok" || got.Error != "" || !got.ReportReady {
+		t.Fatalf("UpdateScan fields not persisted: %+v", got)
+	}
+	if !got.CreatedAt.Equal(now) {
+		t.Fatalf("CreatedAt round-trip = %v, want %v", got.CreatedAt, now)
+	}
+	if got.FinishedAt == nil || !got.FinishedAt.Equal(fin) {
+		t.Fatalf("FinishedAt round-trip = %v, want %v", got.FinishedAt, fin)
+	}
+
+	// UpdateScan on a missing id is a silent no-op: no error, no row created.
+	if err := st.UpdateScan(StoredScan{ID: "lc-missing", Status: "complete", ReportReady: true}); err != nil {
+		t.Fatalf("UpdateScan on missing id = %v, want silent no-op", err)
+	}
+	if _, ok, _ := st.GetScan("lc-missing"); ok {
+		t.Fatal("UpdateScan on missing id created a scan row, want silent no-op")
+	}
+
+	// Partial upserts (credentials, port services) must not clobber the other
+	// target-state columns.
+	const lcKey = "lc-app.local"
+	base := StoredTargetState{
+		TargetDomain:  lcKey,
+		Type:          "url",
+		CurrentPhase:  "exploitation",
+		Score:         5,
+		OpenPorts:     []int{80, 443},
+		Tokens:        []string{"tok-1"},
+		ExecutedTools: []string{"port_scan"},
+		Credentials:   []CredentialInfo{{Username: "admin", Password: "pw-1"}},
+		PortServices:  map[int]string{80: "http"},
+		SiteMapJSON:   `{"/":200}`,
+	}
+	if err := st.SaveTargetState(base); err != nil {
+		t.Fatalf("SaveTargetState base: %v", err)
+	}
+	assertMergedState := func(creds []CredentialInfo, ports map[int]string) {
+		t.Helper()
+		states, err := st.LoadTargetStates()
+		if err != nil {
+			t.Fatalf("LoadTargetStates: %v", err)
+		}
+		var merged *StoredTargetState
+		for i := range states {
+			if states[i].TargetDomain == lcKey {
+				merged = &states[i]
+				break
+			}
+		}
+		if merged == nil {
+			t.Fatalf("target state for %q missing after partial upsert", lcKey)
+		}
+		want := base
+		want.Credentials = creds
+		want.PortServices = ports
+		if merged.Type != want.Type || merged.CurrentPhase != want.CurrentPhase || merged.Score != want.Score ||
+			!reflect.DeepEqual(merged.OpenPorts, want.OpenPorts) ||
+			!reflect.DeepEqual(merged.Tokens, want.Tokens) ||
+			!reflect.DeepEqual(merged.ExecutedTools, want.ExecutedTools) ||
+			!reflect.DeepEqual(merged.Credentials, want.Credentials) ||
+			!reflect.DeepEqual(merged.PortServices, want.PortServices) ||
+			merged.SiteMapJSON != want.SiteMapJSON {
+			t.Fatalf("partial upsert clobbered columns: got %+v, want base %+v with creds %+v ports %v", merged, want, creds, ports)
+		}
+	}
+	if err := st.SaveTargetCredentials(lcKey, []CredentialInfo{{Username: "root", Password: "pw-2"}}); err != nil {
+		t.Fatalf("SaveTargetCredentials: %v", err)
+	}
+	assertMergedState([]CredentialInfo{{Username: "root", Password: "pw-2"}}, map[int]string{80: "http"})
+	if err := st.SaveTargetPortServices(lcKey, map[int]string{443: "https", 8443: "https-alt"}); err != nil {
+		t.Fatalf("SaveTargetPortServices: %v", err)
+	}
+	assertMergedState([]CredentialInfo{{Username: "root", Password: "pw-2"}}, map[int]string{443: "https", 8443: "https-alt"})
+
+	// CreateScan with a duplicate id: pin actual per-backend behavior. Memory
+	// silently overwrites; sqlite and postgres reject via the primary key.
+	dup := StoredScan{
+		ID:         "lc-scan-1",
+		Target:     "http://other.local",
+		NormTarget: "other.local",
+		Provider:   "openrouter",
+		Model:      "openai/gpt-4o",
+		Status:     "running",
+		CreatedAt:  now,
+	}
+	dupErr := st.CreateScan(dup)
+	switch st.Backend() {
+	case "memory":
+		if dupErr != nil {
+			t.Fatalf("memory CreateScan duplicate id = %v, want silent overwrite", dupErr)
+		}
+		got, ok, _ = st.GetScan("lc-scan-1")
+		if !ok || got.Target != "http://other.local" {
+			t.Fatalf("memory duplicate CreateScan did not overwrite: ok=%v scan=%+v", ok, got)
+		}
+	default:
+		if dupErr == nil {
+			t.Fatalf("%s CreateScan duplicate id = nil error, want unique-constraint error", st.Backend())
+		}
+		if got, _, _ := st.GetScan("lc-scan-1"); got.Target != "http://app.local" {
+			t.Fatalf("%s duplicate CreateScan clobbered original row: %+v", st.Backend(), got)
+		}
+	}
+
+	_ = st.ResetTargetState(lcKey)
+	_ = st.DeleteScan("lc-scan-1")
+}
+
+// TestResetTargetStateIsolation proves that resetting target A does not wipe
+// target B even though B's stored key shares A's origin as a string prefix
+// (app.local.evil.com starts with http://app.local). keyC pins the FQDN
+// root-dot spelling of the SAME host: it must be cleared by the reset even
+// though the bare-origin boundary no longer over-matches (the old unbounded
+// prefix cleared it; the boundary fix briefly lost that coverage and this
+// test restores it).
+func TestResetTargetStateIsolation(t *testing.T) {
+	const (
+		keyA = "http://app.local"
+		keyB = "http://app.local.evil.com"
+		keyC = "http://app.local."
+	)
+	for _, bc := range contractBackends(t) {
+		t.Run(bc.name, func(t *testing.T) {
+			st := bc.open(t)
+			seed := func(vulnID, key string) {
+				t.Helper()
+				if err := st.LogVulnerabilityWithStatus(vulnID, key, "Finding "+vulnID, "payload", "yes", VulnerabilityStatusCandidate, VulnerabilitySeverityLow, VulnEvidence{}); err != nil {
+					t.Fatalf("seed vuln %s: %v", vulnID, err)
+				}
+				if err := st.RecordPayloadExecuted("hash-"+vulnID, "probe", key); err != nil {
+					t.Fatalf("seed payload %s: %v", vulnID, err)
+				}
+				if err := st.SaveTargetState(StoredTargetState{TargetDomain: key, Type: "url", CurrentPhase: "reconnaissance", Score: 1}); err != nil {
+					t.Fatalf("seed state %s: %v", key, err)
+				}
+			}
+			seed("iso-vuln-a", keyA)
+			seed("iso-vuln-b", keyB)
+			seed("iso-vuln-c", keyC)
+
+			if err := st.ResetTargetState("app.local"); err != nil {
+				t.Fatalf("ResetTargetState(app.local): %v", err)
+			}
+
+			// A is gone everywhere.
+			if execd, err := st.IsPayloadExecuted("hash-iso-vuln-a", keyA); err != nil || execd {
+				t.Errorf("A payload survived reset of app.local: execd=%v err=%v", execd, err)
+			}
+			vulns, err := st.GetVulnerabilities()
+			if err != nil {
+				t.Fatalf("GetVulnerabilities: %v", err)
+			}
+			for _, v := range vulns {
+				if v.VulnID == "iso-vuln-a" {
+					t.Errorf("A vuln survived reset of app.local (target %q)", v.TargetDomain)
+				}
+			}
+			states, err := st.LoadTargetStates()
+			if err != nil {
+				t.Fatalf("LoadTargetStates: %v", err)
+			}
+			for _, s := range states {
+				if s.TargetDomain == keyA {
+					t.Errorf("A target state survived reset of app.local")
+				}
+				if s.TargetDomain == keyC {
+					t.Errorf("C target state (FQDN dot spelling %q) survived reset of app.local", keyC)
+				}
+			}
+			if execd, err := st.IsPayloadExecuted("hash-iso-vuln-c", keyC); err != nil || execd {
+				t.Errorf("C payload (FQDN dot spelling) survived reset of app.local: execd=%v err=%v", execd, err)
+			}
+			for _, v := range vulns {
+				if v.VulnID == "iso-vuln-c" {
+					t.Errorf("C vuln (FQDN dot spelling %q) survived reset of app.local", v.TargetDomain)
+				}
+			}
+
+			// B (a distinct host) must survive intact: vuln, payload, state.
+			if execd, err := st.IsPayloadExecuted("hash-iso-vuln-b", keyB); err != nil || !execd {
+				t.Errorf("B payload did not survive reset of app.local: execd=%v err=%v", execd, err)
+			}
+			bVulnFound := false
+			for _, v := range vulns {
+				if v.VulnID == "iso-vuln-b" && v.TargetDomain == keyB {
+					bVulnFound = true
+				}
+			}
+			if !bVulnFound {
+				t.Errorf("B vuln (distinct host %q) deleted by reset of app.local", keyB)
+			}
+			bStateFound := false
+			for _, s := range states {
+				if s.TargetDomain == keyB {
+					bStateFound = true
+				}
+			}
+			if !bStateFound {
+				t.Errorf("B target state (distinct host %q) deleted by reset of app.local", keyB)
+			}
+		})
+	}
+}
+
+// TestResetTargetVariantsDifferential pins that the Go prefix matcher used by
+// the memory store (matchesTargetVariants) deletes exactly the same keys as
+// the SQL LIKE ... ESCAPE '\' clauses used by sqlite and postgres, for a
+// corpus of adversarial stored keys crossed with reset targets.
+func TestResetTargetVariantsDifferential(t *testing.T) {
+	corpus := []string{
+		"app.local",
+		"http://app.local",
+		"http://app.local:8080",
+		"http://app.local:8080/admin",
+		"app.local/admin",
+		"https://app.local",
+		"a_b.local",
+		"100%.local",
+		"sub.app.local",
+		"app.local.evil.com",
+		// FQDN root-dot spellings of the same host (both as stored keys and,
+		// via the corpus × itself loop below, as reset targets).
+		"http://app.local.",
+		"app.local.",
+		"http://app.local.:8080",
+	}
+
+	var stores []struct {
+		name string
+		st   Store
+	}
+	for _, bc := range contractBackends(t) {
+		stores = append(stores, struct {
+			name string
+			st   Store
+		}{bc.name, bc.open(t)})
+	}
+
+	seed := func(st Store) {
+		t.Helper()
+		for _, key := range corpus {
+			if err := st.SaveTargetState(StoredTargetState{TargetDomain: key, Type: "url", CurrentPhase: "probe", Score: 1}); err != nil {
+				t.Fatalf("seed %q: %v", key, err)
+			}
+		}
+	}
+	survivingKeys := func(st Store) map[string]bool {
+		t.Helper()
+		states, err := st.LoadTargetStates()
+		if err != nil {
+			t.Fatalf("LoadTargetStates: %v", err)
+		}
+		set := make(map[string]bool, len(states))
+		for _, s := range states {
+			set[s.TargetDomain] = true
+		}
+		return set
+	}
+	sortedKeys := func(set map[string]bool) []string {
+		out := make([]string, 0, len(set))
+		for k := range set {
+			out = append(out, k)
+		}
+		sort.Strings(out)
+		return out
+	}
+
+	// Sanity: every backend stores the raw keys identically before any reset.
+	for _, b := range stores {
+		seed(b.st)
+	}
+	base := survivingKeys(stores[0].st)
+	if len(base) != len(corpus) {
+		t.Fatalf("seeded %d keys, %s store reports %d: %v", len(corpus), stores[0].name, len(base), sortedKeys(base))
+	}
+	for _, b := range stores[1:] {
+		if got := survivingKeys(b.st); !reflect.DeepEqual(got, base) {
+			t.Fatalf("seeded key set mismatch on %s: got %v, want %v", b.name, sortedKeys(got), sortedKeys(base))
+		}
+	}
+
+	for _, target := range corpus {
+		for _, b := range stores {
+			seed(b.st) // full corpus before each reset
+		}
+		surviving := make(map[string]map[string]bool, len(stores))
+		for _, b := range stores {
+			if err := b.st.ResetTargetState(target); err != nil {
+				t.Fatalf("%s ResetTargetState(%q): %v", b.name, target, err)
+			}
+			surviving[b.name] = survivingKeys(b.st)
+		}
+		for _, b := range stores[1:] {
+			if !reflect.DeepEqual(surviving[b.name], surviving[stores[0].name]) {
+				t.Errorf("reset %q: %s surviving keys = %v, %s = %v (memory matcher must equal SQL LIKE ... ESCAPE '\\')",
+					target, b.name, sortedKeys(surviving[b.name]), stores[0].name, sortedKeys(surviving[stores[0].name]))
+			}
+		}
 	}
 }
 

@@ -4,8 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -17,6 +21,374 @@ import (
 	"fire_starter/src/executor"
 	"fire_starter/src/matrix"
 )
+
+// TestRestoreFoldLegacyTargetState pins the legacy path-keyed row fold: the
+// host row restores through the faithful replay path first, its path-keyed
+// variant folds into the host target (unioned ports/tokens/tools/credentials/
+// port services, merged site map, max score) and is never re-minted as a
+// schedulable target; the phase moves forward only. DB-gated: state rows are
+// store-backed.
+func TestRestoreFoldLegacyTargetState(t *testing.T) {
+	dsn := requireTestDB(t)
+
+	hostSitemap := matrix.NewSiteMap("app.local")
+	if err := hostSitemap.AddURL("http://app.local/about", "GET", 200, "text/html", nil); err != nil {
+		t.Fatalf("seed host sitemap: %v", err)
+	}
+	hostSMJSON, err := json.Marshal(hostSitemap)
+	if err != nil {
+		t.Fatalf("marshal host sitemap: %v", err)
+	}
+	legacySitemap := matrix.NewSiteMap("app.local")
+	if err := legacySitemap.AddURL("http://app.local/admin", "GET", 200, "text/html", nil); err != nil {
+		t.Fatalf("seed legacy sitemap: %v", err)
+	}
+	legacySMJSON, err := json.Marshal(legacySitemap)
+	if err != nil {
+		t.Fatalf("marshal legacy sitemap: %v", err)
+	}
+
+	if err := matrix.SaveTargetState(matrix.StoredTargetState{
+		TargetDomain: "app.local", Type: "url", CurrentPhase: string(matrix.PhaseExploitation),
+		Score: 30, OpenPorts: []int{80}, Tokens: []string{"tok-a"},
+		ExecutedTools: []string{"decision_one"}, Credentials: []matrix.CredentialInfo{{Username: "u1", Password: "p1"}},
+		PortServices: map[int]string{80: "http"}, SiteMapJSON: string(hostSMJSON),
+	}); err != nil {
+		t.Fatalf("seed host row: %v", err)
+	}
+	if err := matrix.SaveTargetState(matrix.StoredTargetState{
+		TargetDomain: "app.local/admin", CurrentPhase: string(matrix.PhaseVulnerabilityAnalysis),
+		Score: 70, OpenPorts: []int{443}, Tokens: []string{"tok-b"},
+		ExecutedTools: []string{"decision_two"}, Credentials: []matrix.CredentialInfo{{Username: "u2", Password: "p2"}},
+		PortServices: map[int]string{443: "https"}, SiteMapJSON: string(legacySMJSON),
+	}); err != nil {
+		t.Fatalf("seed legacy path row: %v", err)
+	}
+
+	env := &agentEnv{cfg: Config{DBURI: dsn}, kg: matrix.NewKnowledgeGraph(), globalIters: new(int)}
+	t.Cleanup(env.kg.Close)
+	if err := restorePersistedTargets(env); err != nil {
+		t.Fatalf("restorePersistedTargets: %v", err)
+	}
+
+	values := env.kg.GetTargetValues()
+	if len(values) != 1 || values[0] != "app.local" {
+		t.Fatalf("targets after restore = %v, want only the host key (legacy path row folded, not re-minted)", values)
+	}
+	got, ok := env.kg.GetTarget("app.local")
+	if !ok {
+		t.Fatal("host target missing after restore")
+	}
+	if !slices.Equal(got.OpenPorts, []int{80, 443}) {
+		t.Errorf("OpenPorts = %v, want host-first union [80 443]", got.OpenPorts)
+	}
+	if !slices.Equal(got.Tokens, []string{"tok-a", "tok-b"}) {
+		t.Errorf("Tokens = %v, want [tok-a tok-b]", got.Tokens)
+	}
+	if !slices.Equal(got.ExecutedTools, []string{"decision_one", "decision_two"}) {
+		t.Errorf("ExecutedTools = %v, want [decision_one decision_two]", got.ExecutedTools)
+	}
+	if len(got.Credentials) != 2 || got.Credentials[0].Username != "u1" || got.Credentials[1].Username != "u2" {
+		t.Errorf("Credentials = %#v, want [u1 u2]", got.Credentials)
+	}
+	if got.PortServices[80] != "http" || got.PortServices[443] != "https" {
+		t.Errorf("PortServices = %v, want 80:http 443:https", got.PortServices)
+	}
+	if got.SiteMap == nil || got.SiteMap.Root.Children["about"] == nil || got.SiteMap.Root.Children["admin"] == nil {
+		t.Errorf("SiteMap = %+v, want merged host (about) and legacy (admin) pages", got.SiteMap)
+	}
+	if got.Score != 70 {
+		t.Errorf("Score = %d, want max(30, 70) = 70", got.Score)
+	}
+	if got.CurrentPhase != matrix.PhaseExploitation {
+		t.Errorf("phase = %q, want exploitation kept (host rank outranks the legacy vulnerability-analysis row)", got.CurrentPhase)
+	}
+
+	// Reverse direction: a legacy row further along the lifecycle moves the
+	// host forward, never backward.
+	t.Run("legacy phase moves the host forward", func(t *testing.T) {
+		dsn := requireTestDB(t)
+		if err := matrix.SaveTargetState(matrix.StoredTargetState{
+			TargetDomain: "fwd.local", Type: "url", CurrentPhase: string(matrix.PhaseReconnaissance), Score: 5,
+		}); err != nil {
+			t.Fatalf("seed host row: %v", err)
+		}
+		if err := matrix.SaveTargetState(matrix.StoredTargetState{
+			TargetDomain: "fwd.local/admin", CurrentPhase: string(matrix.PhaseExploitation), Score: 9,
+		}); err != nil {
+			t.Fatalf("seed legacy path row: %v", err)
+		}
+		env := &agentEnv{cfg: Config{DBURI: dsn}, kg: matrix.NewKnowledgeGraph(), globalIters: new(int)}
+		t.Cleanup(env.kg.Close)
+		if err := restorePersistedTargets(env); err != nil {
+			t.Fatalf("restorePersistedTargets: %v", err)
+		}
+		got, ok := env.kg.GetTarget("fwd.local")
+		if !ok {
+			t.Fatal("host target missing after restore")
+		}
+		if got.CurrentPhase != matrix.PhaseExploitation {
+			t.Errorf("phase = %q, want exploitation (legacy row outranks the host row, forward only)", got.CurrentPhase)
+		}
+		if got.Score != 9 {
+			t.Errorf("Score = %d, want max(5, 9) = 9", got.Score)
+		}
+	})
+}
+
+// TestRegisterInitialTarget pins initial-target registration: URL targets
+// register as URL targets with their resolved addresses allowlisted, IP
+// literals register as IP targets, and bare hostnames register under the
+// http:// URL form. DB-gated per plan (registration itself is graph-only).
+func TestRegisterInitialTarget(t *testing.T) {
+	requireTestDB(t)
+	t.Setenv("FIRE_STARTER_ALLOW_LOOPBACK_TARGET", "1")
+
+	t.Run("url target", func(t *testing.T) {
+		kg := matrix.NewKnowledgeGraph()
+		t.Cleanup(kg.Close)
+		registerInitialTarget(kg, "http://app.invalid/", nil)
+		got, ok := kg.GetTarget("app.invalid")
+		if !ok || got.Type != "url" {
+			t.Fatalf("URL target registration = ok:%t type:%q, want a url target", ok, got.Type)
+		}
+		if ips := kg.GetIPTargets(); len(ips) != 0 {
+			t.Fatalf("GetIPTargets = %v, want none (no resolved addresses supplied)", ips)
+		}
+	})
+
+	t.Run("ip literal", func(t *testing.T) {
+		kg := matrix.NewKnowledgeGraph()
+		t.Cleanup(kg.Close)
+		registerInitialTarget(kg, "127.0.0.1", []string{"127.0.0.1"})
+		got, ok := kg.GetTarget("127.0.0.1")
+		if !ok || got.Type != "ip" {
+			t.Fatalf("IP target registration = ok:%t type:%q, want an ip target", ok, got.Type)
+		}
+		if ips := kg.GetIPTargets(); !slices.Contains(ips, "127.0.0.1") {
+			t.Fatalf("GetIPTargets = %v, want 127.0.0.1", ips)
+		}
+	})
+
+	t.Run("bare hostname", func(t *testing.T) {
+		kg := matrix.NewKnowledgeGraph()
+		t.Cleanup(kg.Close)
+		registerInitialTarget(kg, "bare.invalid", nil)
+		got, ok := kg.GetTarget("bare.invalid")
+		if !ok || got.Type != "url" {
+			t.Fatalf("bare-host registration = ok:%t type:%q, want a url target", ok, got.Type)
+		}
+	})
+
+	// The URL branch allowlists the resolved addresses: with a locked domain
+	// scope, a port on the resolved address is admitted through the
+	// allowlist (without it the same AddPort is a scope no-op).
+	t.Run("resolved ips are allowlisted", func(t *testing.T) {
+		kg := matrix.NewKnowledgeGraph()
+		t.Cleanup(kg.Close)
+		registerInitialTarget(kg, "http://app.invalid/", []string{"127.0.0.1"})
+		kg.SetTargetScope([]string{"locked.invalid"}, "locked.invalid")
+		kg.AddPort("127.0.0.1", 80)
+		if _, ok := kg.GetTarget("127.0.0.1"); !ok {
+			t.Fatal("AddPort on the resolved address was refused; registerInitialTarget must allowlist resolved IPs")
+		}
+	})
+}
+
+// TestConfigureTargetScope pins scope seeding: an ip_whitelist pins the
+// run-mode allowlist to exactly its canonical entries, no whitelist derives
+// the scope from the target, credentials and context values land on the
+// graph, and the run's scope guard is installed. DB-gated per plan.
+func TestConfigureTargetScope(t *testing.T) {
+	requireTestDB(t)
+	t.Setenv("FIRE_STARTER_ALLOW_LOOPBACK_TARGET", "1")
+
+	t.Run("whitelist pins the allowlist", func(t *testing.T) {
+		cfg := Config{
+			Target:            "127.0.0.1",
+			IPWhitelist:       []string{"127.0.0.1"},
+			Credentials:       []Credential{{Username: "admin", Password: "s3cr3t"}},
+			RulesOfEngagement: "no destructive testing",
+		}
+		guard := ConfigScopeGuard(cfg)
+		env := &agentEnv{cfg: cfg, kg: matrix.NewKnowledgeGraph(), initialTarget: cfg.Target}
+		t.Cleanup(env.kg.Close)
+
+		configureTargetScope(env, guard)
+
+		if env.scopeGuard != guard {
+			t.Fatal("configureTargetScope must install the run's scope guard")
+		}
+		if len(env.allowlist) != 1 || !env.allowlist["127.0.0.1"] {
+			t.Fatalf("allowlist = %v, want exactly the whitelisted 127.0.0.1", env.allowlist)
+		}
+		got, ok := env.kg.GetTarget("127.0.0.1")
+		if !ok {
+			t.Fatal("target missing after scope configuration")
+		}
+		foundCred := false
+		for _, cred := range got.Credentials {
+			if cred.Username == "admin" && cred.Password == "s3cr3t" {
+				foundCred = true
+			}
+		}
+		if !foundCred {
+			t.Errorf("credentials = %#v, want the configured admin credential registered", got.Credentials)
+		}
+		if set, ok := env.kg.Context["ip_whitelist"].([]string); !ok || !slices.Equal(set, cfg.IPWhitelist) {
+			t.Errorf("Context[ip_whitelist] = %#v, want the configured whitelist", env.kg.Context["ip_whitelist"])
+		}
+		if env.kg.Context["rules_of_engagement"] != "no destructive testing" {
+			t.Errorf("Context[rules_of_engagement] = %v, want the configured ROE", env.kg.Context["rules_of_engagement"])
+		}
+	})
+
+	t.Run("whitelist excludes non-listed target ips from the run allowlist", func(t *testing.T) {
+		cfg := Config{Target: "127.0.0.1", IPWhitelist: []string{"127.0.0.2"}}
+		env := &agentEnv{cfg: cfg, kg: matrix.NewKnowledgeGraph(), initialTarget: cfg.Target}
+		t.Cleanup(env.kg.Close)
+
+		configureTargetScope(env, ConfigScopeGuard(cfg))
+
+		if len(env.allowlist) != 1 || !env.allowlist["127.0.0.2"] {
+			t.Fatalf("allowlist = %v, want exactly the whitelisted 127.0.0.2", env.allowlist)
+		}
+		if _, ok := env.kg.GetTarget("127.0.0.1"); !ok {
+			t.Fatal("the initial target itself must stay registered even when not whitelisted")
+		}
+	})
+
+	t.Run("no whitelist derives scope from the target", func(t *testing.T) {
+		cfg := Config{Target: "127.0.0.1"}
+		env := &agentEnv{cfg: cfg, kg: matrix.NewKnowledgeGraph(), initialTarget: cfg.Target}
+		t.Cleanup(env.kg.Close)
+
+		configureTargetScope(env, ConfigScopeGuard(cfg))
+
+		if len(env.allowlist) != 0 {
+			t.Fatalf("allowlist = %v, want empty (target-derived mode)", env.allowlist)
+		}
+		if env.scopeGuard == nil {
+			t.Fatal("scope guard must be installed non-nil")
+		}
+		if _, ok := env.kg.GetTarget("127.0.0.1"); !ok {
+			t.Fatal("target-derived IPs must register the initial target")
+		}
+		if !slices.Equal(env.kg.TargetDomains, []string{"127.0.0.1"}) {
+			t.Errorf("TargetDomains = %v, want derived [127.0.0.1]", env.kg.TargetDomains)
+		}
+	})
+}
+
+// smokeChildEnv switches TestRunAgentLocalSmoke into its in-process child
+// mode (standard os/exec re-exec pattern). RunAgent mutates core's package
+// transport set-once and builds a fresh scope guard per call, so a second
+// in-process RunAgent would be refused by ConfigureTransport — each case
+// therefore runs in its own fresh child process.
+const smokeChildEnv = "FIRE_STARTER_TEST_SMOKE_CHILD"
+
+// TestRunAgentLocalSmoke drives the full RunAgent entry point against a
+// canned local-provider model: the happy path completes under 60s and writes
+// the report file, and a pre-cancelled context returns the context error
+// without generating a report.
+func TestRunAgentLocalSmoke(t *testing.T) {
+	if mode := os.Getenv(smokeChildEnv); mode != "" {
+		runAgentSmokeChild(t, mode)
+		return
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	for _, mode := range []string{"precancel", "happy"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestRunAgentLocalSmoke$", "-test.count=1")
+		cmd.Env = append(os.Environ(), smokeChildEnv+"="+mode)
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if err != nil {
+			t.Fatalf("%s child failed: %v\n%s", mode, err, out)
+		}
+	}
+}
+
+// fakeOpenAIModelServer speaks the minimal OpenAI chat-completions shape the
+// fantasy openai provider parses: every response is plain assistant text
+// with no tool calls.
+func fakeOpenAIModelServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"index":0,"message":{"role":"assistant","content":"no tool calls; budget exhaustion only"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
+	}))
+}
+
+// runAgentSmokeChild is the in-process body of one smoke case (fresh
+// process, pristine transport).
+func runAgentSmokeChild(t *testing.T, mode string) {
+	t.Helper()
+	t.Setenv("FIRE_STARTER_ALLOW_LOOPBACK_TARGET", "1")
+
+	modelSrv := fakeOpenAIModelServer(t)
+	t.Cleanup(modelSrv.Close)
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(targetSrv.Close)
+
+	cfg := Config{
+		Target:     targetSrv.URL + "/",
+		Provider:   "local",
+		BaseURL:    modelSrv.URL,
+		Model:      "smoke",
+		MaxIters:   2,
+		DBURI:      "memory://",
+		ReportPath: filepath.Join(t.TempDir(), "report.md"),
+	}
+	matrix.ResetDBForTest()
+	t.Cleanup(matrix.ResetDBForTest)
+
+	switch mode {
+	case "happy":
+		start := time.Now()
+		report, err := RunAgent(context.Background(), cfg.Target, cfg, nil)
+		if err != nil {
+			t.Fatalf("RunAgent: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > 60*time.Second {
+			t.Fatalf("happy path took %s, want under 60s", elapsed)
+		}
+		if report == "" {
+			t.Fatal("RunAgent returned an empty report string")
+		}
+		if !strings.Contains(report, "Report successfully saved") {
+			t.Fatalf("report string = %q, want the successful-save message", report)
+		}
+		data, err := os.ReadFile(cfg.ReportPath)
+		if err != nil || len(data) == 0 {
+			t.Fatalf("report file: err=%v len=%d, want non-empty", err, len(data))
+		}
+		if !strings.Contains(string(data), "# Final Report") || !strings.Contains(string(data), "## Knowledge Graph Dump") {
+			t.Fatalf("report file missing expected sections, got %q", string(data)[:min(400, len(data))])
+		}
+	case "precancel":
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		report, err := RunAgent(ctx, cfg.Target, cfg, nil)
+		if err == nil || !errors.Is(err, context.Canceled) {
+			t.Fatalf("pre-cancelled RunAgent err = %v, want context.Canceled", err)
+		}
+		if report != "" {
+			t.Fatalf("pre-cancelled RunAgent report = %q, want empty", report)
+		}
+		if _, statErr := os.Stat(cfg.ReportPath); !os.IsNotExist(statErr) {
+			t.Fatalf("cancelled run must not write the report, stat err = %v", statErr)
+		}
+	default:
+		t.Fatalf("unknown child mode %q", mode)
+	}
+}
 
 func TestRequiresCredentialValidation(t *testing.T) {
 	testCases := []struct {

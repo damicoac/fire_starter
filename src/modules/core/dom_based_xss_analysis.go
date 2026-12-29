@@ -264,6 +264,10 @@ func stripJSCommentsAndStrings(content string) string {
 				inBlock = false
 				b.WriteString("  ")
 				i++
+			} else if c == '\n' {
+				// Newlines pass through everywhere so line numbers derived by
+				// splitting the stripped output stay true to the input.
+				b.WriteByte(c)
 			} else {
 				b.WriteByte(' ')
 			}
@@ -271,7 +275,13 @@ func stripJSCommentsAndStrings(content string) string {
 			switch {
 			case escaped:
 				escaped = false
-				b.WriteByte(' ')
+				if c == '\n' {
+					// Escaped newline (JS line continuation): keep the byte so
+					// newline positions stay identical to the input.
+					b.WriteByte(c)
+				} else {
+					b.WriteByte(' ')
+				}
 			case c == '\\':
 				escaped = true
 				b.WriteByte(' ')
@@ -279,7 +289,11 @@ func stripJSCommentsAndStrings(content string) string {
 				inStr = 0
 				b.WriteByte(c)
 			default:
-				b.WriteByte(' ')
+				if c == '\n' {
+					b.WriteByte(c)
+				} else {
+					b.WriteByte(' ')
+				}
 			}
 		case c == '/' && i+1 < len(content) && content[i+1] == '/':
 			inLine = true

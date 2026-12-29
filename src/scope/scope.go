@@ -94,6 +94,33 @@ func ParseCIDRs(entries []string) []*net.IPNet {
 	return nets
 }
 
+// ValidateCIDRs partitions a candidate deny-CIDR list into valid and invalid
+// entries. Entries are trimmed; empty entries are skipped (so a trailing
+// comma stays benign); an entry is valid iff net.ParseCIDR or net.ParseIP
+// accepts it — the same acceptance rule ParseCIDRs applies. The partition is
+// returned instead of silently dropping bad entries because the two list
+// kinds fail in opposite directions: a typo in an allow-list narrows scope
+// (safe), while a typo in a deny-list widens it (unsafe). Pure function, no
+// globals.
+func ValidateCIDRs(entries []string) (valid, invalid []string) {
+	for _, raw := range entries {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if _, _, err := net.ParseCIDR(s); err == nil {
+			valid = append(valid, s)
+			continue
+		}
+		if net.ParseIP(s) != nil {
+			valid = append(valid, s)
+			continue
+		}
+		invalid = append(invalid, s)
+	}
+	return valid, invalid
+}
+
 // NewGuard builds a guard whose allow-set is the canonical forms of the
 // given IP strings. Unparseable entries are skipped — they contribute
 // nothing and cannot widen the scope.
@@ -247,7 +274,8 @@ func (g *Guard) DialGuard() func(ctx context.Context, network, addr string) erro
 
 // IsLoopbackHost reports whether host is a loopback name or address: ""
 // (unspecified bind target), "localhost" case-insensitively (including
-// dot-suffixed forms), "::1", or any loopback IP literal (127.0.0.0/8
+// dot-suffixed forms and FQDN trailing-dot spellings like "localhost."),
+// "::1", or any loopback IP literal (127.0.0.0/8
 // included). Bracketed IPv6 ("[::1]") and surrounding space are normalized.
 // Hostnames that merely start with "127." (e.g. "127.evil.com") are NOT
 // loopback: the grant feeds user-controlled hostnames (the CORS
@@ -256,6 +284,7 @@ func IsLoopbackHost(host string) bool {
 	host = strings.TrimSpace(host)
 	host = strings.Trim(host, "[]")
 	host = strings.ToLower(host)
+	host = strings.TrimSuffix(host, ".") // FQDN root dot spells the same name
 	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "::1" {
 		return true
 	}

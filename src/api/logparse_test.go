@@ -134,3 +134,73 @@ func TestScanStatusTerminal(t *testing.T) {
 		}
 	}
 }
+
+// TestNormalizeLogLineTimestampHeuristics pins the charm-prefix strip's
+// boundaries: stripping requires >= 4 space-separated tokens whose first
+// token is 10 chars containing "/" and whose second token is 8 chars
+// containing ":". Shorter lines and host:port first tokens are kept whole.
+func TestNormalizeLogLineTimestampHeuristics(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+		keep bool
+	}{
+		{"two token timestamp kept whole", "2026/12/05 10:00:00", "2026/12/05 10:00:00", true},
+		{"three token timestamp kept whole", "2026/12/05 10:00:00 hello", "2026/12/05 10:00:00 hello", true},
+		{"hostport first token kept whole", "192.168.10.10:8080 tail -f x", "192.168.10.10:8080 tail -f x", true},
+		{"wrong shaped second token kept whole", "2026/12/05 10:00 tail -f x", "2026/12/05 10:00 tail -f x", true},
+		{"four token charm prefix stripped", "2026/12/05 10:00:00 INFO tail -f x", "tail -f x", true},
+		{"stripped blank message stays kept-empty", "2026/12/05 10:00:00 x ", "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, keep := NormalizeLogLine(tc.in)
+			if keep != tc.keep {
+				t.Fatalf("keep = %v, want %v", keep, tc.keep)
+			}
+			if got != tc.want {
+				t.Fatalf("line = %q, want %q", got, tc.want)
+			}
+			if tc.keep && !strings.HasSuffix(tc.in, " ") && got == "" {
+				t.Fatalf("kept line collapsed to empty: %q -> %q", tc.in, got)
+			}
+		})
+	}
+}
+
+// TestParseLogLinePrecedence pins classification precedence: RED_TEAM_LOOP
+// wins over the error markers, the literal markers (RED_TEAM_LOOP,
+// TOOL_SELECTED, TOOL_ERROR, ...) are case-sensitive, and the loose error
+// heuristics (fatal / " error " / "analysis failed") are case-insensitive.
+func TestParseLogLinePrecedence(t *testing.T) {
+	now := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name     string
+		line     string
+		category LogCategory
+	}{
+		{"red team loop beats tool error", "RED_TEAM_LOOP iteration 2 TOOL_ERROR blew up", LogCategoryGeneral},
+		{"red team loop beats fatal", "RED_TEAM_LOOP fatal condition detected", LogCategoryGeneral},
+		{"lowercase red_team_loop not a marker", "red_team_loop iteration 2", LogCategoryGeneral},
+		{"lowercase tool_selected not a marker", "tool_selected http_probe", LogCategoryGeneral},
+		{"uppercase FATAL matches", "FATAL: unrecoverable state", LogCategoryErrors},
+		{"capitalized Fatal matches", "Process Fatal: exiting", LogCategoryErrors},
+		{"uppercase analysis failed matches", "ANALYSIS FAILED: module crashed", LogCategoryErrors},
+		{"space-delimited ERROR word matches", "request returned ERROR 500", LogCategoryErrors},
+		{"ERROR with colon is not the loose marker", "ERROR: boom", LogCategoryGeneral},
+		{"trailing bare error is not the loose marker", "connection dropped error", LogCategoryGeneral},
+		{"tool error beats tool summary", "TOOL_EXECUTION_SUMMARY saw TOOL_ERROR", LogCategoryErrors},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := ParseLogLine(tc.line, now)
+			if entry.Category != tc.category {
+				t.Fatalf("category = %q, want %q", entry.Category, tc.category)
+			}
+			if entry.Text != "09:00:00 "+tc.line {
+				t.Fatalf("text = %q, want timestamp prefix + raw line", entry.Text)
+			}
+		})
+	}
+}

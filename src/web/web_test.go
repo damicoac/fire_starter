@@ -85,6 +85,118 @@ func TestHandlerNoDirectoryListings(t *testing.T) {
 	}
 }
 
+// TestStaticDotPaths pins dot-path handling: "//" and "/." both land on the
+// index document — status 200, text/html, never an auto-generated directory
+// listing, never a panic.
+func TestStaticDotPaths(t *testing.T) {
+	srv := httptest.NewServer(Handler())
+	t.Cleanup(srv.Close)
+
+	for _, p := range []string{"//", "/."} {
+		resp, err := http.Get(srv.URL + p)
+		if err != nil {
+			t.Fatalf("GET %s: %v", p, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: status = %d, want 200 (index)", p, resp.StatusCode)
+		}
+		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+			t.Fatalf("GET %s: content-type = %q, want text/html", p, ct)
+		}
+		if strings.Contains(string(body), "<pre>") {
+			t.Fatalf("GET %s: auto-generated directory listing leaked", p)
+		}
+	}
+}
+
+// TestStaticTraversalCorpus pins path-cleaning behavior: dot-dot segments
+// resolve only inside the embedded FS — escapes 404, cleaned real assets
+// serve, every response carries a Content-Type, and repo-root content
+// (openapi.yaml) never leaks.
+func TestStaticTraversalCorpus(t *testing.T) {
+	srv := httptest.NewServer(Handler())
+	t.Cleanup(srv.Close)
+
+	// Expectations pinned from the handler contract: handler-side
+	// path.Clean + fs.Stat decides 200 vs 404; http.FileServer rejects the
+	// encoded "/js/%2e%2e/" form.
+	cases := []struct {
+		path       string
+		status     int
+		contentSub string // expected substring of a 200 body
+	}{
+		{"/../openapi.yaml", http.StatusNotFound, ""},
+		{"/%2e%2e/", http.StatusOK, "DOCTYPE"},
+		{"/js/../js/state.js", http.StatusOK, "state.js"},
+		{"/js/%2e%2e/state.js", http.StatusNotFound, ""},
+		{"/js/../js/missing.js", http.StatusNotFound, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			resp, err := http.Get(srv.URL + tc.path)
+			if err != nil {
+				t.Fatalf("GET %s: %v", tc.path, err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != tc.status {
+				t.Fatalf("GET %s: status = %d, want %d", tc.path, resp.StatusCode, tc.status)
+			}
+			if ct := resp.Header.Get("Content-Type"); ct == "" {
+				t.Fatalf("GET %s: missing Content-Type", tc.path)
+			}
+			if strings.Contains(string(body), "openapi: 3") {
+				t.Fatalf("GET %s: repo-root content leaked above the embedded FS", tc.path)
+			}
+			if tc.status == http.StatusOK && tc.contentSub != "" && !strings.Contains(string(body), tc.contentSub) {
+				t.Fatalf("GET %s: body lost expected %q content", tc.path, tc.contentSub)
+			}
+		})
+	}
+}
+
+// TestAllAssetsReachable walks the embedded FS: every regular file is
+// served with 200 and a non-empty body.
+func TestAllAssetsReachable(t *testing.T) {
+	srv := httptest.NewServer(Handler())
+	t.Cleanup(srv.Close)
+
+	count := 0
+	err := fs.WalkDir(Assets(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		count++
+		resp, err := http.Get(srv.URL + "/" + p)
+		if err != nil {
+			return fmt.Errorf("GET %s: %w", p, err)
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			return readErr
+		}
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("GET %s: status = %d, want 200", p, resp.StatusCode)
+		}
+		if len(body) == 0 {
+			return fmt.Errorf("GET %s: empty body", p)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count == 0 {
+		t.Fatal("embedded assets walk found no files")
+	}
+}
+
 // TestHandlerHardeningHeaders pins the defense-in-depth headers served with
 // every static response.
 func TestHandlerHardeningHeaders(t *testing.T) {

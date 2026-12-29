@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"fire_starter/src/scope"
+
+	"github.com/charmbracelet/log"
 )
 
 // LoopbackScopeGuard returns the deny-by-default scope guard: only targets
@@ -45,7 +47,13 @@ func ConfigScopeGuard(cfg Config) *scope.Guard {
 		if strings.EqualFold(raw, "none") {
 			denyCIDRs = nil // explicit opt-out, matching resolveDenyCIDRsEnv
 		} else {
-			denyCIDRs = strings.Split(raw, ",")
+			// A dropped deny entry silently widens egress; surface typos
+			// instead of letting ParseCIDRs eat them.
+			valid, invalid := scope.ValidateCIDRs(strings.Split(raw, ","))
+			if len(invalid) > 0 {
+				log.Warnf("FIRE_STARTER_DENY_CIDRS: ignoring invalid entries (deny ranges will not apply): %v", invalid)
+			}
+			denyCIDRs = valid
 		}
 	}
 	return scope.NewGuardWithDeny(allowed, denyCIDRs)

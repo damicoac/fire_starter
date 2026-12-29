@@ -279,6 +279,9 @@ func threatMonitorContainsWAFMarker(body string) bool {
 // threatMonitorIsRefusalErr reports refused/RST-style connection failures, the signature
 // of IP-ban style blocking rather than plain overload.
 func threatMonitorIsRefusalErr(err error) bool {
+	if err == nil {
+		return false
+	}
 	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}

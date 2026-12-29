@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"os"
 	"strings"
 	"testing"
 
@@ -10,6 +12,8 @@ import (
 	"fire_starter/src/executor"
 	"fire_starter/src/matrix"
 	"fire_starter/src/scope"
+
+	"github.com/charmbracelet/log"
 )
 
 // scopeGuardTestEnv builds an env whose scope guard allows only the given
@@ -133,6 +137,53 @@ func TestConfigScopeGuardAndWrappers(t *testing.T) {
 	}
 	if empty.AllowHost("127.0.0.1") || empty.AllowIP("127.0.0.1") {
 		t.Error("empty-scope guard must allow nothing")
+	}
+}
+
+// TestConfigScopeGuardInvalidDenyWarns pins the deny-CIDR fail-open
+// surfacing: an invalid FIRE_STARTER_DENY_CIDRS entry is warned about (a
+// dropped deny entry silently widens egress) while the valid entries in the
+// same list keep their deny precedence — a whitelisted IP inside a denied
+// range must still be rejected. Log output is captured via the package
+// logger and restored on cleanup.
+func TestConfigScopeGuardInvalidDenyWarns(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	t.Setenv("FIRE_STARTER_DENY_CIDRS", "169.254.169.254/33,169.254.0.0/16")
+	g := ConfigScopeGuard(Config{
+		Target:      "127.0.0.1",
+		IPWhitelist: []string{"169.254.10.10"},
+	})
+
+	out := buf.String()
+	if !strings.Contains(out, "FIRE_STARTER_DENY_CIDRS") || !strings.Contains(out, "169.254.169.254/33") {
+		t.Errorf("invalid deny entry %q must be warned about, log output = %q", "169.254.169.254/33", out)
+	}
+	if g.AllowIP("169.254.10.10") {
+		t.Error("whitelisted IP inside the valid denied range must be denied (deny beats allow)")
+	}
+	if !g.AllowIP("127.0.0.1") {
+		t.Error("target IP must remain allowed")
+	}
+	if g.AllowIP("198.51.100.7") {
+		t.Error("foreign IP must be denied")
+	}
+
+	// The "none" opt-out branch stays silent and deny-free: the whitelisted
+	// metadata IP stays allowed, proving no deny range was installed.
+	buf.Reset()
+	t.Setenv("FIRE_STARTER_DENY_CIDRS", "none")
+	none := ConfigScopeGuard(Config{
+		Target:      "127.0.0.1",
+		IPWhitelist: []string{"169.254.10.10"},
+	})
+	if buf.String() != "" {
+		t.Errorf("none opt-out must not warn, log output = %q", buf.String())
+	}
+	if !none.AllowIP("169.254.10.10") {
+		t.Error("none opt-out must install no deny ranges")
 	}
 }
 

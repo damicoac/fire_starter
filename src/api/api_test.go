@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"fire_starter/src/agent"
@@ -55,6 +56,52 @@ func TestScanConfigJSONParity(t *testing.T) {
 	}
 	if string(viaDTO) != string(direct) {
 		t.Fatalf("wire drift: FromAgent(cfg) = %s, want %s", viaDTO, direct)
+	}
+
+	// Zero-value configs pin FromAgent's slice normalization: Credentials
+	// is always a non-nil empty slice (marshals []); the raw pass-through
+	// slices (target_domains, ip_whitelist) stay nil in both forms.
+	t.Run("zero value normalization", func(t *testing.T) {
+		zero := agent.Config{}
+		cfg := FromAgent(zero)
+		if cfg.Credentials == nil || len(cfg.Credentials) != 0 {
+			t.Fatalf("Credentials = %#v, want non-nil empty", cfg.Credentials)
+		}
+		if cfg.TargetDomains != nil || cfg.IPWhitelist != nil {
+			t.Fatalf("pass-through slices must stay nil, got %#v / %#v", cfg.TargetDomains, cfg.IPWhitelist)
+		}
+		viaDTO, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatalf("marshal FromAgent: %v", err)
+		}
+		if !strings.Contains(string(viaDTO), `"credentials":[]`) {
+			t.Fatalf("zero config credentials = %s, want normalized []", viaDTO)
+		}
+		// Byte parity intentionally does not hold for the zero value: the
+		// DTO normalizes credentials to [] while agent.Config{} marshals
+		// null. Pin the divergence — documented normalization, not drift.
+		direct, err := json.Marshal(zero)
+		if err != nil {
+			t.Fatalf("marshal agent.Config: %v", err)
+		}
+		if !strings.Contains(string(direct), `"credentials":null`) {
+			t.Fatalf("zero agent.Config credentials = %s, want null (pre-normalization)", direct)
+		}
+		// Semantic round trip: ToAgent(FromAgent(zero)) equals the zero
+		// config except for the normalized Credentials slice.
+		if back := cfg.ToAgent(); !reflect.DeepEqual(back, agent.Config{Credentials: []agent.Credential{}}) {
+			t.Fatalf("zero round trip = %+v, want zero config with empty credentials", back)
+		}
+	})
+}
+
+// TestScanStatusTerminalUnknown pins Terminal's fail-closed default:
+// unknown, empty, and near-miss statuses never count as terminal.
+func TestScanStatusTerminalUnknown(t *testing.T) {
+	for _, s := range []ScanStatus{"weird", "", "running ", "finish", "errored"} {
+		if s.Terminal() {
+			t.Fatalf("%q must not be terminal", s)
+		}
 	}
 }
 
