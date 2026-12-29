@@ -231,6 +231,7 @@ type TargetState struct {
 	PortServices       map[string]string `json:"port_services,omitempty"` // port number (string) -> service
 	SitemapNodes       int               `json:"sitemap_nodes"`
 	ExecutedToolsCount int               `json:"executed_tools_count"`
+	ExecutedTechniques []string          `json:"executed_techniques,omitempty"`
 }
 
 // ModuleInfo is one catalog entry of GET /api/v1/modules: the metadata of a
@@ -244,6 +245,33 @@ type ModuleInfo struct {
 	Phase       string         `json:"phase,omitempty"`
 	AttackID    string         `json:"attack_id,omitempty"`
 	InputSchema map[string]any `json:"input_schema,omitempty"`
+}
+
+// SteeringMessage is one operator steering row: the POST body record of
+// /api/v1/scans/{id}/steer and one row of the GET listing. Reads are
+// cursor-based and never consume, so a restarted worker re-reads the scan's
+// full steering history — guidance holds for the whole scan.
+type SteeringMessage struct {
+	ID        int64  `json:"id"`
+	ScanID    string `json:"scan_id"`
+	Message   string `json:"message"`
+	CreatedAt string `json:"created_at"`
+}
+
+// ModuleJob is one asynchronous module execution (POST /api/v1/module-jobs,
+// GET /api/v1/module-jobs/{job_id}). Jobs are in-memory like the log ring:
+// after a server restart a job is unknown (404). Status is
+// running|success|error|cancelled; a running job's Error/Result/FinishedAt
+// are absent.
+type ModuleJob struct {
+	JobID       string     `json:"job_id"`
+	Module      string     `json:"module"`
+	Status      string     `json:"status"`
+	SubmittedAt time.Time  `json:"submitted_at"`
+	FinishedAt  *time.Time `json:"finished_at,omitempty"`
+	Result      string     `json:"result,omitempty"`
+	Error       string     `json:"error,omitempty"`
+	Logs        []string   `json:"logs"`
 }
 
 // ServerInfo is the runtime posture served by GET /api/v1/server/info.

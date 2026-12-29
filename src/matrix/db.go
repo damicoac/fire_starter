@@ -469,6 +469,25 @@ var targetStateJSONColumns = map[string]bool{
 	"port_services":  true,
 }
 
+// AddSteeringMessage appends one operator steering row for a scan.
+func AddSteeringMessage(scanID string, message string) (SteeringMessage, error) {
+	store, err := activeStore()
+	if err != nil {
+		return SteeringMessage{}, err
+	}
+	return store.AddSteeringMessage(scanID, message)
+}
+
+// ListSteeringMessages returns the scan's steering rows with ID > afterID in
+// ascending id order (cursor-based; nothing is consumed).
+func ListSteeringMessages(scanID string, afterID int64) ([]SteeringMessage, error) {
+	store, err := activeStore()
+	if err != nil {
+		return nil, err
+	}
+	return store.ListSteeringMessages(scanID, afterID)
+}
+
 func SaveTargetState(st StoredTargetState) error {
 	store, err := activeStore()
 	if err != nil {

@@ -182,6 +182,40 @@ components:
                 - name
                 - technique
             type: object
+        ModuleJob:
+            properties:
+                error:
+                    type: string
+                finished_at:
+                    format: date-time
+                    type: string
+                job_id:
+                    type: string
+                logs:
+                    items:
+                        type: string
+                    type: array
+                module:
+                    type: string
+                result:
+                    type: string
+                status:
+                    enum:
+                        - running
+                        - success
+                        - error
+                        - cancelled
+                    type: string
+                submitted_at:
+                    format: date-time
+                    type: string
+            required:
+                - job_id
+                - logs
+                - module
+                - status
+                - submitted_at
+            type: object
         ScanConfig:
             properties:
                 api_key:
@@ -279,6 +313,22 @@ components:
                 - max_scans
                 - version
             type: object
+        SteeringMessage:
+            properties:
+                created_at:
+                    type: string
+                id:
+                    type: integer
+                message:
+                    type: string
+                scan_id:
+                    type: string
+            required:
+                - created_at
+                - id
+                - message
+                - scan_id
+            type: object
         TargetState:
             properties:
                 credentials:
@@ -287,6 +337,10 @@ components:
                     type: array
                 current_phase:
                     type: string
+                executed_techniques:
+                    items:
+                        type: string
+                    type: array
                 executed_tools_count:
                     type: integer
                 open_ports:
@@ -413,6 +467,134 @@ paths:
             summary: Store-wide vulnerability records
             tags:
                 - findings
+    /api/v1/module-jobs:
+        get:
+            operationId: listModuleJobs
+            responses:
+                responses:
+                    "200":
+                        content:
+                            application/json:
+                                schema:
+                                    properties:
+                                        jobs:
+                                            items:
+                                                $ref: '#/components/schemas/ModuleJob'
+                                            type: array
+                                    required:
+                                        - jobs
+                                    type: object
+                        description: Job snapshots, newest first.
+            summary: Asynchronous module jobs (newest first)
+            tags:
+                - modules
+        post:
+            operationId: createModuleJob
+            responses:
+                requestBody:
+                    content:
+                        application/json:
+                            schema:
+                                properties: {}
+                                type: object
+                    description: '{"module":"<name from GET /api/v1/modules>","payload":{...}} — payload optional, defaults to {}. Jobs are in-memory: after a server restart a GET returns 404. Execution is capped at 600s and shares the sync endpoint''s concurrency limit (4; 429 beyond). The job runs detached from the request context, so a client disconnect does not kill it; the dial guard, scope guard, and OOB broker seam are installed exactly as for sync execution. A successful job is recorded in the target''s executed_techniques like an agent-run technique.'
+                    required: true
+                responses:
+                    "202":
+                        content:
+                            application/json:
+                                schema:
+                                    $ref: '#/components/schemas/ModuleJob'
+                        description: Job accepted and running.
+                    "400":
+                        content:
+                            application/json:
+                                schema:
+                                    $ref: '#/components/schemas/Error'
+                        description: Invalid JSON body or missing module.
+                    "403":
+                        content:
+                            application/json:
+                                schema:
+                                    $ref: '#/components/schemas/Error'
+                        description: Target out of scope.
+                    "404":
+                        content:
+                            application/json:
+                                schema:
+                                    $ref: '#/components/schemas/Error'
+                        description: Unknown module.
+                    "429":
+                        content:
+                            application/json:
+                                schema:
+                                    $ref: '#/components/schemas/Error'
+                        description: Too many concurrent module executions (shared with the sync endpoint).
+                    "500":
+                        content:
+                            application/json:
+                                schema:
+                                    $ref: '#/components/schemas/Error'
+                        description: Executor/transport configuration failure.
+            summary: 'Execute one technique asynchronously: return immediately and poll the job'
+            tags:
+                - modules
+    /api/v1/module-jobs/{job_id}:
+        delete:
+            operationId: deleteModuleJob
+            parameters:
+                - description: Job ID.
+                  in: path
+                  name: job_id
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "202":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    status:
+                                        type: string
+                                type: object
+                    description: 'Cancellation requested (best-effort: a module that completes before observing the context keeps its terminal status).'
+                "204":
+                    description: Terminal job deleted.
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                    description: Unknown job.
+            summary: Cancel a running job, or delete a terminal one
+            tags:
+                - modules
+        get:
+            operationId: getModuleJob
+            parameters:
+                - description: Job ID from POST /api/v1/module-jobs.
+                  in: path
+                  name: job_id
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ModuleJob'
+                    description: The job snapshot.
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                    description: 'Unknown job (jobs are in-memory: restart, retention prune, or deletion).'
+            summary: One module job snapshot
+            tags:
+                - modules
     /api/v1/modules:
         get:
             operationId: listModules
@@ -805,6 +987,101 @@ paths:
                                 $ref: '#/components/schemas/Error'
                     description: Unknown scan or report not ready yet.
             summary: Final markdown report
+            tags:
+                - scans
+    /api/v1/scans/{id}/steer:
+        get:
+            operationId: listScanSteering
+            parameters:
+                - description: Scan ID.
+                  in: path
+                  name: id
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    messages:
+                                        items:
+                                            $ref: '#/components/schemas/SteeringMessage'
+                                        type: array
+                                required:
+                                    - messages
+                                type: object
+                    description: Steering rows, ascending id.
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                    description: Unknown scan.
+                "503":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                    description: Store not configured.
+            summary: The scan's operator steering history (always listable — audit trail)
+            tags:
+                - scans
+        post:
+            operationId: steerScan
+            parameters:
+                - description: Scan ID.
+                  in: path
+                  name: id
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                requestBody:
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    message:
+                                        type: string
+                                required:
+                                    - message
+                                type: object
+                    description: '{"message":"focus on auth endpoints"} — trimmed to 1-4096 runes and appended to the scan''s steering queue. Reads are cursor-based: a restarted worker re-reads the full history, so guidance holds for the whole scan.'
+                    required: true
+                responses:
+                    "202":
+                        content:
+                            application/json:
+                                schema:
+                                    $ref: '#/components/schemas/SteeringMessage'
+                        description: Steering queued.
+                    "400":
+                        content:
+                            application/json:
+                                schema:
+                                    $ref: '#/components/schemas/Error'
+                        description: Invalid JSON body, empty message, or message over 4096 runes.
+                    "404":
+                        content:
+                            application/json:
+                                schema:
+                                    $ref: '#/components/schemas/Error'
+                        description: Unknown scan.
+                    "409":
+                        content:
+                            application/json:
+                                schema:
+                                    $ref: '#/components/schemas/Error'
+                        description: Scan is not running.
+                    "503":
+                        content:
+                            application/json:
+                                schema:
+                                    $ref: '#/components/schemas/Error'
+                        description: Store not configured.
+            summary: Push operator steering to a running scan (DB-backed queue the worker polls each iteration)
             tags:
                 - scans
     /api/v1/scans/{id}/stop:

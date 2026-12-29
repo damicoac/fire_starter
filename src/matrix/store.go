@@ -31,6 +31,15 @@ type StoredScan struct {
 	FindingsSARIF  string
 }
 
+// SteeringMessage is one operator steering row for a scan (mid-scan
+// guidance). IDs are monotonic per database; CreatedAt is RFC3339 UTC.
+type SteeringMessage struct {
+	ID        int64
+	ScanID    string
+	Message   string
+	CreatedAt string
+}
+
 // Store is the pluggable persistence contract for Fire Starter. Concrete
 // backends (PostgreSQL, SQLite, in-memory, or custom third-party drivers)
 // implement Store and register themselves via RegisterStore.
@@ -58,6 +67,12 @@ type Store interface {
 	SaveTargetPortServices(targetDomain string, services map[int]string) error
 	LoadTargetStates() ([]StoredTargetState, error)
 	ResetTargetState(targetDomain string) error
+
+	// Operator steering: append-only per-scan guidance queue. Reads are
+	// cursor-based (id > afterID, ascending) and never consume — a
+	// restarted worker re-reads the scan's full steering history.
+	AddSteeringMessage(scanID string, message string) (SteeringMessage, error)
+	ListSteeringMessages(scanID string, afterID int64) ([]SteeringMessage, error)
 
 	// Scan registry and report/finding artifacts.
 	CreateScan(sc StoredScan) error

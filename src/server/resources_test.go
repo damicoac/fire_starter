@@ -427,6 +427,9 @@ func TestTargetsAndSitemapEndpoint(t *testing.T) {
 	if len(a.Credentials) != 1 || a.Credentials[0].Username != "u" || a.Credentials[0].Password != "p" || len(a.Tokens) != 1 || a.Tokens[0] != "tok-1" {
 		t.Fatalf("a.example creds/tokens = %+v %+v", a.Credentials, a.Tokens)
 	}
+	if !reflect.DeepEqual(a.ExecutedTechniques, []string{"decision_port_scanning", "decision_tls_configuration_audit"}) {
+		t.Fatalf("a.example executed_techniques = %+v, want seeded names", a.ExecutedTechniques)
+	}
 
 	rec = mustGet(t, h, "/api/v1/targets/a.example/sitemap")
 	if rec.Code != http.StatusOK {
@@ -774,6 +777,21 @@ func TestSpecRoutesAreRegistered(t *testing.T) {
 	}
 	moduleName := cat.Modules[0].Name
 
+	// Seed one real module job so the {job_id} rows probe a known id (the
+	// jobs are in-memory; the probe's own POST below creates more).
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/module-jobs", strings.NewReader(`{"module":"decision_port_scanning","payload":{"ip":"127.0.0.1","ports":"1"}}`)))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("seed module job for probe: %d (%q)", rec.Code, rec.Body.String())
+	}
+	var seededJob struct {
+		JobID string `json:"job_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &seededJob); err != nil || seededJob.JobID == "" {
+		t.Fatalf("decode seeded module job: %v (%q)", err, rec.Body.String())
+	}
+	jobID := seededJob.JobID
+
 	raw, err := api.OpenAPISpec()
 	if err != nil {
 		t.Fatal(err)
@@ -788,6 +806,7 @@ func TestSpecRoutesAreRegistered(t *testing.T) {
 		p = strings.ReplaceAll(p, "{id}", summary.ID)
 		p = strings.ReplaceAll(p, "{domain}", "seeded.example")
 		p = strings.ReplaceAll(p, "{name}", moduleName)
+		p = strings.ReplaceAll(p, "{job_id}", jobID)
 		return p
 	}
 	for path, methods := range doc.Paths {
@@ -809,6 +828,15 @@ func TestSpecRoutesAreRegistered(t *testing.T) {
 					// transport slot, the install refuses -> 500 envelope.
 					// Neither is the unregistered-route signature.
 					body = strings.NewReader("{}")
+				case "/api/v1/module-jobs":
+					// Creates a real job -> 202 (or 429 while the shared
+					// execution semaphore is momentarily full from the
+					// seeded jobs) — never the unregistered signature.
+					body = strings.NewReader(`{"module":"decision_port_scanning"}`)
+				case "/api/v1/scans/{id}/steer":
+					// Running seeded scan -> 202; a terminal/unknown id -> 409/404;
+					// neither is the unregistered signature.
+					body = strings.NewReader(`{"message":"probe"}`)
 				}
 			}
 			req := httptest.NewRequest(strings.ToUpper(method), concrete, body)

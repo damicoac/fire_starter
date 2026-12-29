@@ -26,7 +26,7 @@ func requireTestDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getDB failed: %v", err)
 	}
-	if _, err := db.Exec(`TRUNCATE TABLE schema_version, execution_log, target_state, executed_payloads, vuln, scans RESTART IDENTITY`); err != nil {
+	if _, err := db.Exec(`TRUNCATE TABLE schema_version, execution_log, target_state, executed_payloads, vuln, scans, steering_message RESTART IDENTITY`); err != nil {
 		t.Fatalf("truncate tables failed: %v", err)
 	}
 	t.Cleanup(ResetDBForTest)
@@ -66,7 +66,7 @@ func TestInitDBBaselineSchema(t *testing.T) {
 		t.Fatalf("expected schema version %d, got %d", currentSchemaVersion, version)
 	}
 
-	for _, table := range []string{"schema_version", "execution_log", "target_state", "executed_payloads", "vuln"} {
+	for _, table := range []string{"schema_version", "execution_log", "target_state", "executed_payloads", "vuln", "scans", "steering_message"} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(1) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = $1`, table).Scan(&n); err != nil {
 			t.Fatalf("table %s probe failed: %v", table, err)

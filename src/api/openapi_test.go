@@ -178,11 +178,22 @@ func TestOpenAPISchemaKeysMatchDTOs(t *testing.T) {
 		PortServices:       map[string]string{"80": "http"},
 		SitemapNodes:       3,
 		ExecutedToolsCount: 7,
+		ExecutedTechniques: []string{"decision_port_scanning"},
 	}
 	module := ModuleInfo{
 		Name: "decision_x", Description: "d", Identifier: "T-1", Technique: "x",
 		Phase: "reconnaissance", AttackID: "T1190",
 		InputSchema: map[string]any{"type": "object"},
+	}
+	steeringMessage := SteeringMessage{
+		ID: 7, ScanID: "s-1", Message: "focus on auth", CreatedAt: "2026-01-01T00:00:00Z",
+	}
+	moduleJob := ModuleJob{
+		JobID: "j-1", Module: "decision_port_scanning", Status: "success",
+		SubmittedAt: mustTime(t, "2026-01-01T00:00:00Z"),
+		FinishedAt:  new(mustTime(t, "2026-01-01T00:05:00Z")),
+		Result:      "r", Error: "e",
+		Logs: []string{"started"},
 	}
 	serverInfo := ServerInfo{Version: "v", Backend: "sqlite", MaxScans: 2, ActiveScans: 1}
 	scanSummary := ScanSummary{
@@ -202,6 +213,8 @@ func TestOpenAPISchemaKeysMatchDTOs(t *testing.T) {
 		{"Finding", finding},
 		{"TargetState", targetState},
 		{"ModuleInfo", module},
+		{"ModuleJob", moduleJob},
+		{"SteeringMessage", steeringMessage},
 		{"ServerInfo", serverInfo},
 	}
 

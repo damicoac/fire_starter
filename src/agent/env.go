@@ -61,6 +61,11 @@ type agentEnv struct {
 	// executions lost to lock contention after retries). The final report
 	// surfaces the count so silent evidence loss is visible to the operator.
 	persistErrors int
+
+	// steeringCursor is the last consumed operator-steering row id for the
+	// active scan; ListSteeringMessages(afterID) returns only newer rows, so
+	// a row is injected into the transcript exactly once per run.
+	steeringCursor int64
 }
 
 // dispatchToolCall executes a single tool call and returns the result text for

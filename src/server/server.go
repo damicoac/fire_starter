@@ -42,7 +42,15 @@ const (
 	stopGrace = 5 * time.Second
 	// moduleExecConcurrency caps concurrent POST /api/v1/modules/{name}/
 	// execute runs (MCP mode has no such cap; REST callers can fan out).
+	// It is ONE cap shared by the sync endpoint and async module jobs.
 	moduleExecConcurrency = 4
+	// moduleJobTimeout bounds one asynchronous module job. Jobs run detached
+	// from the request context, so this (plus server shutdown) is the only
+	// execution bound.
+	moduleJobTimeout = 600 * time.Second
+	// moduleJobRetention bounds the in-memory terminal job history; the
+	// oldest terminal jobs beyond the cap are pruned (running never pruned).
+	moduleJobRetention = 50
 	// maxTerminalScans bounds how many finished/error/stopped registry
 	// entries are kept; the oldest beyond the cap are pruned (reports stay
 	// on disk).
@@ -133,6 +141,10 @@ type Server struct {
 	execSem                chan struct{} // moduleExecConcurrency slots
 	execTransportOnce      sync.Once     // guards the process-global dial-guard install
 	transportTLSSkipVerify bool          // shared-transport TLS posture (WithTransportTLSSkipVerify)
+	oobOnce                sync.Once     // guards the in-process OOB-broker seam install
+	moduleJobs             map[string]*moduleJob
+	moduleJobOrder         []string   // insertion order; job lists are newest-first
+	recordMu               sync.Mutex // serializes recordTechnique's read-modify-write across concurrent jobs
 }
 
 // Option configures a Server at construction.
@@ -242,6 +254,7 @@ func WithTransportTLSSkipVerify(skip bool) Option {
 func New(opts ...Option) (*Server, error) {
 	s := &Server{
 		scans:      make(map[string]*scan),
+		moduleJobs: make(map[string]*moduleJob),
 		reportsDir: "reports",
 		webHandler: web.Handler(), // embedded web client; WithWebHandler(nil) opts out
 	}
@@ -998,6 +1011,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/openapi.json", s.handleOpenAPI)
 	mux.HandleFunc("GET /api/v1/openapi.yaml", s.handleOpenAPIYAML)
 	mux.HandleFunc("POST /api/v1/modules/{name}/execute", s.handleModuleExecute)
+	mux.HandleFunc("POST /api/v1/module-jobs", s.handleModuleJobCreate)
+	mux.HandleFunc("GET /api/v1/module-jobs", s.handleModuleJobList)
+	mux.HandleFunc("GET /api/v1/module-jobs/{job_id}", s.handleModuleJobGet)
+	mux.HandleFunc("DELETE /api/v1/module-jobs/{job_id}", s.handleModuleJobDelete)
+	mux.HandleFunc("POST /api/v1/scans/{id}/steer", s.handleScanSteerPost)
+	mux.HandleFunc("GET /api/v1/scans/{id}/steer", s.handleScanSteerList)
 	mux.HandleFunc("POST /api/v1/server/shutdown", s.handleServerShutdown)
 	if s.webHandler != nil {
 		mux.Handle("GET /", s.webHandler)

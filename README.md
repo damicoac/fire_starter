@@ -261,11 +261,17 @@ The server exposes every capability over REST/SSE on `-addr` (default `127.0.0.1
 | GET | `/api/v1/scans/{id}/kg` | Latest knowledge-graph snapshot (byte-identical to the SSE `kg` event) |
 | GET | `/api/v1/scans/{id}/logs` | In-memory log ring — empty (`{"logs":[]}`) after a server restart; logs are not persisted |
 | GET | `/api/v1/scans/{id}/config` | The scan's effective config, secrets always redacted (`****`) |
+| POST | `/api/v1/scans/{id}/steer` | Push operator steering to a running scan (`202`): DB-backed queue the worker polls each iteration; a restarted worker re-reads the full history |
+| GET | `/api/v1/scans/{id}/steer` | The scan's steering history, ascending id (always listable — audit trail) |
 | GET | `/api/v1/findings` | Store-wide findings; filters `target`, `status`, `severity`, `include_disproven` |
 | GET | `/api/v1/targets` | Per-target engagement state, sorted by score (desc) |
 | GET | `/api/v1/targets/{domain}/sitemap` | A target's site-map tree + node count |
 | GET | `/api/v1/modules` | Executable technique catalog (identifier-sorted, with ATT&CK IDs and input schemas) |
 | POST | `/api/v1/modules/{name}/execute` | Execute one technique against a JSON payload (scope-guarded; see below) |
+| POST | `/api/v1/module-jobs` | Execute one technique asynchronously: returns `202` + a job to poll (same scope guard; runs detached from the request — a client disconnect never kills it). Jobs are in-memory: after a server restart a GET returns `404`; execution is capped at 600s and shares the sync endpoint's concurrency cap (`429` beyond) |
+| GET | `/api/v1/module-jobs` | List module jobs, newest first |
+| GET | `/api/v1/module-jobs/{job_id}` | One job snapshot (status `running|success|error|cancelled`, logs) |
+| DELETE | `/api/v1/module-jobs/{job_id}` | Cancel a running job (best-effort `202`) or delete a terminal one (`204`) |
 | GET | `/api/v1/config/defaults` | The server's default scan configuration |
 | GET | `/api/v1/server/info` | Build version, store backend, scan capacity |
 | POST | `/api/v1/server/shutdown` | Graceful shutdown request |

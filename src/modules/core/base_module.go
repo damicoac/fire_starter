@@ -288,6 +288,36 @@ func hostHasPort(host string) bool {
 	return err == nil
 }
 
+// In-process OOB broker seam: coordinates installed by the REST server so
+// module execution inside the server process reaches the shared broker
+// exactly like worker subprocesses do via env vars. The server installs
+// once (sync.Once); workers keep env precedence over the seam.
+var (
+	oobBrokerMu    sync.RWMutex
+	oobBrokerURL   string
+	oobBrokerToken string
+	oobBrokerPref  string
+)
+
+// ConfigureOOBBroker sets the in-process OOB broker coordinates used by
+// OOBManager when the FIRE_STARTER_OOB_BROKER_* env vars are absent
+// (server in-process module execution; workers keep env precedence).
+func ConfigureOOBBroker(url, token, prefix string) {
+	oobBrokerMu.Lock()
+	defer oobBrokerMu.Unlock()
+	oobBrokerURL = strings.TrimRight(strings.TrimSpace(url), "/")
+	oobBrokerToken = strings.TrimSpace(token)
+	oobBrokerPref = strings.TrimRight(strings.TrimSpace(prefix), "/")
+}
+
+// oobBrokerCoords returns the installed seam coordinates (all empty when
+// nothing was installed).
+func oobBrokerCoords() (url, token, prefix string) {
+	oobBrokerMu.RLock()
+	defer oobBrokerMu.RUnlock()
+	return oobBrokerURL, oobBrokerToken, oobBrokerPref
+}
+
 func (m *OOBManager) StartOOBReceiver(listenAddr string) error {
 	// When running with a shared OOB broker and a non-loopback
 	// public host, delegate OOB callbacks to the server's multiplexed listener
@@ -295,11 +325,26 @@ func (m *OOBManager) StartOOBReceiver(listenAddr string) error {
 	m.Mu.Lock()
 	publicHost := normalizeOOBHost(m.PublicHost)
 	m.Mu.Unlock()
-	if brokerURL := strings.TrimRight(strings.TrimSpace(os.Getenv("FIRE_STARTER_OOB_BROKER_URL")), "/"); brokerURL != "" && publicHost != "" && !oobHostIsLoopback(publicHost) {
+	// Env vars keep precedence (worker posture); the in-process seam fills
+	// any variable the environment leaves empty.
+	seedURL, seedToken, seedPrefix := oobBrokerCoords()
+	brokerURL := strings.TrimRight(strings.TrimSpace(os.Getenv("FIRE_STARTER_OOB_BROKER_URL")), "/")
+	if brokerURL == "" {
+		brokerURL = seedURL
+	}
+	if brokerURL != "" && publicHost != "" && !oobHostIsLoopback(publicHost) {
+		token := strings.TrimSpace(os.Getenv("FIRE_STARTER_OOB_BROKER_TOKEN"))
+		if token == "" {
+			token = seedToken
+		}
+		prefix := strings.TrimRight(strings.TrimSpace(os.Getenv("FIRE_STARTER_OOB_BROKER_PREFIX")), "/")
+		if prefix == "" {
+			prefix = seedPrefix
+		}
 		m.Mu.Lock()
 		m.brokerURL = brokerURL
-		m.brokerToken = strings.TrimSpace(os.Getenv("FIRE_STARTER_OOB_BROKER_TOKEN"))
-		m.brokerPrefix = strings.TrimRight(strings.TrimSpace(os.Getenv("FIRE_STARTER_OOB_BROKER_PREFIX")), "/")
+		m.brokerToken = token
+		m.brokerPrefix = prefix
 		m.brokerClient = &http.Client{Timeout: 3 * time.Second}
 		m.Interactions = make(map[string][]OOBInteraction)
 		m.Mu.Unlock()

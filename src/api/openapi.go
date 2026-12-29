@@ -254,6 +254,36 @@ GET /api/v1/scans/{id}/logs serves the in-memory ring only: it returns {"logs":[
 				},
 			),
 		},
+		"/api/v1/scans/{id}/steer": map[string]any{
+			"get": withResponses(withParams(op("listScanSteering", "The scan's operator steering history (always listable — audit trail)", "scans"),
+				[]any{pathParam("id", "Scan ID.")}),
+				map[string]any{
+					"200": resp("Steering rows, ascending id.", content("application/json", sObj(map[string]any{
+						"messages": sArr(sRef("SteeringMessage")),
+					}, "messages"))),
+					"404": jsonErr("Unknown scan."),
+					"503": jsonErr("Store not configured."),
+				},
+			),
+			"post": withResponses(withParams(op("steerScan",
+				"Push operator steering to a running scan (DB-backed queue the worker polls each iteration)", "scans"),
+				[]any{pathParam("id", "Scan ID.")}),
+				map[string]any{
+					"requestBody": map[string]any{
+						"required":    true,
+						"description": `{"message":"focus on auth endpoints"}` + " — trimmed to 1-4096 runes and appended to the scan's steering queue. Reads are cursor-based: a restarted worker re-reads the full history, so guidance holds for the whole scan.",
+						"content":     content("application/json", sObj(map[string]any{"message": sStr()}, "message")),
+					},
+					"responses": map[string]any{
+						"202": resp("Steering queued.", content("application/json", sRef("SteeringMessage"))),
+						"400": jsonErr("Invalid JSON body, empty message, or message over 4096 runes."),
+						"404": jsonErr("Unknown scan."),
+						"409": jsonErr("Scan is not running."),
+						"503": jsonErr("Store not configured."),
+					},
+				},
+			),
+		},
 		"/api/v1/scans/{id}/config": map[string]any{
 			"get": withResponses(withParams(op("getScanConfig", "The scan's effective config, secrets redacted", "scans"),
 				[]any{pathParam("id", "Scan ID.")}),
@@ -341,6 +371,58 @@ GET /api/v1/scans/{id}/logs serves the in-memory ring only: it returns {"logs":[
 						"429": jsonErr("Too many concurrent module executions."),
 						"500": jsonErr("Executor/transport configuration failure."),
 					},
+				},
+			),
+		},
+		"/api/v1/module-jobs": map[string]any{
+			"get": withResponses(op("listModuleJobs", "Asynchronous module jobs (newest first)", "modules"),
+				map[string]any{
+					"responses": map[string]any{
+						"200": resp("Job snapshots, newest first.", content("application/json", sObj(map[string]any{
+							"jobs": sArr(sRef("ModuleJob")),
+						}, "jobs"))),
+					},
+				},
+			),
+			"post": withResponses(op("createModuleJob",
+				"Execute one technique asynchronously: return immediately and poll the job", "modules"),
+				map[string]any{
+					"requestBody": map[string]any{
+						"required": true,
+						"description": `{"module":"<name from GET /api/v1/modules>","payload":{...}} — payload optional, defaults to {}. ` +
+							"Jobs are in-memory: after a server restart a GET returns 404. Execution is capped at 600s and " +
+							"shares the sync endpoint's concurrency limit (4; 429 beyond). The job runs detached from the " +
+							"request context, so a client disconnect does not kill it; the dial guard, scope guard, and OOB " +
+							"broker seam are installed exactly as for sync execution. A successful job is recorded in the " +
+							"target's executed_techniques like an agent-run technique.",
+						"content": content("application/json", sObj(sAnyProps())),
+					},
+					"responses": map[string]any{
+						"202": resp("Job accepted and running.", content("application/json", sRef("ModuleJob"))),
+						"400": jsonErr("Invalid JSON body or missing module."),
+						"403": jsonErr("Target out of scope."),
+						"404": jsonErr("Unknown module."),
+						"429": jsonErr("Too many concurrent module executions (shared with the sync endpoint)."),
+						"500": jsonErr("Executor/transport configuration failure."),
+					},
+				},
+			),
+		},
+		"/api/v1/module-jobs/{job_id}": map[string]any{
+			"get": withResponses(withParams(op("getModuleJob", "One module job snapshot", "modules"),
+				[]any{pathParam("job_id", "Job ID from POST /api/v1/module-jobs.")}),
+				map[string]any{
+					"200": resp("The job snapshot.", content("application/json", sRef("ModuleJob"))),
+					"404": jsonErr("Unknown job (jobs are in-memory: restart, retention prune, or deletion)."),
+				},
+			),
+			"delete": withResponses(withParams(op("deleteModuleJob", "Cancel a running job, or delete a terminal one", "modules"),
+				[]any{pathParam("job_id", "Job ID.")}),
+				map[string]any{
+					"202": resp("Cancellation requested (best-effort: a module that completes before observing the context keeps its terminal status).",
+						content("application/json", sObj(map[string]any{"status": sStr()}))),
+					"204": resp("Terminal job deleted.", nil),
+					"404": jsonErr("Unknown job."),
 				},
 			),
 		},
@@ -525,7 +607,24 @@ func schemasDoc() map[string]any {
 			"port_services":        map[string]any{"type": "object", "additionalProperties": sStr()},
 			"sitemap_nodes":        sInt(),
 			"executed_tools_count": sInt(),
+			"executed_techniques":  sArr(sStr()),
 		}, "target", "type", "current_phase", "score", "sitemap_nodes", "executed_tools_count"),
+		"SteeringMessage": sObj(map[string]any{
+			"id":         sInt(),
+			"scan_id":    sStr(),
+			"message":    sStr(),
+			"created_at": sStr(),
+		}, "id", "scan_id", "message", "created_at"),
+		"ModuleJob": sObj(map[string]any{
+			"job_id":       sStr(),
+			"module":       sStr(),
+			"status":       sEnum("running", "success", "error", "cancelled"),
+			"submitted_at": sDT(),
+			"finished_at":  sDT(),
+			"result":       sStr(),
+			"error":        sStr(),
+			"logs":         sArr(sStr()),
+		}, "job_id", "module", "status", "submitted_at", "logs"),
 		"ModuleInfo": sObj(map[string]any{
 			"name":         sStr(),
 			"description":  sStr(),

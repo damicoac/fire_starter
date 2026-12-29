@@ -73,6 +73,7 @@ func (s *Server) handleModuleExecute(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	s.installOOBBroker()
 	ctx, cancel := context.WithTimeout(r.Context(), executeTimeout)
 	defer cancel()
 	var logs []string
@@ -82,6 +83,8 @@ func (s *Server) handleModuleExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "result": result, "logs": logs})
+	// Same success-only technique recording the async job path performs.
+	s.recordTechnique(payload, name)
 }
 
 // sharedExecutor lazily builds the process-level module executor, mirroring
@@ -119,6 +122,21 @@ func (s *Server) installTransportGuard() error {
 		})
 	})
 	return err
+}
+
+// installOOBBroker publishes the server's OOB broker coordinates to the
+// in-process OOBManager seam (core.ConfigureOOBBroker), once. Without a
+// broker the seam stays empty and execution behaves exactly as before
+// (private loopback listener); workers are unaffected — they receive the
+// same coordinates via env vars, which keep precedence over the seam.
+func (s *Server) installOOBBroker() {
+	s.oobOnce.Do(func() {
+		if s.oobBroker == nil {
+			return
+		}
+		url, token, prefix := s.oobBroker.Coordinates()
+		core.ConfigureOOBBroker(url, token, prefix)
+	})
 }
 
 // resolveScan consults memory first, then the store, mirroring
@@ -338,6 +356,7 @@ func targetStateWire(st matrix.StoredTargetState) api.TargetState {
 		Tokens:             st.Tokens,
 		SitemapNodes:       sitemapNodeCount(st.SiteMapJSON),
 		ExecutedToolsCount: len(st.ExecutedTools),
+		ExecutedTechniques: st.ExecutedTools,
 	}
 	if len(st.PortServices) > 0 {
 		ts.PortServices = make(map[string]string, len(st.PortServices))

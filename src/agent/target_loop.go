@@ -454,6 +454,34 @@ func appendIntelligenceSummary(env *agentEnv, history []fantasy.Message, current
 	})
 }
 
+// SteeringMessageToHistory renders one operator steering row as a system
+// message for the target agent's transcript.
+func SteeringMessageToHistory(m matrix.SteeringMessage) fantasy.Message {
+	return fantasy.Message{Role: "system",
+		Content: []fantasy.MessagePart{fantasy.TextPart{Text: "OPERATOR STEERING: " + m.Message}}}
+}
+
+// appendOperatorSteering pulls new operator steering rows for the active
+// scan past the env's cursor and appends one system message per row. On any
+// store error it logs and continues: steering must never kill a scan. The
+// store is always initialized by the time this loop runs (restorePersisted
+// Targets is fatal before orchestration; an empty cfg.DBURI is legitimate —
+// InitDB resolves the env chain), so no config gate is needed. Cursor-based
+// reads never consume, so a restarted worker re-reads the scan's full
+// steering history (guidance holds for the whole scan).
+func appendOperatorSteering(env *agentEnv, history []fantasy.Message) []fantasy.Message {
+	rows, err := matrix.ListSteeringMessages(matrix.ActiveScanID(), env.steeringCursor)
+	if err != nil {
+		log.Warnf("operator steering poll failed (continuing without): %v", err)
+		return history
+	}
+	for _, m := range rows {
+		history = append(history, SteeringMessageToHistory(m))
+		env.steeringCursor = m.ID
+	}
+	return history
+}
+
 // runHelperQueue spawns one helper sub-agent per unresolved candidate finding
 // of the current target while it is in the vulnerability-analysis or
 // exploitation phase, feeding each result back into the transcript. Findings
@@ -572,6 +600,10 @@ func runTargetAgent(ctx context.Context, env *agentEnv, currentTarget string) er
 		history = runHelperQueue(ctx, env, history, activeTools, currentTarget)
 
 		history = appendIntelligenceSummary(env, history, currentTarget)
+
+		// Mid-scan operator steering: poll right after the intelligence
+		// summary so fresh guidance rides the next model turn.
+		history = appendOperatorSteering(env, history)
 
 		history = compactHistory(history, 8)
 		resp, err := generateWithRetry(ctx, env.model, fantasy.Call{

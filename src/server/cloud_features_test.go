@@ -422,6 +422,43 @@ func TestOOBBrokerEndToEndWithOOBManager(t *testing.T) {
 	}
 }
 
+// TestInProcessExecuteInstallsOOBBrokerSeam proves the server-side wiring:
+// a Server built with a broker installs its coordinates into the core seam
+// and one sync module execute runs end-to-end. The loopback port scan needs
+// no OOB callbacks, so this is a wiring smoke only — a full callback proof
+// needs a non-loopback public host, which a test cannot bind.
+func TestInProcessExecuteInstallsOOBBrokerSeam(t *testing.T) {
+	broker, err := NewOOBBroker("")
+	if err != nil {
+		t.Fatalf("NewOOBBroker: %v", err)
+	}
+	t.Cleanup(func() { _ = broker.Close(context.Background()) })
+	t.Cleanup(func() { core.ConfigureOOBBroker("", "", "") })
+
+	srv, err := New(WithRunner(&fakeRunner{}), WithWebHandler(nil), WithOOBBroker(broker))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/modules/decision_port_scanning/execute", strings.NewReader(`{"ip":"127.0.0.1","ports":"1"}`))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sync execute = %d, want 200 (%q)", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Status string   `json:"status"`
+		Logs   []string `json:"logs"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode execute response: %v (%q)", err, rec.Body.String())
+	}
+	if out.Status != "success" {
+		t.Fatalf("execute status = %q, want success (%q)", out.Status, rec.Body.String())
+	}
+}
+
 // Non-loopback binds serve the API unauthenticated: open access on any bind
 // address (public deployments front the server with an authenticating proxy).
 func TestNonLoopbackBindServesUnauthenticated(t *testing.T) {

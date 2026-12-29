@@ -81,16 +81,28 @@ func NewOOBBroker(dedicatedAddr string) (*OOBBroker, error) {
 	return b, nil
 }
 
+// Coordinates returns the broker control URL, bearer token, and public
+// path prefix; WorkerEnv is derived from these values so the env vars
+// handed to workers and the coordinates installed for in-process module
+// execution can never diverge. Empty url means no running broker.
+func (b *OOBBroker) Coordinates() (url, token, prefix string) {
+	if b == nil || b.controlLn == nil {
+		return "", "", ""
+	}
+	return "http://" + b.controlLn.Addr().String(), b.token, b.pathPrefix
+}
+
 // WorkerEnv returns the environment variables passed to scan worker
 // subprocesses so OOBManager routes callbacks through this broker.
 func (b *OOBBroker) WorkerEnv() []string {
-	if b == nil || b.controlLn == nil {
+	url, token, prefix := b.Coordinates()
+	if url == "" {
 		return nil
 	}
 	return []string{
-		"FIRE_STARTER_OOB_BROKER_URL=http://" + b.controlLn.Addr().String(),
-		"FIRE_STARTER_OOB_BROKER_TOKEN=" + b.token,
-		"FIRE_STARTER_OOB_BROKER_PREFIX=" + b.pathPrefix,
+		"FIRE_STARTER_OOB_BROKER_URL=" + url,
+		"FIRE_STARTER_OOB_BROKER_TOKEN=" + token,
+		"FIRE_STARTER_OOB_BROKER_PREFIX=" + prefix,
 	}
 }
 

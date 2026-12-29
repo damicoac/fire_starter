@@ -287,6 +287,26 @@ func runSQLiteMigrations(db *sql.DB) error {
 			}
 		}
 
+		if current < 3 {
+			v3Stmts := []string{
+				`CREATE TABLE IF NOT EXISTS steering_message (
+					id INTEGER PRIMARY KEY AUTOINCREMENT,
+					scan_id TEXT NOT NULL,
+					message TEXT NOT NULL,
+					created_at TEXT NOT NULL
+				);`,
+				`CREATE INDEX IF NOT EXISTS idx_steering_scan ON steering_message (scan_id, id);`,
+			}
+			for _, stmt := range v3Stmts {
+				if _, err := tx.Exec(stmt); err != nil {
+					return fmt.Errorf("sqlite v3 migration: %w", err)
+				}
+			}
+			if _, err := tx.Exec(`INSERT INTO schema_version (version) VALUES (3)`); err != nil {
+				return err
+			}
+		}
+
 		return tx.Commit()
 	})
 }
@@ -499,6 +519,42 @@ func (s *sqliteStore) upsertTargetStateColumn(targetDomain, column, jsonValue st
 		)
 		return err
 	})
+}
+
+func (s *sqliteStore) AddSteeringMessage(scanID, message string) (SteeringMessage, error) {
+	createdAt := time.Now().UTC().Format(time.RFC3339)
+	res, err := s.db.Exec(
+		`INSERT INTO steering_message (scan_id, message, created_at) VALUES (?, ?, ?)`,
+		scanID, message, createdAt,
+	)
+	if err != nil {
+		return SteeringMessage{}, fmt.Errorf("add steering message: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return SteeringMessage{}, fmt.Errorf("steering message id: %w", err)
+	}
+	return SteeringMessage{ID: id, ScanID: scanID, Message: message, CreatedAt: createdAt}, nil
+}
+
+func (s *sqliteStore) ListSteeringMessages(scanID string, afterID int64) ([]SteeringMessage, error) {
+	rows, err := s.db.Query(
+		`SELECT id, scan_id, message, created_at FROM steering_message WHERE scan_id = ? AND id > ? ORDER BY id ASC`,
+		scanID, afterID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list steering messages: %w", err)
+	}
+	defer rows.Close()
+	out := make([]SteeringMessage, 0)
+	for rows.Next() {
+		var m SteeringMessage
+		if err := rows.Scan(&m.ID, &m.ScanID, &m.Message, &m.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan steering message: %w", err)
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 func (s *sqliteStore) SaveTargetExecutedTools(targetDomain string, executedTools []string) error {

@@ -20,6 +20,8 @@ type memoryStore struct {
 	payloads map[string]string // payloadHash -> target
 	targets  map[string]StoredTargetState
 	scans    map[string]StoredScan
+	steering []SteeringMessage // append-only, ascending ID
+	steerSeq int64
 }
 
 // NewMemoryStore constructs an isolated in-memory Store (handy for tests and
@@ -207,6 +209,32 @@ func (m *memoryStore) ensureTargetStubLocked(targetDomain string) StoredTargetSt
 		Type:         "url",
 		CurrentPhase: "reconnaissance",
 	}
+}
+
+func (m *memoryStore) AddSteeringMessage(scanID, message string) (SteeringMessage, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.steerSeq++
+	msg := SteeringMessage{
+		ID:        m.steerSeq,
+		ScanID:    scanID,
+		Message:   message,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	m.steering = append(m.steering, msg)
+	return msg, nil
+}
+
+func (m *memoryStore) ListSteeringMessages(scanID string, afterID int64) ([]SteeringMessage, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]SteeringMessage, 0)
+	for _, msg := range m.steering {
+		if msg.ScanID == scanID && msg.ID > afterID {
+			out = append(out, msg)
+		}
+	}
+	return out, nil
 }
 
 func (m *memoryStore) SaveTargetExecutedTools(targetDomain string, executedTools []string) error {

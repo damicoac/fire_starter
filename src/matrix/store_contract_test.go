@@ -122,7 +122,7 @@ func TestStoreContractSuite(t *testing.T) {
 					t.Fatalf("open postgres store: %v", err)
 				}
 				if prov, ok := st.(SQLDBProvider); ok {
-					_, _ = prov.SQLDB().Exec(`TRUNCATE TABLE execution_log, target_state, executed_payloads, vuln, scans RESTART IDENTITY`)
+					_, _ = prov.SQLDB().Exec(`TRUNCATE TABLE execution_log, target_state, executed_payloads, vuln, scans, steering_message RESTART IDENTITY`)
 				}
 				t.Cleanup(func() { _ = st.Close() })
 				return st
@@ -286,6 +286,31 @@ func runStoreContract(t *testing.T, st Store) {
 	}
 	if _, ok, _ := st.GetScan("scan-1"); ok {
 		t.Fatal("expected scan-1 deleted")
+	}
+
+	// Steering: append-only queue with cursor-based reads, ascending ids.
+	first, err := st.AddSteeringMessage("scan-1", "focus on auth")
+	if err != nil || first.ID == 0 || first.Message != "focus on auth" || first.ScanID != "scan-1" || first.CreatedAt == "" {
+		t.Fatalf("AddSteeringMessage = (%+v, %v)", first, err)
+	}
+	second, err := st.AddSteeringMessage("scan-1", "watch for rate limits")
+	if err != nil || second.ID != first.ID+1 {
+		t.Fatalf("AddSteeringMessage ids = (%d, %d), want monotonic", second.ID, first.ID)
+	}
+	if _, err := st.AddSteeringMessage("scan-2", "other scan"); err != nil {
+		t.Fatalf("AddSteeringMessage scan-2: %v", err)
+	}
+	rows, err := st.ListSteeringMessages("scan-1", 0)
+	if err != nil || len(rows) != 2 || rows[0].Message != "focus on auth" || rows[1].Message != "watch for rate limits" {
+		t.Fatalf("ListSteeringMessages(all) = (%+v, %v)", rows, err)
+	}
+	rows, err = st.ListSteeringMessages("scan-1", first.ID)
+	if err != nil || len(rows) != 1 || rows[0].ID != second.ID || rows[0].Message != "watch for rate limits" {
+		t.Fatalf("ListSteeringMessages(after first) = (%+v, %v)", rows, err)
+	}
+	rows, err = st.ListSteeringMessages("scan-1", second.ID)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("ListSteeringMessages(after last) = (%+v, %v)", rows, err)
 	}
 }
 

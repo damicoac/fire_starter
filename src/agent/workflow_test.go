@@ -933,6 +933,90 @@ func (m *noToolCallModel) Generate(ctx context.Context, call fantasy.Call) (*fan
 	}}, nil
 }
 
+// steeringCaptureModel behaves like noToolCallModel but records the
+// flattened prompt of every Generate call; after the first call it seeds a
+// third steering row to prove mid-run cursor pickup.
+type steeringCaptureModel struct {
+	fantasy.LanguageModel
+	t       *testing.T
+	prompts []string
+	seeded  bool
+}
+
+func (m *steeringCaptureModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
+	var texts []string
+	for _, part := range call.Prompt {
+		for _, p := range part.Content {
+			if tp, ok := p.(fantasy.TextPart); ok {
+				texts = append(texts, tp.Text)
+			}
+		}
+	}
+	m.prompts = append(m.prompts, strings.Join(texts, "\n"))
+	if !m.seeded {
+		m.seeded = true
+		if _, err := matrix.AddSteeringMessage(matrix.ActiveScanID(), "check the admin panel"); err != nil {
+			m.t.Fatalf("seed third steering row: %v", err)
+		}
+	}
+	return &fantasy.Response{Content: fantasy.ResponseContent{
+		fantasy.TextContent{Text: "no tool calls; the loop should exhaust its budget"},
+	}}, nil
+}
+
+// TestRunTargetAgentInjectsOperatorSteering pins the mid-scan steering poll:
+// rows queued for the active scan ride the next model turn as
+// "OPERATOR STEERING: " system messages in queue order, rows queued between
+// iterations are picked up on the following turn, and the cursor advances so
+// consumed rows are never re-injected. cfg.DBURI stays EMPTY on purpose —
+// the default env-chain deployment (empty db_uri resolved inside InitDB)
+// must deliver steering too. (DB-gated: steering is store-backed.)
+func TestRunTargetAgentInjectsOperatorSteering(t *testing.T) {
+	if _, ok := matrix.TestDSNFor("agent"); !ok {
+		t.Skip("set FIRE_STARTER_TEST_POSTGRES_DSN to a disposable PostgreSQL instance")
+	}
+
+	model := &steeringCaptureModel{t: t}
+	env := newCancelTestEnv(t, model) // requireTestDB: fresh store, tables truncated; cfg.DBURI stays ""
+	env.cfg.MaxIters = 3
+	scanID := matrix.ActiveScanID()
+
+	if _, err := matrix.AddSteeringMessage(scanID, "focus on auth endpoints"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := matrix.AddSteeringMessage(scanID, "watch for rate limits"); err != nil {
+		t.Fatal(err)
+	}
+
+	env.kg.AddURL("steer.example.com", "https://steer.example.com")
+	if err := runTargetAgent(context.Background(), env, "steer.example.com"); err != nil {
+		t.Fatalf("runTargetAgent: %v", err)
+	}
+
+	if len(model.prompts) < 2 {
+		t.Fatalf("model calls = %d, want at least 2", len(model.prompts))
+	}
+	first := model.prompts[0]
+	one := strings.Index(first, "OPERATOR STEERING: focus on auth endpoints")
+	two := strings.Index(first, "OPERATOR STEERING: watch for rate limits")
+	if one == -1 || two == -1 || one > two {
+		t.Fatalf("first prompt steering = one:%d two:%d, want both present in queue order", one, two)
+	}
+	if !strings.Contains(model.prompts[1], "OPERATOR STEERING: check the admin panel") {
+		t.Fatalf("second prompt missing the mid-run steering row")
+	}
+	if env.steeringCursor == 0 {
+		t.Fatal("steering cursor never advanced")
+	}
+	rows, err := matrix.ListSteeringMessages(scanID, env.steeringCursor)
+	if err != nil {
+		t.Fatalf("list past cursor: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("rows past cursor = %+v, want none (cursor consumed everything)", rows)
+	}
+}
+
 // TestConfigDBURIDefaultsAndOverride pins the db_uri config surface: the
 // default is empty (resolution happens in InitDB via the env chain), an
 // explicit override wins, and an explicit empty value stays empty.

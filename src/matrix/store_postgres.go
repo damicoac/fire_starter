@@ -23,7 +23,8 @@ type postgresStore struct {
 // currentSchemaVersion is the highest schema version produced by dbMigrations.
 // v1: consolidated baseline tables and vuln indexes.
 // v2: persistent scans table + scan_id attribution on execution_log and vuln.
-const currentSchemaVersion = 2
+// v3: operator steering queue table (mid-scan guidance).
+const currentSchemaVersion = 3
 
 // schemaAdvisoryLockKey is the fixed transaction-scoped advisory-lock key
 // serializing concurrent migration runs against the same database ("fschema").
@@ -32,6 +33,7 @@ const schemaAdvisoryLockKey int64 = 0x66736368656D61 // "fschema"
 var dbMigrations = map[int]func(tx *sql.Tx) error{
 	1: migrateV1Baseline,
 	2: migrateV2Scans,
+	3: migrateV3Steering,
 }
 
 func migrateV1Baseline(tx *sql.Tx) error {
@@ -83,6 +85,24 @@ func migrateV1Baseline(tx *sql.Tx) error {
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_vuln_id ON vuln(vuln_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_vuln_target ON vuln(target_domain);`,
 		`CREATE INDEX IF NOT EXISTS idx_vuln_status ON vuln(status);`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func migrateV3Steering(tx *sql.Tx) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS steering_message (
+			id BIGSERIAL PRIMARY KEY,
+			scan_id TEXT NOT NULL,
+			message TEXT NOT NULL,
+			created_at TEXT NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_steering_scan ON steering_message (scan_id, id);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := tx.Exec(stmt); err != nil {
@@ -397,6 +417,39 @@ func (p *postgresStore) upsertTargetStateColumn(targetDomain, column, jsonValue 
 		)
 		return err
 	})
+}
+
+func (p *postgresStore) AddSteeringMessage(scanID, message string) (SteeringMessage, error) {
+	createdAt := time.Now().UTC().Format(time.RFC3339)
+	var id int64
+	err := p.db.QueryRow(
+		`INSERT INTO steering_message (scan_id, message, created_at) VALUES ($1, $2, $3) RETURNING id`,
+		scanID, message, createdAt,
+	).Scan(&id)
+	if err != nil {
+		return SteeringMessage{}, fmt.Errorf("add steering message: %w", err)
+	}
+	return SteeringMessage{ID: id, ScanID: scanID, Message: message, CreatedAt: createdAt}, nil
+}
+
+func (p *postgresStore) ListSteeringMessages(scanID string, afterID int64) ([]SteeringMessage, error) {
+	rows, err := p.db.Query(
+		`SELECT id, scan_id, message, created_at FROM steering_message WHERE scan_id = $1 AND id > $2 ORDER BY id ASC`,
+		scanID, afterID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list steering messages: %w", err)
+	}
+	defer rows.Close()
+	out := make([]SteeringMessage, 0)
+	for rows.Next() {
+		var m SteeringMessage
+		if err := rows.Scan(&m.ID, &m.ScanID, &m.Message, &m.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan steering message: %w", err)
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 func (p *postgresStore) SaveTargetExecutedTools(targetDomain string, executedTools []string) error {
